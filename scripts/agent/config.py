@@ -52,10 +52,15 @@ ROUTES = {
     ),
 }
 
-MAX_CODER_TURNS = 18
+MAX_CODER_TURNS = 12
 MAX_REPAIR_ROUNDS = 1
 MAX_FILE_BYTES = 120_000
 MAX_REVIEW_DIFF_CHARS = 45_000
+MAX_PROVIDER_TOKENS_PER_RUN = {
+    "APInex": 60_000,
+    "xKiro": 120_000,
+    "NVIDIA": 60_000,
+}
 
 # Gemini is intentionally not assigned: none of the five selected models is
 # served through the Gemini API. The GEMINI_API_KEY secret remains untouched.
