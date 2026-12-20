@@ -291,9 +291,15 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
 
 
 def git_output(*args: str) -> str:
+    safe_env = {
+        key: value for key, value in os.environ.items()
+        if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD"))
+        and key.upper() not in {"GH_TOKEN", "GITHUB_TOKEN"}
+    }
     result = subprocess.run(
-        ["git", *args],
+        ["git", "-c", "core.hooksPath=/dev/null", *args],
         cwd=ROOT,
+        env=safe_env,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
