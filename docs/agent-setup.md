@@ -62,7 +62,8 @@ The former Experiential Labs key is not used.
 ## Safety boundaries
 
 The coding model can list and read approved project text files and write only
-inside `src/`, `tests/`, and `public/`. It has no shell-command tool.
+inside `src/`, `tests/`, and `public/`, plus the six explicitly allowlisted
+root application manifest/configuration files in `AGENTS.md`. It has no shell-command tool.
 The check runner accepts only predefined npm script names and strips API keys
 and GitHub credentials from the test subprocess environment.
 
