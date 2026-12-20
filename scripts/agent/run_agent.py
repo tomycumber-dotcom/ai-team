@@ -24,6 +24,20 @@ ROOT = Path(__file__).resolve().parents[2]
 ALLOWED_WRITE_ROOTS = ("src", "tests", "public")
 READABLE_ROOT_FILES = {"README.md", "AGENTS.md", "package.json"}
 CHECKS = ("build", "lint", "typecheck", "test")
+USAGE: list[dict[str, Any]] = []
+
+
+def record_usage(route: ModelRoute, response: Any) -> None:
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return
+    USAGE.append({
+        "provider": route.provider,
+        "model": route.model,
+        "prompt_tokens": getattr(usage, "prompt_tokens", None),
+        "completion_tokens": getattr(usage, "completion_tokens", None),
+        "total_tokens": getattr(usage, "total_tokens", None),
+    })
 
 
 def model_client(route: ModelRoute) -> OpenAI:
@@ -40,6 +54,7 @@ def ask(route: ModelRoute, messages: list[dict[str, Any]], max_tokens: int = 250
         temperature=0.1,
         max_tokens=max_tokens,
     )
+    record_usage(route, response)
     text = response.choices[0].message.content
     if not text:
         raise RuntimeError(f"{route.role} returned an empty response.")
@@ -249,6 +264,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
             temperature=0.1,
             max_tokens=5000,
         )
+        record_usage(route, response)
         message = response.choices[0].message
         assistant_message: dict[str, Any] = {
             "role": "assistant",
@@ -384,6 +400,16 @@ def write_report(task: str, plan: str, coder_summary: str, checks: list[dict[str
     sections.append("## Independent reviews")
     for key, value in reviews.items():
         sections.extend([f"### {ROUTES[key].model}", value])
+    sections.append("## Model token usage")
+    if USAGE:
+        for item in USAGE:
+            sections.append(
+                f"- {item['provider']} / {item['model']}: "
+                f"{item['prompt_tokens']} input + {item['completion_tokens']} output "
+                f"= {item['total_tokens']} total tokens"
+            )
+    else:
+        sections.append("- Provider usage metadata was not returned.")
     sections.extend(["## Changed files", *[f"- {name}" for name in changed]])
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text("\n\n".join(sections) + "\n", encoding="utf-8")
@@ -441,7 +467,9 @@ def main() -> int:
         findings = [
             f"{ROUTES[key].role}:\n{value}"
             for key, value in reviews.items()
-            if key in ROUTES and review_requires_changes(value)
+            if key in ROUTES
+            and not value.startswith("SKIPPED:")
+            and review_requires_changes(value)
         ]
         if not findings:
             break
