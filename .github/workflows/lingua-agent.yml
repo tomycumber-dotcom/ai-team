@@ -28,6 +28,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Create an isolated task branch
         shell: bash
@@ -43,6 +44,10 @@ jobs:
           cache: pip
           cache-dependency-path: scripts/agent/requirements.txt
 
+      - name: Validate agent Python syntax
+        run: |
+          python -c 'import ast, pathlib; files = [pathlib.Path("scripts/agent/config.py"), pathlib.Path("scripts/agent/run_agent.py")]; [ast.parse(p.read_text(encoding="utf-8"), filename=str(p)) for p in files]; print("Python syntax is valid.")'
+
       - name: Install the agent runtime
         run: python -m pip install -r scripts/agent/requirements.txt
 
@@ -50,13 +55,18 @@ jobs:
         env:
           TASK_TEXT: ${{ inputs.task }}
           AGENT_REPORT_PATH: ${{ runner.temp }}/agent-report.md
+          PYTHONDONTWRITEBYTECODE: "1"
           APINEX_API_KEY: ${{ secrets.APINEX_API_KEY }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: python scripts/agent/run_agent.py
 
       - name: Publish the task branch
-        run: git push --set-upstream origin "$AGENT_BRANCH"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          git push --set-upstream origin "$AGENT_BRANCH"
 
       - name: Open a pull request for review
         env:
