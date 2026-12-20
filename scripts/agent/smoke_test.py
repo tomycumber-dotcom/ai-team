@@ -64,7 +64,12 @@ def main() -> int:
             total = getattr(usage, "total_tokens", None) if usage else None
             print(f"PASS | {route.provider} | {route.model} | tokens={total if total is not None else 'not reported'}")
         except Exception as exc:
-            message = str(exc).replace("\n", " ")[:500]
+            message = str(exc)
+            for secret_name in ("APINEX_API_KEY", "XKIRO_API_KEY", "NVIDIA_API_KEY"):
+                secret_value = os.environ.get(secret_name, "")
+                if secret_value:
+                    message = message.replace(secret_value, "[REDACTED]")
+            message = message.replace("\n", " ")[:500]
             print(f"FAIL | {route.provider} | {route.model} | {type(exc).__name__}: {message}")
             failures.append(route.model)
 
