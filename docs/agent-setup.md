@@ -46,18 +46,26 @@ The former Experiential Labs key is not used.
   NVIDIA API trial availability is subject to NVIDIA's current account and
   service limits. A zero-priced route is not an unlimited route.
 
-## How to start a task
+## First-time connection test
 
-1. Open the repository on GitHub.
-2. Select **Actions**.
-3. Select **LINGUA Coding Agent**.
-4. Select **Run workflow**.
-5. Keep the branch set to `main`.
-6. Enter one specific task in the task field, including expected behavior and
-   any constraints.
-7. Start the workflow and wait for it to finish.
-8. Open the pull request link in the workflow summary.
-9. Review the changed files and checks. Do not merge until you approve.
+1. Open the repository on GitHub and select **Actions**.
+2. Select **LINGUA Coding Agent**, then **Run workflow**.
+3. Keep the branch set to `main`.
+4. Select mode `connectivity` and start the workflow.
+5. Confirm that all five model routes report PASS. Qwen must also pass a tool-call test.
+6. If a route fails, do not start coding tasks until its provider access is corrected.
+
+The connectivity mode makes small requests and does not create a branch or change repository files.
+
+## How to start a coding task
+
+1. Open **Actions** and select **LINGUA Coding Agent**.
+2. Select **Run workflow** and keep the branch set to `main`.
+3. Select mode `task`.
+4. Enter one specific task, including expected behavior and constraints.
+5. Start the workflow and wait for it to finish.
+6. Open the pull request link in the workflow summary.
+7. Review the changed files, model reviews, and checks. Do not merge until you approve.
 
 ## Safety boundaries
 
