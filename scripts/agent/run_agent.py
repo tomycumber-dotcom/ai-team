@@ -60,6 +60,15 @@ def record_usage(route: ModelRoute, response: Any) -> None:
         )
 
 
+def safe_error(exc: Exception) -> str:
+    message = str(exc)
+    for secret_name in ("APINEX_API_KEY", "XKIRO_API_KEY", "NVIDIA_API_KEY", "GEMINI_API_KEY"):
+        secret_value = os.environ.get(secret_name, "")
+        if secret_value:
+            message = message.replace(secret_value, "[REDACTED]")
+    return message[:2000]
+
+
 def model_client(route: ModelRoute) -> OpenAI:
     key = os.environ.get(route.secret_name)
     if not key:
@@ -589,5 +598,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except Exception as exc:
-        print(f"AGENT FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"AGENT FAILED: {type(exc).__name__}: {safe_error(exc)}", file=sys.stderr)
         sys.exit(1)
