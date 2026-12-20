@@ -124,6 +124,32 @@ def write_file(path: str, content: str) -> dict[str, Any]:
     return {"written": path, "bytes": len(encoded)}
 
 
+
+def prepare_project_dependencies() -> dict[str, Any]:
+    package_file = ROOT / "package.json"
+    if not package_file.exists():
+        return {"status": "skipped", "reason": "No package.json exists yet."}
+    lock_file = ROOT / "package-lock.json"
+    command = (
+        ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+        if lock_file.exists()
+        else ["npm", "install", "--package-lock=false", "--ignore-scripts", "--no-audit", "--no-fund"]
+    )
+    safe_env = {
+        key: value for key, value in os.environ.items()
+        if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD"))
+        and key.upper() not in {"GH_TOKEN", "GITHUB_TOKEN"}
+    }
+    safe_env.update({"CI": "true", "NO_COLOR": "1"})
+    result = subprocess.run(
+        command, cwd=ROOT, env=safe_env, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300, check=False,
+    )
+    if result.returncode:
+        raise RuntimeError("Dependency installation failed:\\n" + (result.stdout or "")[-12000:])
+    return {"status": "passed", "command": " ".join(command)}
+
+
 def run_check(name: str) -> dict[str, Any]:
     if name not in CHECKS:
         return {"error": "Unsupported check. Allowed checks: " + ", ".join(CHECKS)}
@@ -442,7 +468,9 @@ def main() -> int:
     coder_summary = run_coder(task, plan)
     print(coder_summary)
 
+    dependency_result = prepare_project_dependencies()
     checks = run_available_checks()
+    checks.insert(0, {"check": "dependency installation", **dependency_result})
     diff = get_diff()
     if not diff.strip():
         raise RuntimeError("The agent produced no reviewable source changes.")
@@ -479,6 +507,7 @@ def main() -> int:
         print("4/5 — Qwen3 Coder Plus: one bounded correction pass.")
         coder_summary = run_coder(task, plan, "\n\n".join(findings))
         checks = run_available_checks()
+        checks.insert(0, {"check": "dependency installation", **dependency_result})
         diff = get_diff()
     else:
         raise RuntimeError("Review loop ended unexpectedly.")
