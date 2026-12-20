@@ -22,7 +22,11 @@ from config import (
 
 ROOT = Path(__file__).resolve().parents[2]
 ALLOWED_WRITE_ROOTS = ("src", "tests", "public")
-READABLE_ROOT_FILES = {"README.md", "AGENTS.md", "package.json"}
+ROOT_WRITABLE_FILES = {
+    "package.json", "package-lock.json", "index.html",
+    "vite.config.ts", "tsconfig.json", "eslint.config.js",
+}
+READABLE_ROOT_FILES = {"README.md", "AGENTS.md"} | ROOT_WRITABLE_FILES
 CHECKS = ("build", "lint", "typecheck", "test")
 USAGE: list[dict[str, Any]] = []
 
@@ -83,9 +87,13 @@ def resolve_write_path(raw: str) -> Path:
         relative = candidate.relative_to(ROOT)
     except ValueError as exc:
         raise ValueError("Path is outside the repository.") from exc
-    if not relative.parts or relative.parts[0] not in ALLOWED_WRITE_ROOTS:
-        raise ValueError("The coding agent may write only inside src/, tests/, and public/.")
-    return candidate
+    if not relative.parts:
+        raise ValueError("A file path is required.")
+    if relative.parts[0] in ALLOWED_WRITE_ROOTS:
+        return candidate
+    if len(relative.parts) == 1 and relative.parts[0] in ROOT_WRITABLE_FILES:
+        return candidate
+    raise ValueError("The coding agent may write only inside src/, tests/, public/, and approved root project files.")
 
 
 def list_project_files() -> dict[str, Any]:
@@ -267,7 +275,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
         "Follow AGENTS.md exactly. Use only the provided tools to inspect and edit files. "
         "Never request, search for, print, or infer API keys, secrets, credentials, deployment "
         "settings, database configuration, or GitHub workflow contents. Do not use shell commands. "
-        "Write only inside src/, tests/, and public/. Do not delete files. Make focused changes, "
+        "Write only inside src/, tests/, public/, or approved root project files listed in AGENTS.md. Do not delete files. Make focused changes, "
         "add or update tests when appropriate, and run available checks. Do not claim a check passed "
         "unless run_check returned passed. If requirements are ambiguous, state the blocker rather "
         "than inventing product behavior. Finish with a concise implementation summary."
@@ -455,7 +463,7 @@ def main() -> int:
             {"role": "system", "content": (
                 "You are the technical task planner for LINGUA LEARNING. Produce a concise plan "
                 "with: objective, likely files, ordered implementation steps, acceptance criteria, "
-                "and checks. Respect AGENTS.md and do not propose edits outside src/, tests/, public/. "
+                "and checks. Respect AGENTS.md and do not propose edits outside its permitted paths. "
                 "Do not request or expose secrets. Do not introduce paid APIs or providers."
             )},
             {"role": "user", "content": task},
@@ -482,7 +490,7 @@ def main() -> int:
             "code_reviewer": review("code_reviewer", task, plan, coder_summary, diff),
         }
         ui_files = any(
-            re.search(r"\.(tsx?|jsx?|css|scss|html)$", name, re.IGNORECASE)
+            re.search(r"\.(tsx?|jsx?|css|scss|html|svg)$", name, re.IGNORECASE)
             for name in changed_files()
         )
         if ui_files:
@@ -515,7 +523,10 @@ def main() -> int:
     # The agent must not have changed supervisor, workflow, secret, or deployment files.
     changed = changed_files()
     for name in changed:
-        if not name.startswith(tuple(root + "/" for root in ALLOWED_WRITE_ROOTS)):
+        if not (
+            name.startswith(tuple(root + "/" for root in ALLOWED_WRITE_ROOTS))
+            or name in ROOT_WRITABLE_FILES
+        ):
             raise RuntimeError(f"Blocked unexpected changed path: {name}")
     git_output("diff", "--check")
     git_output("add", "--all", "--", *changed)
@@ -523,7 +534,10 @@ def main() -> int:
     if not staged:
         raise RuntimeError("No staged application changes were produced.")
     for name in staged:
-        if not name.startswith(tuple(root + "/" for root in ALLOWED_WRITE_ROOTS)):
+        if not (
+            name.startswith(tuple(root + "/" for root in ALLOWED_WRITE_ROOTS))
+            or name in ROOT_WRITABLE_FILES
+        ):
             raise RuntimeError(f"Blocked staged path: {name}")
     git_output("commit", "-m", "feat(agent): implement approved repository task")
     changed = staged
