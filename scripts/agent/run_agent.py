@@ -16,6 +16,7 @@ from config import (
     MAX_FILE_BYTES,
     MAX_REPAIR_ROUNDS,
     MAX_REVIEW_DIFF_CHARS,
+    MAX_PROVIDER_TOKENS_PER_RUN,
     ROUTES,
     ModelRoute,
 )
@@ -35,13 +36,28 @@ def record_usage(route: ModelRoute, response: Any) -> None:
     usage = getattr(response, "usage", None)
     if usage is None:
         return
+    prompt_tokens = getattr(usage, "prompt_tokens", None)
+    completion_tokens = getattr(usage, "completion_tokens", None)
+    total_tokens = getattr(usage, "total_tokens", None)
+    if total_tokens is None and isinstance(prompt_tokens, int) and isinstance(completion_tokens, int):
+        total_tokens = prompt_tokens + completion_tokens
     USAGE.append({
         "provider": route.provider,
         "model": route.model,
-        "prompt_tokens": getattr(usage, "prompt_tokens", None),
-        "completion_tokens": getattr(usage, "completion_tokens", None),
-        "total_tokens": getattr(usage, "total_tokens", None),
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
     })
+    cap = MAX_PROVIDER_TOKENS_PER_RUN.get(route.provider)
+    provider_total = sum(
+        item["total_tokens"] or 0 for item in USAGE
+        if item["provider"] == route.provider
+    )
+    if cap is not None and provider_total > cap:
+        raise RuntimeError(
+            f"{route.provider} reached the per-run safety budget of {cap} tokens. "
+            "The run stopped; no paid fallback is configured."
+        )
 
 
 def model_client(route: ModelRoute) -> OpenAI:
@@ -74,6 +90,15 @@ def resolve_read_path(raw: str) -> Path:
     parts = relative.parts
     if not parts:
         raise ValueError("A file path is required.")
+    if any(
+        part.lower().startswith(".env")
+        or part.lower() in {".dev.vars", "wrangler.toml", "credentials.json", "secrets.json"}
+        or "secret" in part.lower()
+        or "credential" in part.lower()
+        or part.lower().endswith((".pem", ".p12", ".pfx", ".key", ".keystore"))
+        for part in parts
+    ):
+        raise ValueError("Sensitive or credential-like paths are blocked.")
     if parts[0] in ALLOWED_WRITE_ROOTS:
         return candidate
     if len(parts) == 1 and parts[0] in READABLE_ROOT_FILES:
@@ -89,6 +114,15 @@ def resolve_write_path(raw: str) -> Path:
         raise ValueError("Path is outside the repository.") from exc
     if not relative.parts:
         raise ValueError("A file path is required.")
+    if any(
+        part.lower().startswith(".env")
+        or part.lower() in {".dev.vars", "wrangler.toml", "credentials.json", "secrets.json"}
+        or "secret" in part.lower()
+        or "credential" in part.lower()
+        or part.lower().endswith((".pem", ".p12", ".pfx", ".key", ".keystore"))
+        for part in relative.parts
+    ):
+        raise ValueError("Sensitive or credential-like paths are blocked.")
     if relative.parts[0] in ALLOWED_WRITE_ROOTS:
         return candidate
     if len(relative.parts) == 1 and relative.parts[0] in ROOT_WRITABLE_FILES:
@@ -225,7 +259,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "write_file",
-            "description": "Create or replace a UTF-8 file only inside src/, tests/, or public/. No deletes or other paths.",
+            "description": "Create or replace a UTF-8 file only inside src/, tests/, public/, or the root project files explicitly listed in AGENTS.md. No deletes or other paths.",
             "parameters": {
                 "type": "object",
                 "properties": {
