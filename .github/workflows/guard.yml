@@ -6,23 +6,56 @@ on:
   push:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
   protect-sensitive-files:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out repository history
+        uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
-      - name: منع تعديل الملفات الحساسة
+      - name: Validate changed paths
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
         run: |
-          CHANGED_FILES=$(git diff --name-only HEAD~1 HEAD)
-          echo "الملفات المعدلة:"
-          echo "$CHANGED_FILES"
-          
-          # منع تعديل الأسرار أو إعدادات قاعدة البيانات أو هذا الفحص نفسه
-          if echo "$CHANGED_FILES" | grep -E "^\.env|wrangler\.toml|^\.github/workflows/"; then
-            echo "❌ خطأ: حاول الوكيل تعديل ملف محمي!"
-            exit 1
+          set -euo pipefail
+
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            CHANGED_FILES="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
+          elif [[ -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]]; then
+            CHANGED_FILES="$(git diff --name-only "$BEFORE_SHA" "$AFTER_SHA")"
+          else
+            CHANGED_FILES="$(git diff-tree --no-commit-id --name-only -r "$AFTER_SHA")"
           fi
-          echo "✅ جميع التعديلات داخل النطاق المسموح."
+
+          echo "Changed files:"
+          printf '%s\n' "$CHANGED_FILES"
+
+          if [[ -z "$CHANGED_FILES" ]]; then
+            echo "No changed files detected."
+            exit 0
+          fi
+
+          while IFS= read -r file; do
+            [[ -z "$file" ]] && continue
+            case "$file" in
+              src/*|tests/*|public/*|AGENTS.md|.github/workflows/guard.yml|.github/workflows/lingua-agent.yml|scripts/agent/*|docs/agent-setup.md)
+                ;;
+              *)
+                echo "Blocked path: $file"
+                echo "Only approved application paths and supervisor setup files may change."
+                exit 1
+                ;;
+            esac
+          done <<< "$CHANGED_FILES"
+
+          echo "All changed paths are within the approved allowlist."
