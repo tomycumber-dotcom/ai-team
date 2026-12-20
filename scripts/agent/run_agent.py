@@ -317,15 +317,14 @@ def changed_files() -> list[str]:
 
 def get_diff() -> str:
     diff = git_output("diff", "--no-ext-diff", "--", "src", "tests", "public")
-    untracked = [p for p in changed_files() if not (ROOT / p).exists() is False]
-    if not diff and untracked:
-        # New files are included below without invoking a shell or reading outside allowed roots.
-        blocks = []
-        for name in untracked:
-            target = resolve_read_path(name)
-            if target.is_file() and target.stat().st_size <= MAX_FILE_BYTES:
-                blocks.append(f"NEW FILE: {name}\n" + target.read_text(encoding="utf-8"))
-        diff = "\n\n".join(blocks)
+    untracked = git_output("ls-files", "--others", "--exclude-standard").splitlines()
+    blocks = []
+    for name in untracked:
+        target = resolve_read_path(name)
+        if target.is_file() and target.stat().st_size <= MAX_FILE_BYTES:
+            blocks.append(f"NEW FILE: {name}\n" + target.read_text(encoding="utf-8"))
+    if blocks:
+        diff = (diff + "\n\n" + "\n\n".join(blocks)).strip()
     return diff[:MAX_REVIEW_DIFF_CHARS]
 
 
@@ -456,7 +455,7 @@ def main() -> int:
         if not name.startswith(tuple(root + "/" for root in ALLOWED_WRITE_ROOTS)):
             raise RuntimeError(f"Blocked unexpected changed path: {name}")
     git_output("diff", "--check")
-    git_output("add", "--all", "--", "src", "tests", "public")
+    git_output("add", "--all", "--", *changed)
     staged = git_output("diff", "--cached", "--name-only").splitlines()
     if not staged:
         raise RuntimeError("No staged application changes were produced.")
