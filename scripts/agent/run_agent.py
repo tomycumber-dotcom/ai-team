@@ -372,7 +372,12 @@ def changed_files() -> list[str]:
 
 
 def get_diff() -> str:
-    diff = git_output("diff", "--no-ext-diff", "--", "src", "tests", "public")
+    diff = git_output(
+        "diff", "--no-ext-diff", "--",
+        "src", "tests", "public",
+        "package.json", "package-lock.json", "index.html",
+        "vite.config.ts", "tsconfig.json", "eslint.config.js",
+    )
     untracked = git_output("ls-files", "--others", "--exclude-standard").splitlines()
     blocks = []
     for name in untracked:
