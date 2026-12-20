@@ -48,7 +48,7 @@ jobs:
           while IFS= read -r file; do
             [[ -z "$file" ]] && continue
             case "$file" in
-              src/*|tests/*|public/*|AGENTS.md|.github/workflows/guard.yml|.github/workflows/lingua-agent.yml|scripts/agent/*|docs/agent-setup.md)
+              src/*|tests/*|public/*|.gitignore|AGENTS.md|.github/workflows/guard.yml|.github/workflows/lingua-agent.yml|scripts/agent/*|docs/agent-setup.md)
                 ;;
               *)
                 echo "Blocked path: $file"
