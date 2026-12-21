@@ -61,7 +61,7 @@ OPENROUTER_FREE = ModelRoute(
 FALLBACKS = {
     "planner": (OPENROUTER_FREE, ROUTES["architect"]),
     "architect": (ROUTES["code_reviewer"], OPENROUTER_FREE),
-    "code_reviewer": (ROUTES["architect"], OPENROUTER_FREE),
+    "code_reviewer": (OPENROUTER_FREE, ROUTES["architect"]),
     "ux_reviewer": (OPENROUTER_FREE, ROUTES["code_reviewer"]),
 }
 
