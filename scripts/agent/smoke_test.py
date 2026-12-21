@@ -7,7 +7,7 @@ from typing import Any
 
 from openai import OpenAI
 
-from config import FALLBACKS, ROUTES
+from config import OPENROUTER_FREE, ROUTES
 
 
 def probe(route: Any, tool_call: bool = False) -> bool:
@@ -65,7 +65,7 @@ def probe(route: Any, tool_call: bool = False) -> bool:
 
 
 def main() -> int:
-    routes = [ROUTES["coder"], ROUTES["planner"], ROUTES["architect"], ROUTES["code_reviewer"], OPENROUTER]
+    routes = [ROUTES["coder"], ROUTES["planner"], ROUTES["architect"], ROUTES["code_reviewer"], OPENROUTER_FREE]
     seen = set()
     results = {}
     for route in routes:
@@ -86,10 +86,6 @@ def main() -> int:
     print("\nConnectivity check passed: a coder and at least one reviewer/planner are available.")
     print("Unavailable optional providers remain on standby; no paid route is configured.")
     return 0
-
-
-# Import the single shared OpenRouter free route without duplicating its config.
-from config import OPENROUTER_FREE as OPENROUTER
 
 
 if __name__ == "__main__":
