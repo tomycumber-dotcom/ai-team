@@ -17,6 +17,7 @@ from config import (
     MAX_REPAIR_ROUNDS,
     MAX_REVIEW_DIFF_CHARS,
     MAX_PROVIDER_TOKENS_PER_RUN,
+    FALLBACKS,
     ROUTES,
     ModelRoute,
 )
@@ -30,6 +31,7 @@ ROOT_WRITABLE_FILES = {
 READABLE_ROOT_FILES = {"README.md", "AGENTS.md"} | ROOT_WRITABLE_FILES
 CHECKS = ("build", "lint", "typecheck", "test")
 USAGE: list[dict[str, Any]] = []
+ACTIVE_ROUTES: dict[str, ModelRoute] = {}
 
 
 def record_usage(route: ModelRoute, response: Any) -> None:
@@ -62,7 +64,7 @@ def record_usage(route: ModelRoute, response: Any) -> None:
 
 def safe_error(exc: Exception) -> str:
     message = str(exc)
-    for secret_name in ("APINEX_API_KEY", "XKIRO_API_KEY", "NVIDIA_API_KEY", "GEMINI_API_KEY"):
+    for secret_name in ("XKIRO_API_KEY", "NVIDIA_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
         secret_value = os.environ.get(secret_name, "")
         if secret_value:
             message = message.replace(secret_value, "[REDACTED]")
@@ -88,6 +90,23 @@ def ask(route: ModelRoute, messages: list[dict[str, Any]], max_tokens: int = 250
     if not text:
         raise RuntimeError(f"{route.role} returned an empty response.")
     return text.strip()
+
+
+def ask_role(role: str, messages: list[dict[str, Any]], max_tokens: int = 2500) -> str:
+    """Try the primary free route, then ordered free-only provider fallbacks."""
+    candidates = (ROUTES[role], *FALLBACKS.get(role, ()))
+    failures = []
+    for route in candidates:
+        try:
+            result = ask(route, messages, max_tokens=max_tokens)
+            ACTIVE_ROUTES[role] = route
+            if route != ROUTES[role]:
+                print(f"{role}: primary unavailable; using free fallback {route.provider}/{route.model}.")
+            return result
+        except Exception as exc:
+            failures.append(f"{route.provider}/{route.model}: {type(exc).__name__}: {safe_error(exc)[:300]}")
+            print(f"{role}: {route.provider}/{route.model} unavailable; trying the next free route.")
+    raise RuntimeError(f"No free model route is available for {role}. " + " | ".join(failures))
 
 
 def resolve_read_path(raw: str) -> Path:
@@ -449,8 +468,8 @@ def review(route_key: str, task: str, plan: str, coder_summary: str, diff: str) 
         f"TASK:\n{task}\n\nPLAN:\n{plan}\n\nCODER SUMMARY:\n{coder_summary}\n\n"
         f"DIFF / NEW FILE CONTENT:\n{diff}"
     )
-    return ask(route, [{"role": "system", "content": "You are an independent senior software reviewer."},
-                       {"role": "user", "content": prompt}], max_tokens=3000)
+    return ask_role(route_key, [{"role": "system", "content": "You are an independent senior software reviewer."},
+                            {"role": "user", "content": prompt}], max_tokens=3000)
 
 
 def review_requires_changes(text: str) -> bool:
@@ -481,7 +500,7 @@ def write_report(task: str, plan: str, coder_summary: str, checks: list[dict[str
                     (f" — {item['reason']}" if item.get("reason") else "") for item in checks)
     sections.append("## Independent reviews")
     for key, value in reviews.items():
-        sections.extend([f"### {ROUTES[key].model}", value])
+        sections.extend([f"### {ACTIVE_ROUTES.get(key, ROUTES[key]).model}", value])
     sections.append("## Model token usage")
     if USAGE:
         for item in USAGE:
@@ -505,8 +524,8 @@ def main() -> int:
         raise RuntimeError("Task input is too long (maximum 8,000 characters).")
 
     print("1/5 — GPT-6 Luna: planning the task.")
-    plan = ask(
-        ROUTES["planner"],
+    plan = ask_role(
+        "planner",
         [
             {"role": "system", "content": (
                 "You are the technical task planner for LINGUA LEARNING. Produce a concise plan "
