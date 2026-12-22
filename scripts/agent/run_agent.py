@@ -585,19 +585,21 @@ def main() -> int:
     coder_summary = run_coder(task, plan)
     print(coder_summary)
 
-    dependency_result = prepare_project_dependencies()
-    checks = run_available_checks()
-    checks.insert(0, {"check": "dependency installation", **dependency_result})
     changed = changed_files()
     if READ_ONLY_TASK:
         if changed:
             raise RuntimeError(
                 "Read-only task changed repository files: " + ", ".join(changed)
             )
-        write_report(task, plan, coder_summary, checks, {}, [])
+        # Read-only inspection must not install dependencies or execute project scripts.
+        write_report(task, plan, coder_summary, [], {}, [])
         mark_read_only_completion()
-        print("5/5 — Read-only inspection completed; no changes were expected or produced.")
+        print("5/5 — Read-only inspection completed; no changes or project commands were run.")
         return 0
+
+    dependency_result = prepare_project_dependencies()
+    checks = run_available_checks()
+    checks.insert(0, {"check": "dependency installation", **dependency_result})
 
     diff = get_diff()
     if not diff.strip():
