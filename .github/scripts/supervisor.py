@@ -172,7 +172,8 @@ def step_summary(content: str) -> None:
 def main() -> int:
     repo, token, task = env("REPO"), env("GITHUB_TOKEN"), env("MANUAL_PROMPT")
     base, run_id = os.environ.get("BASE_BRANCH", "main"), env("GITHUB_RUN_ID")
-    branch = f"ai/task-{run_id}"
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+    branch = f"ai/task-{run_id}-attempt-{attempt}"
     with open(".ai/SUPERVISOR_RULES.md", encoding="utf-8") as handle:
         rules = handle.read()
 
@@ -195,11 +196,12 @@ def main() -> int:
             write_file(token, repo, branch, item["path"], item["content"])
             changed.append(item["path"])
 
-        report_path = f"{REPORT_DIR}/AUTO_TASK_{run_id}_EXECUTION_REPORT.md"
+        report_path = f"{REPORT_DIR}/AUTO_TASK_{run_id}_ATTEMPT_{attempt}_EXECUTION_REPORT.md"
         date = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         report = f"""# Automated Task Execution Report
 
 - Run ID: {run_id}
+- Run attempt: {attempt}
 - Date: {date}
 - Base branch: {base}
 - Task branch: {branch}
