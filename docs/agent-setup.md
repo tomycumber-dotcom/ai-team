@@ -1,110 +1,136 @@
-# LINGUA LEARNING — Coding Agent Environment
+# LINGUA LEARNING — Gemini Helium Engineering Control Plane
 
-## Purpose
+## Intended operating model
 
-This repository's coding automation is separate from the future AI language teacher inside
-the LINGUA LEARNING product. Coding tasks are started manually from GitHub Actions on
-`main`. The central supervisor creates an isolated branch, delegates to specialist models,
-runs bounded checks and reviews, and opens a draft pull request only when reviewable changes
-exist. It never merges.
+Gemini Helium is the lead engineer and central supervisor, not a passive planner or one reviewer among several. It owns task decomposition, repository inspection, model selection, capability assignment, specialist dispatch, monitoring, review, repair decisions, and the final execution report.
 
-## The single coding entry point
+Specialist models work only on tasks Gemini Helium assigns. The role label is free-form and describes the specialist's expertise; it does not impose a fixed permission ceiling. A separate work type (implementation, review, testing, inspection, operations, or release) drives workflow gates but never determines permissions. Gemini chooses the exact capabilities for each grant, including an empty capability set when a model only needs supplied context, bounded by the permissions installed by the repository owner on the GitHub App.
 
-Use **Actions → Gemini Helium Central Supervisor → Run workflow** for all coding tasks.
-Enter a specific task with expected behavior, acceptance criteria, and constraints.
+This coding control plane is separate from the future AI language teacher inside the LINGUA LEARNING product.
 
-Gemini Helium is the central task classifier and planner. It produces a structured plan,
-then dispatches it to the specialist pipeline. The pipeline uses xKiro Qwen as the code editor,
-Gemini and NVIDIA for independent reviews, and configured free OpenRouter fallbacks when needed.
-A single bounded repair round is allowed when reviewers request changes.
+## Runtime components
 
-The **LINGUA Model Provider Connectivity** workflow is diagnostic only. It tests configured
-model routes and cannot execute coding tasks.
+| Component | Responsibility |
+|---|---|
+| `supervisor_orchestrator.py` | Gemini Helium tool-calling loop, decomposition, model routing, delegation, audit, report |
+| `github_tools.py` | Capability-gated GitHub repository, branch, file, PR, workflow, settings, ruleset, collaborator, issue, and release operations |
+| `control_plane.py` | Root supervisor session, task grants, scoped installation tokens, revocation |
+| `permissions.py` | Ed25519-signed task grants, expiry, capability validation, revocation, audit |
+| `github_app.py` | GitHub App JWT authentication and short-lived installation-token lifecycle |
+| `run_agent.py` | Specialist model execution, local file tools, delegated GitHub tools, checks, specialist report |
 
-## Model roles and routes
+## Authority and delegation
 
-| Role | Configured route | Responsibility |
-|---|---|---|
-| Central supervisor | Gemini API model alias `gemini-helium` | Classify the task, define plan and acceptance criteria, dispatch work |
-| Optional standalone planner | Gemini `gemini-3.8-flash` | Used only when the agent is run outside the central workflow |
-| Coder | xKiro `qwen/qwen3-coder-plus:free` | Primary code editing through restricted function tools |
-| Architect reviewer | NVIDIA `nvidia/nemotron-3.5-super-vl-120b-a12b` | Architecture, scope, maintainability |
-| Code reviewer | Gemini `gemini-3.8-flash` | Correctness, edge cases, security |
-| UI/UX reviewer | NVIDIA Nemotron 3.5 Super VL | UI code, accessibility, responsive behavior |
+1. The trusted workflow starts on `main` and creates an isolated local task branch.
+2. Gemini Helium initializes a GitHub App installation token and verifies that the token has the required effective repository permission ceiling.
+3. The supervisor creates/reuses the corresponding remote task branch, inspects the repository, and runs its tool-calling loop.
+4. Gemini Helium chooses a configured specialist route, free-form task role, work type, and exact capability set, then issues a task-specific grant with expiry.
+5. The trusted launcher mints a short-lived GitHub installation token scoped to those capabilities.
+6. The specialist receives only its signed grant, a public signature-verification key, its scoped token, its selected model route, and the tools allowed by the grant. It never receives the App private key, supervisor token, or grant-signing private key.
+7. Every local or GitHub tool operation checks the task grant. The GitHub operation broker also checks the exact capability before sending the request. File writes/deletes and PR creation are bound to the active task branch; the workflow owns draft-PR publication.
+8. On success, failure, or timeout, the supervisor revokes the grant and GitHub installation token. The execution report records issuance, checks, completion/failure, and revocation.
+9. Gemini Helium reviews specialist results and can delegate additional reviewer, tester, or repair tasks. The workflow reconciles local specialist commits with any GitHub API branch commits, pushes the task branch, and opens a draft PR when there are reviewable changes.
 
-### Free fallback order
+The supervisor may delegate any capability within the GitHub App's installed permission ceiling. Role names are descriptive rather than hard-coded permission ceilings. Gemini should grant the minimum exact set required for each task.
 
-- Architect review: Gemini, then OpenRouter.
-- Code review: OpenRouter, then NVIDIA.
-- UI/UX review: OpenRouter, then Gemini.
-- Standalone planning: OpenRouter, then NVIDIA.
-- xKiro remains the sole code-editing model; review providers are not silently promoted
-  into code-writing roles.
+## Current GitHub operation catalogue
 
-OpenRouter's `openrouter/free` route is a best-effort free fallback, not a guarantee of
-unlimited availability. No paid-model fallback is configured.
+The supervisor operation catalogue currently covers:
+- repository identity, visibility, settings, and safe repository-wide file discovery/read;
+- branch listing, isolated branch creation/deletion (never the default branch), safe file creation/update/deletion on task branches;
+- pull-request listing, inspection, draft creation, update, comments, and formal reviews (merge remains unavailable);
+- Actions workflow listing, run inspection, rerun/cancel, dispatch, and secret-name metadata (never secret values);
+- repository settings and branch-protection/ruleset inspection and updates;
+- collaborator listing, permission updates, and removal (the repository owner cannot be removed);
+- issue listing, creation, and updates;
+- discussion listing, creation, reading, and comments through GraphQL;
+- Projects v2 listing and management;
+- Actions secret-name metadata (never secret values), workflow and check-run inspection;
+- GitHub Pages configuration/disable, deployment environments, deployments, commit statuses, security alert inspection/resolution (secret scanning, code scanning, Dependabot), and release create/update/delete management.
 
-## Required GitHub Actions secrets
+Security and credential boundaries:
+- Security alert tools return alert metadata and evidence locations only; they never return secret values.
+- The supervisor must inspect evidence before resolving/dismissing a security alert and leave it open when evidence is insufficient.
+- Repository/Dependabot/Codespaces secret values, App private keys, webhook secrets, billing, and organization ownership remain outside model access. Actions secret-name metadata may be listed, but values cannot be read or written by model tools.
 
-Configure these repository Actions secrets:
+Specialist tool lists are filtered by the exact capabilities in their task grant. The catalogue is intentionally explicit rather than exposing arbitrary HTTP requests or shell commands. Additional GitHub API areas can be added as typed operations when required.
 
-- `GEMINI_API_KEY` — central supervisor and Gemini review.
-- `XKIRO_API_KEY` — required coding model.
-- `NVIDIA_API_KEY` — architecture and UI/UX review.
-- `OPENROUTER_API_KEY` — free-model fallback.
+## GitHub App setup — required from the repository owner
 
-Secret values must remain in GitHub Actions secrets. Never place them in repository files,
-task descriptions, or logs. The connectivity workflow does not reveal secret values.
+The default GitHub Actions `GITHUB_TOKEN` cannot provide repository-administration authority or mint independently scoped tokens for each specialist. A GitHub App is therefore required.
 
-## Provider connectivity check
+Create a GitHub App owned by the repository owner and install it on `tomycumber-dotcom/Lingua-learning`. Grant these repository permissions:
 
-1. Open **Actions → LINGUA Model Provider Connectivity**.
-2. Select **Run workflow** on `main`.
-3. Review the individual `PASS`, `UNAVAILABLE`, or `SKIP` results.
-4. xKiro must pass its function/tool-call test.
-5. At least one planning/review provider (Gemini, NVIDIA, or OpenRouter) must respond.
-6. Optional provider failures are acceptable only if the required minimum remains available.
+| GitHub App permission | Access |
+|---|---|
+| Administration | Read and write |
+| Actions | Read and write |
+| Checks | Read and write |
+| Contents | Read and write |
+| Deployments | Read and write |
+| Environments | Read and write |
+| Discussions | Read and write |
+| Issues | Read and write |
+| Metadata | Read-only |
+| Pages | Read and write |
+| Pull requests | Read and write |
+| Repository projects | Read and write |
+| Commit statuses | Read and write |
+| Secret scanning alerts | Read and write |
+| Code scanning alerts (Security events) | Read and write |
+| Dependabot alerts (Vulnerability alerts) | Read and write |
+| Workflows | Read and write |
 
-The latest recorded connectivity run before the current supervisor repair reported PASS for
-xKiro, Gemini, NVIDIA, and OpenRouter. Provider quotas, model availability, and credentials
-can change, so rerun this check before important work.
+Install the App on this repository. Repository selection must include `Lingua-learning`. The App's installation permissions are the hard maximum; Gemini Helium can delegate narrower subsets but cannot expand beyond the owner's configuration.
 
-## Task execution and outcomes
+Add these **repository Actions secrets**. GitHub reserves the `GITHUB_` prefix, so use the supported `SUPERVISOR_` names below:
+
+- `SUPERVISOR_APP_ID` — the GitHub App ID.
+- `SUPERVISOR_APP_PRIVATE_KEY` — the App private key PEM.
+- `SUPERVISOR_APP_INSTALLATION_ID` — the installation ID for this repository.
+- `PERMISSION_SIGNING_KEY` — a random secret of at least 32 characters. This stays in the supervisor process and is never passed to specialist processes.
+
+The existing provider secrets must also be configured for the selected routes:
+- `GEMINI_API_KEY` — Gemini Helium supervisor and Gemini specialist routes.
+- `XKIRO_API_KEY` — xKiro coding route.
+- `NVIDIA_API_KEY` — NVIDIA specialist routes.
+- `OPENROUTER_API_KEY` — configured free fallback routes where used.
+
+Never place any secret value in repository files, prompts, issue text, PR bodies, or logs. Repository secrets are not readable through this system. GitHub does not return stored Actions secret values through its API.
+
+## Running a task
 
 1. Open **Actions → Gemini Helium Central Supervisor**.
-2. Select **Run workflow**, keep the branch set to `main`, and enter one task.
-3. Inspect the run summary and download its execution-report artifact.
-4. If the task produces reviewed source changes, the workflow publishes an isolated branch
-   and opens a draft PR. Review all files and CI results before merging manually.
-5. If the task is explicitly read-only or produces no changes, the workflow completes with
-   a report artifact and does not attempt to push an empty branch or create an empty PR.
-6. If a provider, check, or review gate fails, the workflow fails and records the failure report.
+2. Select **Run workflow** on `main`.
+3. Enter the task with the expected behavior, acceptance criteria, and constraints.
+4. Inspect the workflow summary and download the execution-report artifact.
+5. Inspect the generated draft PR, its changed files, independent reviews, and required checks.
+6. Merge manually only after review and explicit approval.
 
-## Repository access and safety boundaries
+Do not run the coding workflow from an unapproved branch. The workflow does not write directly to `main`, force-push, or auto-merge. Human merge approval remains a release gate.
 
-The agent discovers and reads text files across the repository, including `.github/`, `.ai/`,
-`scripts/`, and `docs/`. This avoids the earlier failure where discovery searched only
-`src/`, `tests/`, and `public/` even though those folders do not exist in the current repository.
+## Security boundaries
 
-In ordinary mode, it can modify project files broadly, but supervisor control-plane paths
-(`.github/`, `.ai/`, `scripts/agent/`, `AGENTS.md`, and `docs/agent-setup.md`) remain
-write-protected. To modify those paths, a human must explicitly enable **maintenance_mode**
-in the manual workflow form and submit a task specifically scoped to supervisor maintenance.
+- The supervisor's root token and App private key stay in the trusted supervisor process.
+- Specialists receive task-scoped installation tokens, not the supervisor token.
+- Specialists receive only the public key needed to verify the signed grant; they cannot mint or expand grants.
+- Grants expire and are revoked on task completion, failure, or timeout.
+- Every privileged tool operation checks the exact granted capability.
+- Secrets, deployment credentials, private keys, billing, organization ownership, App ownership, and account recovery controls are not exposed to model tools.
+- No arbitrary model-generated shell command execution is available.
+- Destructive repository operations remain explicit typed tools; deleting the repository, transferring ownership, billing changes, and automatic PR merging are not exposed.
 
-Even in maintenance mode, the agent cannot read or write environment files, secrets,
-credentials, private keys, deployment credentials, Git metadata, or generated dependency/build
-directories. There is no arbitrary shell-command tool and no delete-file tool. File changes
-are committed only on the isolated task branch, checked, independently reviewed, and submitted
-as a draft PR. The supervisor never merges; a human must inspect and merge.
+## Verification status
 
-Read-only tasks have the write tool removed from the model's available tool list and a second
-dispatch-level write guard. Test subprocesses receive no API keys or GitHub credentials.
+The branch has unit and workflow validation, but the live end-to-end control loop is not yet proven until the repository owner completes GitHub App installation and Actions secrets configuration, then runs a controlled test task.
 
-## Repository protection
+Full readiness requires a successful live run proving:
+- Gemini Helium itself uses the repository tool catalogue and completes the orchestration loop;
+- it selects different specialist routes based on the task;
+- it grants different capability sets to different specialists;
+- a specialist cannot call an ungranted tool or access the supervisor token/private signing key;
+- scoped GitHub tokens actually work for the granted operations and are revoked afterward;
+- task branch writes, review, checks, report, and draft PR all complete successfully;
+- the execution report accurately records each delegation and permission lifecycle.
 
-The GitHub connector used for this inspection could not read the repository rulesets or
-branch-protection endpoint (GitHub returned 403 for those administrative endpoints).
-Therefore the current state of the ruleset and required status checks is **not independently
-verified here**. Confirm in Settings → Rules → Rulesets that `main` has an active rule
-requiring pull requests and the intended successful checks. Do not treat the branch API's
-`protected: false` field alone as proof that no ruleset applies.
+Until that live test passes, the system must be described as **implemented in code and awaiting live credential-backed verification**, not as fully operational.

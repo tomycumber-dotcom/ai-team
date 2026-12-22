@@ -1,10 +1,12 @@
 """Tests for safe task-mode behavior in the multi-model agent."""
+import json
 import os
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import run_agent
+from permissions import PermissionBroker
 
 
 class AgentTaskModeTests(unittest.TestCase):
@@ -23,17 +25,67 @@ class AgentTaskModeTests(unittest.TestCase):
     def test_invalid_plan_is_not_silently_read_only(self):
         self.assertFalse(run_agent.plan_is_read_only("not-json"))
 
-    def test_read_only_mode_blocks_write_tool_dispatch(self):
-        previous = run_agent.READ_ONLY_TASK
-        try:
-            run_agent.READ_ONLY_TASK = True
+    def test_write_tool_dispatch_requires_explicit_capability(self):
+        with patch.object(run_agent, "has_capability", return_value=False):
             result = run_agent.dispatch_tool(
                 "write_file",
                 {"path": "src/should-not-exist.txt", "content": "blocked"},
             )
-            self.assertIn("disabled", result.get("error", "").lower())
-        finally:
-            run_agent.READ_ONLY_TASK = previous
+        self.assertIn("does not authorize", result.get("error", "").lower())
+
+    def test_worker_verifies_grant_with_public_key_only(self):
+        issuer = PermissionBroker("public-verifier-test-signing-key-123456")
+        grant = issuer.issue(
+            task_id="TASK_PUBLIC_VERIFY",
+            agent_id="test-reader",
+            role="reader",
+            capabilities={"repo.discover", "repo.read"},
+        )
+        with patch.dict(os.environ, {
+            "TASK_GRANT_JSON": json.dumps(grant.to_wire()),
+            "PERMISSION_VERIFY_KEY": issuer.public_key,
+            "TASK_AGENT_ID": "test-reader",
+            "DELEGATED_GITHUB_TOKEN": "scoped-test-token",
+            "GITHUB_REPOSITORY": "owner/repo",
+            "SUPERVISOR_BRANCH": "supervisor/test",
+        }, clear=False):
+            os.environ.pop("PERMISSION_SIGNING_KEY", None)
+            run_agent.load_task_grant()
+            self.assertTrue(run_agent.has_capability("repo.read"))
+            self.assertFalse(run_agent.has_capability("repository.settings.write"))
+        self.assertEqual(run_agent.GITHUB_OPERATION_BROKER.granted_capabilities, grant.capabilities)
+        run_agent.ACTIVE_GRANT = None
+        run_agent.PERMISSION_PUBLIC_KEY = ""
+        run_agent.TASK_AGENT_ID = ""
+        run_agent.GITHUB_OPERATION_BROKER = None
+
+    def test_worker_accepts_non_file_task_without_repository_discovery(self):
+        issuer = PermissionBroker("public-verifier-test-signing-key-123456")
+        grant = issuer.issue(
+            task_id="TASK_SETTINGS_ONLY",
+            agent_id="settings-specialist",
+            role="repository settings operator",
+            capabilities={"repository.settings.read", "repository.settings.write"},
+        )
+        with patch.dict(os.environ, {
+            "TASK_GRANT_JSON": json.dumps(grant.to_wire()),
+            "PERMISSION_VERIFY_KEY": issuer.public_key,
+            "TASK_AGENT_ID": "settings-specialist",
+            "DELEGATED_GITHUB_TOKEN": "scoped-settings-token",
+            "GITHUB_REPOSITORY": "owner/repo",
+            "SUPERVISOR_BRANCH": "supervisor/test",
+        }, clear=False):
+            run_agent.load_task_grant()
+            self.assertTrue(run_agent.has_capability("repository.settings.write"))
+            self.assertFalse(run_agent.has_capability("repo.discover"))
+        run_agent.ACTIVE_GRANT = None
+        run_agent.PERMISSION_PUBLIC_KEY = ""
+        run_agent.TASK_AGENT_ID = ""
+        run_agent.GITHUB_OPERATION_BROKER = None
+
+    def test_read_change_diff_returns_branch_changes(self):
+        with patch.object(run_agent, "get_diff", return_value="diff --git a/a b/a"):
+            self.assertIn("diff --git", run_agent.read_change_diff()["diff"])
 
     def test_read_only_completion_sets_workflow_skip_flag(self):
         with tempfile.NamedTemporaryFile(mode="r+", encoding="utf-8") as env_file:
@@ -86,11 +138,10 @@ class AgentTaskModeTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(run_agent.resolve_read_path(path).name, path.split("/")[-1])
 
-    def test_normal_mode_allows_project_docs_and_scripts_but_blocks_control_plane_writes(self):
+    def test_normal_mode_blocks_protected_control_plane_writes_without_grant(self):
         with patch.dict(os.environ, {"SUPERVISOR_MAINTENANCE_MODE": "false"}):
-            self.assertEqual(
-                run_agent.resolve_write_path("docs/PROJECT_CHARTER.md").as_posix().endswith("docs/PROJECT_CHARTER.md"),
-                True,
+            self.assertTrue(
+                run_agent.resolve_write_path("docs/PROJECT_CHARTER.md").as_posix().endswith("docs/PROJECT_CHARTER.md")
             )
             for path in (
                 ".github/workflows/gemini-supervisor.yml",
@@ -99,18 +150,19 @@ class AgentTaskModeTests(unittest.TestCase):
                 "AGENTS.md",
                 "docs/agent-setup.md",
             ):
-                with self.subTest(path=path):
-                    with self.assertRaises(ValueError):
+                with self.subTest(path=path), patch.object(run_agent, "has_capability", return_value=False):
+                    with self.assertRaises(PermissionError):
                         run_agent.resolve_write_path(path)
 
-    def test_maintenance_mode_allows_supervisor_control_plane_writes(self):
-        with patch.dict(os.environ, {"SUPERVISOR_MAINTENANCE_MODE": "true"}):
+    def test_supervisor_config_capability_allows_protected_control_plane_writes(self):
+        with patch.object(run_agent, "has_capability", side_effect=lambda name: name == "supervisor.config.write"):
             for path in (
                 ".github/workflows/gemini-supervisor.yml",
                 ".github/scripts/supervisor.py",
                 ".ai/SUPERVISOR_RULES.md",
                 "scripts/agent/run_agent.py",
                 "AGENTS.md",
+                "docs/agent-setup.md",
             ):
                 with self.subTest(path=path):
                     self.assertEqual(run_agent.resolve_write_path(path).name, path.split("/")[-1])

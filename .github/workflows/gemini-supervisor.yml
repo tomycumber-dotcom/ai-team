@@ -7,12 +7,6 @@ on:
         description: "Describe the complete coding task for Gemini Helium"
         required: true
         type: string
-      maintenance_mode:
-        description: "Allow this task to modify supervisor, agent, policy, and workflow files. Enable only for explicitly scoped maintenance work."
-        required: false
-        default: false
-        type: boolean
-
 permissions:
   contents: write
   pull-requests: write
@@ -24,14 +18,13 @@ concurrency:
 jobs:
   supervise:
     name: Plan, delegate, monitor, review, and report
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
       - name: Check out the approved base branch
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.ref }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -43,13 +36,11 @@ jobs:
           cache-dependency-path: scripts/agent/requirements.txt
 
       - name: Install supervisor and specialist runtimes
-        run: |
-          python -m pip install --disable-pip-version-check -r scripts/agent/requirements.txt
-          python -m pip install --disable-pip-version-check "google-genai>=1.0,<2.0"
+        run: python -m pip install --disable-pip-version-check -r scripts/agent/requirements.txt
 
       - name: Validate orchestration and agent syntax
         run: |
-          python -c 'import ast, pathlib; files = [pathlib.Path(".github/scripts/supervisor.py"), pathlib.Path("scripts/agent/config.py"), pathlib.Path("scripts/agent/run_agent.py"), pathlib.Path("scripts/agent/supervisor_orchestrator.py"), pathlib.Path("scripts/agent/smoke_test.py")]; [ast.parse(p.read_text(encoding="utf-8"), filename=str(p)) for p in files]; print("Python syntax is valid.")'
+          python -c 'import ast, pathlib; files = [pathlib.Path(".github/scripts/supervisor.py"), pathlib.Path("scripts/agent/config.py"), pathlib.Path("scripts/agent/run_agent.py"), pathlib.Path("scripts/agent/supervisor_orchestrator.py"), pathlib.Path("scripts/agent/permissions.py"), pathlib.Path("scripts/agent/github_app.py"), pathlib.Path("scripts/agent/control_plane.py"), pathlib.Path("scripts/agent/github_tools.py"), pathlib.Path("scripts/agent/smoke_test.py")]; [ast.parse(p.read_text(encoding="utf-8"), filename=str(p)) for p in files]; print("Python syntax is valid.")'
           python -m unittest discover -s .github/scripts -p "test_*.py" -v
           python -m unittest discover -s scripts/agent -p "test_*.py" -v
 
@@ -65,15 +56,28 @@ jobs:
       - name: Run Gemini Helium central orchestration
         env:
           TASK_TEXT: ${{ inputs.prompt }}
-          SUPERVISOR_MAINTENANCE_MODE: ${{ inputs.maintenance_mode }}
           GEMINI_MODEL: gemini-helium
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          SUPERVISOR_APP_ID: ${{ secrets.SUPERVISOR_APP_ID }}
+          SUPERVISOR_APP_PRIVATE_KEY: ${{ secrets.SUPERVISOR_APP_PRIVATE_KEY }}
+          SUPERVISOR_APP_INSTALLATION_ID: ${{ secrets.SUPERVISOR_APP_INSTALLATION_ID }}
+          PERMISSION_SIGNING_KEY: ${{ secrets.PERMISSION_SIGNING_KEY }}
           PYTHONDONTWRITEBYTECODE: "1"
           AGENT_REPORT_PATH: ${{ runner.temp }}/agent-report.md
         run: python scripts/agent/supervisor_orchestrator.py
+
+      - name: Remove the empty task branch when no file changes were produced
+        if: env.SUPERVISOR_NO_CHANGES == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
+        run: |
+          gh auth setup-git
+          git push origin --delete "$SUPERVISOR_BRANCH" || true
 
       - name: Preserve the execution report
         if: always()
@@ -84,10 +88,46 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+      - name: Mint a short-lived supervisor installation token
+        id: supervisor-token
+        if: env.SUPERVISOR_NO_CHANGES != 'true'
+        env:
+          SUPERVISOR_APP_ID: ${{ secrets.SUPERVISOR_APP_ID }}
+          SUPERVISOR_APP_PRIVATE_KEY: ${{ secrets.SUPERVISOR_APP_PRIVATE_KEY }}
+          SUPERVISOR_APP_INSTALLATION_ID: ${{ secrets.SUPERVISOR_APP_INSTALLATION_ID }}
+        run: |
+          python - <<'PY'
+          import os
+          from scripts.agent.github_app import GitHubAppTokenBroker
+          broker = GitHubAppTokenBroker.from_environment()
+          issued = broker.mint_supervisor_token()
+          token = issued["token"]
+          print(f"::add-mask::{token}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write(f"token={token}\n")
+          PY
+
+      - name: Commit local specialist changes and reconcile remote task-branch commits
+        if: env.SUPERVISOR_NO_CHANGES != 'true'
+        env:
+          GH_TOKEN: ${{ steps.supervisor-token.outputs.token }}
+          SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
+        shell: bash
+        run: |
+          gh auth setup-git
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "feat: implement Gemini Helium supervised task"
+          fi
+          git fetch origin "$SUPERVISOR_BRANCH"
+          if git show-ref --verify --quiet "refs/remotes/origin/$SUPERVISOR_BRANCH"; then
+            git rebase "origin/$SUPERVISOR_BRANCH"
+          fi
+
       - name: Publish the reviewed task branch
         if: env.SUPERVISOR_NO_CHANGES != 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.supervisor-token.outputs.token }}
           SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
         run: |
           gh auth setup-git
@@ -96,7 +136,7 @@ jobs:
       - name: Open a draft pull request with the execution report
         if: env.SUPERVISOR_NO_CHANGES != 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.supervisor-token.outputs.token }}
           SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
           TASK_TEXT: ${{ inputs.prompt }}
           AGENT_REPORT_PATH: ${{ runner.temp }}/agent-report.md

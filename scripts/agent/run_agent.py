@@ -5,11 +5,15 @@ import json
 import os
 import re
 import subprocess
+import time
 import sys
 from pathlib import Path
 from typing import Any
 
 from openai import OpenAI
+
+from permissions import PermissionBroker, TaskGrant
+from github_tools import GitHubOperationBroker, TOOL_CAPABILITIES, openai_tool_declarations
 
 from config import (
     MAX_CODER_TURNS,
@@ -45,6 +49,11 @@ CHECKS = ("build", "lint", "typecheck", "test")
 USAGE: list[dict[str, Any]] = []
 ACTIVE_ROUTES: dict[str, ModelRoute] = {}
 READ_ONLY_TASK = False
+PERMISSION_PUBLIC_KEY = ""
+ACTIVE_GRANT: TaskGrant | None = None
+TASK_AGENT_ID = ""
+PERMISSION_AUDIT: list[dict[str, Any]] = []
+GITHUB_OPERATION_BROKER: GitHubOperationBroker | None = None
 
 
 def plan_is_read_only(plan: str) -> bool:
@@ -143,9 +152,54 @@ def ask_role(role: str, messages: list[dict[str, Any]], max_tokens: int = 2500) 
     raise RuntimeError(f"No free model route is available for {role}. " + " | ".join(failures))
 
 
-def maintenance_mode_enabled() -> bool:
-    """Only a human-selected workflow input can unlock control-plane writes."""
-    return os.environ.get("SUPERVISOR_MAINTENANCE_MODE", "").strip().lower() == "true"
+def load_task_grant() -> None:
+    """Verify a supervisor-signed grant using a public key; workers cannot mint grants."""
+    global ACTIVE_GRANT, TASK_AGENT_ID, PERMISSION_AUDIT, PERMISSION_PUBLIC_KEY, GITHUB_OPERATION_BROKER
+    raw = os.environ.get("TASK_GRANT_JSON", "").strip()
+    PERMISSION_PUBLIC_KEY = os.environ.get("PERMISSION_VERIFY_KEY", "").strip()
+    TASK_AGENT_ID = os.environ.get("TASK_AGENT_ID", "").strip()
+    if not raw or not PERMISSION_PUBLIC_KEY or not TASK_AGENT_ID:
+        raise RuntimeError("The supervisor did not provide a signed task grant and verification key.")
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise RuntimeError("The supervisor task grant is malformed.")
+    ACTIVE_GRANT = TaskGrant.from_wire(payload)
+    if ACTIVE_GRANT.agent_id != TASK_AGENT_ID:
+        raise RuntimeError("The task grant identity does not match this worker.")
+    if not PermissionBroker.verify_signature(ACTIVE_GRANT, PERMISSION_PUBLIC_KEY):
+        raise RuntimeError("The supervisor task grant signature is invalid.")
+    if int(time.time()) >= ACTIVE_GRANT.expires_at:
+        raise RuntimeError("The supervisor task grant has expired.")
+    PERMISSION_AUDIT.append({"event": "worker_grant_accepted", **ACTIVE_GRANT.public_record()})
+    delegated_token = os.environ.get("DELEGATED_GITHUB_TOKEN", "").strip()
+    repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if not delegated_token or not repository:
+        raise RuntimeError("The supervisor did not provide a scoped GitHub token and repository identity.")
+    GITHUB_OPERATION_BROKER = GitHubOperationBroker(
+        repository=repository,
+        token=delegated_token,
+        granted_capabilities=ACTIVE_GRANT.capabilities,
+        allowed_branch=os.environ.get("SUPERVISOR_BRANCH", "").strip(),
+    )
+
+
+def has_capability(name: str) -> bool:
+    if ACTIVE_GRANT is None or not PERMISSION_PUBLIC_KEY:
+        return False
+    allowed = (
+        ACTIVE_GRANT.agent_id == TASK_AGENT_ID
+        and int(__import__("time").time()) < ACTIVE_GRANT.expires_at
+        and name in ACTIVE_GRANT.capabilities
+        and PermissionBroker.verify_signature(ACTIVE_GRANT, PERMISSION_PUBLIC_KEY)
+    )
+    PERMISSION_AUDIT.append({
+        "event": "capability_check",
+        "grant_id": ACTIVE_GRANT.grant_id,
+        "agent_id": TASK_AGENT_ID,
+        "capability": name,
+        "allowed": allowed,
+    })
+    return allowed
 
 
 def _relative_safe_path(raw: str) -> tuple[Path, str]:
@@ -197,17 +251,22 @@ def resolve_read_path(raw: str) -> Path:
 
 
 def resolve_write_path(raw: str) -> Path:
-    """Write project files broadly; reserve control-plane paths for explicit maintenance."""
+    """Require a task-scoped supervisor configuration grant for protected control-plane paths."""
     candidate, relative = _relative_safe_path(raw)
-    if maintenance_mode_enabled():
-        return candidate
-    first = relative.split("/", 1)[0]
-    if any(relative == prefix or relative.startswith(prefix + "/") for prefix in PROTECTED_WRITE_PREFIXES) or relative in PROTECTED_WRITE_FILES:
-        raise ValueError(
-            "This is a protected supervisor/control-plane path. "
-            "Enable the explicit maintenance mode for a separately reviewed maintenance task."
+    protected = (
+        any(relative == prefix or relative.startswith(prefix + "/") for prefix in PROTECTED_WRITE_PREFIXES)
+        or relative in PROTECTED_WRITE_FILES
+    )
+    if protected and not has_capability("supervisor.config.write"):
+        raise PermissionError(
+            "This supervisor/control-plane path requires the explicit supervisor.config.write capability."
         )
     return candidate
+
+
+def read_change_diff() -> dict[str, Any]:
+    """Return the current task-branch diff for independent read-only review."""
+    return {"diff": get_diff()[:MAX_REVIEW_DIFF_CHARS]}
 
 
 def list_project_files() -> dict[str, Any]:
@@ -348,6 +407,14 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "read_change_diff",
+            "description": "Read the current task-branch diff, including untracked new files, for independent review.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_project_files",
             "description": "List repository files across all project and supervisor directories, excluding secrets, generated folders, and Git metadata.",
             "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -400,10 +467,28 @@ TOOLS = [
 
 def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     try:
-        if READ_ONLY_TASK and name == "write_file":
-            return {"error": "Write operations are disabled for this read-only task."}
+        if name in TOOL_CAPABILITIES:
+            capability = TOOL_CAPABILITIES[name]
+            if not has_capability(capability):
+                return {"error": f"Task grant does not authorize {capability}."}
+            if GITHUB_OPERATION_BROKER is None:
+                return {"error": "Delegated GitHub operation broker is unavailable."}
+            return GITHUB_OPERATION_BROKER.execute(name, arguments)
+        required_capability = {
+            "list_project_files": "repo.discover",
+            "read_file": "repo.read",
+            "read_change_diff": "repo.read",
+            "write_file": "repo.write",
+            "run_check": "checks.run",
+        }.get(name)
+        if required_capability is None:
+            return {"error": "Unknown tool."}
+        if not has_capability(required_capability):
+            return {"error": f"Task grant does not authorize {required_capability}."}
         if name == "list_project_files":
             return list_project_files()
+        if name == "read_change_diff":
+            return read_change_diff()
         if name == "read_file":
             requested = arguments.get("path", "")
             result = read_file(requested)
@@ -429,29 +514,46 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_coder(task: str, plan: str, review_notes: str = "") -> str:
-    route = ROUTES["coder"]
+    route_key = os.environ.get("AGENT_ROUTE", "coder").strip()
+    if route_key not in ROUTES:
+        raise RuntimeError(f"Supervisor selected an unsupported specialist route: {route_key}")
+    route = ROUTES[route_key]
     if READ_ONLY_TASK:
         access_instructions = (
-            "This is a strictly read-only task: inspect files but do not write, create, or delete anything. "
-        )
-    elif maintenance_mode_enabled():
-        access_instructions = (
-            "Explicit supervisor maintenance mode is enabled by the human workflow input. "
-            "You may read and modify any repository file needed for this task, including supervisor, "
-            "agent, policy, and GitHub workflow files. Secrets, credentials, deployment credentials, "
-            "Git metadata, and generated dependency/build folders remain inaccessible. "
+            "You do not have repository file-write capability. Do not create, modify, or delete repository files. "
+            "Other GitHub operations may be used only if their tools are explicitly present in your task grant. "
         )
     else:
         access_instructions = (
-            "You may read all repository files. You may modify project files broadly, but do not "
-            "modify .github/, .ai/, scripts/agent/, AGENTS.md, or docs/agent-setup.md; those require "
-            "the separately enabled maintenance mode. "
+            "You may read all repository files and modify files only through capabilities granted "
+            "for this task. Ordinary project writes require repo.write. Supervisor/workflow/policy "
+            "writes additionally require supervisor.config.write. Secrets, credentials, deployment "
+            "credentials, Git metadata, and generated dependency/build folders remain inaccessible. "
+        )
+    specialist_role = os.environ.get("AGENT_ROLE", "specialist").strip()
+    specialist_work_type = os.environ.get("AGENT_WORK_TYPE", "implementation").strip()
+    if specialist_work_type == "testing":
+        role_instructions = (
+            f"You are the {specialist_role} testing specialist. Prioritize authorized checks and test evidence. "
+            "Do not modify files unless repo.write is explicitly granted and the task requires it. "
+        )
+    elif specialist_work_type == "review":
+        role_instructions = (
+            f"You are the independent {specialist_role} reviewer. Inspect the actual task diff, identify correctness, "
+            "security, maintainability, and regression risks, and submit a formal review only if pull_request.review is granted. "
+            "Do not modify files unless repo.write is explicitly granted and the task asks for repairs. "
+        )
+    elif READ_ONLY_TASK:
+        role_instructions = (
+            f"You are a {specialist_role} specialist without repository file-write capability. "
+            "Inspect the relevant material and perform only the non-file GitHub operations explicitly granted. "
+        )
+    else:
+        role_instructions = (
+            f"You are the {specialist_role} implementation specialist for the LINGUA LEARNING repository. "
         )
     system = (
-        ("You are a read-only repository inspector. Do not attempt any file modifications. "
-         "Read AGENTS.md and README.md first, then inspect actual source files. "
-         if READ_ONLY_TASK else
-         "You are the sole code-editing agent for the LINGUA LEARNING repository. ")
+        role_instructions
         + access_instructions
         + "Follow AGENTS.md exactly. Use only the provided tools to inspect and edit files. "
         "Never request, search for, print, or infer API keys, secrets, credentials, deployment "
@@ -478,7 +580,19 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
         response = client.chat.completions.create(
             model=route.model,
             messages=messages,
-            tools=[tool for tool in TOOLS if not (READ_ONLY_TASK and tool["function"]["name"] == "write_file")],
+            tools=[
+                *[
+                    tool for tool in TOOLS
+                    if has_capability({
+                        "list_project_files": "repo.discover",
+                        "read_file": "repo.read",
+                        "read_change_diff": "repo.read",
+                        "write_file": "repo.write",
+                        "run_check": "checks.run",
+                    }[tool["function"]["name"]])
+                ],
+                *openai_tool_declarations(ACTIVE_GRANT.capabilities if ACTIVE_GRANT else frozenset()),
+            ],
             tool_choice="auto",
             temperature=0.1,
             max_tokens=5000,
@@ -546,26 +660,48 @@ def git_output(*args: str) -> str:
 
 
 def changed_files() -> list[str]:
+    paths: set[str] = set()
+    for args in (
+        ("diff", "--name-only", "origin/main...HEAD"),
+        ("diff", "--cached", "--name-only"),
+        ("diff", "--name-only"),
+    ):
+        try:
+            paths.update(name for name in git_output(*args).splitlines() if name)
+        except RuntimeError:
+            pass
     output = git_output("status", "--porcelain", "--untracked-files=all")
-    paths = []
     for line in output.splitlines():
-        path = line[3:].strip()
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        paths.append(path)
-    return sorted(set(paths))
+        name = line[3:].strip()
+        if " -> " in name:
+            name = name.split(" -> ", 1)[1]
+        if name:
+            paths.add(name)
+    return sorted(paths)
 
 
 def get_diff() -> str:
-    diff = git_output("diff", "--no-ext-diff")
+    parts = []
+    for args in (
+        ("diff", "--no-ext-diff", "origin/main...HEAD"),
+        ("diff", "--cached", "--no-ext-diff"),
+        ("diff", "--no-ext-diff"),
+    ):
+        try:
+            value = git_output(*args)
+            if value:
+                parts.append(value)
+        except RuntimeError:
+            pass
+    diff = "\\n\\n".join(parts)
     untracked = git_output("ls-files", "--others", "--exclude-standard").splitlines()
     blocks = []
     for name in untracked:
         target = resolve_read_path(name)
         if target.is_file() and target.stat().st_size <= MAX_FILE_BYTES:
-            blocks.append(f"NEW FILE: {name}\n" + target.read_text(encoding="utf-8"))
+            blocks.append(f"NEW FILE: {name}\\n" + target.read_text(encoding="utf-8"))
     if blocks:
-        diff = (diff + "\n\n" + "\n\n".join(blocks)).strip()
+        diff = (diff + "\\n\\n" + "\\n\\n".join(blocks)).strip()
     return diff[:MAX_REVIEW_DIFF_CHARS]
 
 
@@ -629,6 +765,18 @@ def write_report(task: str, plan: str, coder_summary: str, checks: list[dict[str
             )
     else:
         sections.append("- Provider usage metadata was not returned.")
+    sections.append("## Specialist assignment")
+    sections.append(f"- Role: {os.environ.get('AGENT_ROLE', 'not specified')}")
+    sections.append(f"- Work type: {os.environ.get('AGENT_WORK_TYPE', 'not specified')}")
+    sections.append(f"- Model route: {os.environ.get('AGENT_ROUTE', 'not specified')}")
+    sections.append("## Delegated capability audit")
+    if PERMISSION_AUDIT:
+        sections.extend(
+            "- " + json.dumps(item, ensure_ascii=False, sort_keys=True)
+            for item in PERMISSION_AUDIT
+        )
+    else:
+        sections.append("- No delegated capability events were recorded.")
     sections.extend(["## Changed files", *[f"- {name}" for name in changed]])
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text("\n\n".join(sections) + "\n", encoding="utf-8")
@@ -641,7 +789,11 @@ def main() -> int:
     if len(task) > 8000:
         raise RuntimeError("Task input is too long (maximum 8,000 characters).")
 
-    verify_repository_read_contract()
+    load_task_grant()
+    if has_capability("repo.discover") and has_capability("repo.read"):
+        verify_repository_read_contract()
+    else:
+        print("Repository file preflight skipped: this task grant does not include both discovery and read capabilities.")
 
     supervisor_plan = os.environ.get("SUPERVISOR_PLAN", "").strip()
     if supervisor_plan:
@@ -669,10 +821,31 @@ def main() -> int:
 
     global READ_ONLY_TASK
     READ_ONLY_TASK = plan_is_read_only(plan)
+    specialist_mode = os.environ.get("DELEGATED_SPECIALIST_MODE", "").strip().lower() == "true"
+    specialist_role = os.environ.get("AGENT_ROLE", "coder").strip()
+    if specialist_mode:
+        READ_ONLY_TASK = not has_capability("repo.write")
+
+    if specialist_mode:
+        print(
+            f"DELEGATED SPECIALIST MODE — role={specialist_role}, "
+            f"route={os.environ.get('AGENT_ROUTE', 'coder')}, "
+            f"capabilities={sorted(ACTIVE_GRANT.capabilities if ACTIVE_GRANT else [])}"
+        )
+        coder_summary = run_coder(task, plan)
+        print(coder_summary)
+        changed = changed_files()
+        uncommitted = git_output("status", "--porcelain", "--untracked-files=all")
+        if READ_ONLY_TASK and uncommitted:
+            raise RuntimeError("Read-only specialist created uncommitted repository changes: " + uncommitted[:2000])
+        write_report(task, plan, coder_summary, [], {}, changed)
+        print(f"DELEGATED SPECIALIST COMPLETE — {specialist_role}; changed_files={changed}")
+        return 0
+
     if READ_ONLY_TASK:
         print("2/5 — Read-only inspection mode: file-writing tools are disabled.")
     else:
-        print("2/5 — Qwen3 Coder Plus: implementing through restricted file tools.")
+        print("2/5 — Specialist implementation: executing through capability-filtered tools.")
     coder_summary = run_coder(task, plan)
     print(coder_summary)
 
