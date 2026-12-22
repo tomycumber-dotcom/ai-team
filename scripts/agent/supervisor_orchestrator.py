@@ -253,6 +253,10 @@ def run_delegated_specialist(
         raise ValueError("Gemini must provide a short descriptive specialist role label.")
     if route not in ROUTES:
         raise PermissionError("Gemini selected a model route that is not configured.")
+    route_secret = ROUTES[route].secret_name
+    route_secret_value = os.environ.get(route_secret, "").strip()
+    if not route_secret_value:
+        raise RuntimeError(f"Provider secret {route_secret} is not configured for route {route}.")
     if not subtask or len(subtask) > 6000:
         raise ValueError("A bounded specialist task of 1–6000 characters is required.")
     if not isinstance(raw_capabilities, list) or not all(isinstance(item, str) for item in raw_capabilities):
@@ -270,11 +274,6 @@ def run_delegated_specialist(
         ttl_seconds=max(1, min(ttl, 3600)),
     )
     report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
-    route_secret = ROUTES[route].secret_name
-    route_secret_value = os.environ.get(route_secret, "").strip()
-    if not route_secret_value:
-        control_plane.revoke(grant.grant_id)
-        raise RuntimeError(f"Provider secret {route_secret} is not configured for route {route}.")
     env = os.environ.copy()
     for key in list(env):
         if key.endswith("_API_KEY"):
