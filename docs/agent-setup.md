@@ -42,7 +42,11 @@ The supervisor operation catalogue currently covers:
 - Actions workflow run listing/inspection and workflow dispatch;
 - repository settings and branch-protection/ruleset inspection and updates;
 - collaborator listing and permission updates;
-- issue listing/creation and release creation.
+- issue listing, creation, and updates;
+- discussion listing, creation, reading, and comments through GraphQL;
+- Projects v2 listing and management;
+- Actions secret-name metadata (never secret values), workflow and check-run inspection;
+- GitHub Pages configuration, deployments, commit statuses, and release management.
 
 Specialist tool lists are filtered by the exact capabilities in their task grant. The catalogue is intentionally explicit rather than exposing arbitrary HTTP requests or shell commands. Additional GitHub API areas can be added as typed operations when required.
 
