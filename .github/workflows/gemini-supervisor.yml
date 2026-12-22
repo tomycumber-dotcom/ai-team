@@ -7,12 +7,6 @@ on:
         description: "Describe the complete coding task for Gemini Helium"
         required: true
         type: string
-      maintenance_mode:
-        description: "Allow this task to modify supervisor, agent, policy, and workflow files. Enable only for explicitly scoped maintenance work."
-        required: false
-        default: false
-        type: boolean
-
 permissions:
   contents: write
   pull-requests: write
