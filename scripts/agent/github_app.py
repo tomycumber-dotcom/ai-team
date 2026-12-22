@@ -164,6 +164,20 @@ class GitHubAppTokenBroker:
                     permissions[name] = level
         return self.mint_installation_token(permissions)
 
+    def request_with_token(
+        self,
+        token: str,
+        method: str,
+        path: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Perform a GitHub REST operation using an already scoped installation token."""
+        if not path.startswith("/") or path.startswith("//") or ".." in path.split("/"):
+            raise ValueError("GitHub API path must be an absolute, normalized API path.")
+        if not method.isalpha() or method.upper() not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
+            raise ValueError("Unsupported GitHub HTTP method.")
+        return self._request(method.upper(), path, token, payload)
+
     def verify_repository_admin(self, token: str, repository: str) -> dict[str, Any]:
         result = self._request("GET", f"/repos/{repository}", token)
         permissions = result.get("permissions") or {}
