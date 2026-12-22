@@ -181,6 +181,7 @@ def load_task_grant() -> None:
         repository=repository,
         token=delegated_token,
         granted_capabilities=ACTIVE_GRANT.capabilities,
+        allowed_branch=os.environ.get("SUPERVISOR_BRANCH", "").strip(),
     )
 
 
