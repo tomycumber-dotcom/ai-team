@@ -48,6 +48,11 @@ The supervisor operation catalogue currently covers:
 - Actions secret-name metadata (never secret values), workflow and check-run inspection;
 - GitHub Pages configuration/disable, deployment environments, deployments, commit statuses, security alert inspection/resolution (secret scanning, code scanning, Dependabot), and release create/update/delete management.
 
+Security and credential boundaries:
+- Security alert tools return alert metadata and evidence locations only; they never return secret values.
+- The supervisor must inspect evidence before resolving/dismissing a security alert and leave it open when evidence is insufficient.
+- Repository/Dependabot/Codespaces secret values, App private keys, webhook secrets, billing, and organization ownership remain outside model access. Actions secret-name metadata may be listed, but values cannot be read or written by model tools.
+
 Specialist tool lists are filtered by the exact capabilities in their task grant. The catalogue is intentionally explicit rather than exposing arbitrary HTTP requests or shell commands. Additional GitHub API areas can be added as typed operations when required.
 
 ## GitHub App setup — required from the repository owner
