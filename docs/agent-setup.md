@@ -37,16 +37,16 @@ The supervisor may delegate any capability within the GitHub App's installed per
 
 The supervisor operation catalogue currently covers:
 - repository identity, visibility, settings, and safe repository-wide file discovery/read;
-- isolated branch creation, branch deletion (never the default branch), safe file creation/update/deletion on task branches;
-- pull-request listing, inspection, and draft creation;
-- Actions workflow run listing/inspection and workflow dispatch;
+- branch listing, isolated branch creation/deletion (never the default branch), safe file creation/update/deletion on task branches;
+- pull-request listing, inspection, draft creation, update, comments, and formal reviews (merge remains unavailable);
+- Actions workflow listing, run inspection, rerun/cancel, dispatch, and secret-name metadata (never secret values);
 - repository settings and branch-protection/ruleset inspection and updates;
-- collaborator listing and permission updates;
+- collaborator listing, permission updates, and removal (the repository owner cannot be removed);
 - issue listing, creation, and updates;
 - discussion listing, creation, reading, and comments through GraphQL;
 - Projects v2 listing and management;
 - Actions secret-name metadata (never secret values), workflow and check-run inspection;
-- GitHub Pages configuration, deployments, commit statuses, and release management.
+- GitHub Pages configuration/disable, deployments, commit statuses, and release create/update/delete management.
 
 Specialist tool lists are filtered by the exact capabilities in their task grant. The catalogue is intentionally explicit rather than exposing arbitrary HTTP requests or shell commands. Additional GitHub API areas can be added as typed operations when required.
 
