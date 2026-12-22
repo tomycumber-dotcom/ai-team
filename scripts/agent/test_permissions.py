@@ -1,4 +1,4 @@
-"""Tests for task-scoped delegated permissions."""
+"""Tests for task-scoped delegated permissions and GitHub App scopes."""
 from __future__ import annotations
 
 import unittest
@@ -87,6 +87,17 @@ class GitHubAppScopeTests(unittest.TestCase):
             mint.call_args.args[0],
             {"metadata": "read", "contents": "read", "pull_requests": "write"},
         )
+
+    def test_supervisor_token_requests_admin_and_workflow_control(self) -> None:
+        broker = GitHubAppTokenBroker(
+            app_id="123",
+            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
+            installation_id="456",
+        )
+        with patch.object(broker, "mint_installation_token", return_value={"token": "root"}) as mint:
+            broker.mint_supervisor_token()
+        self.assertEqual(mint.call_args.args[0]["administration"], "write")
+        self.assertEqual(mint.call_args.args[0]["workflows"], "write")
 
 
 if __name__ == "__main__":
