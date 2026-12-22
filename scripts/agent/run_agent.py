@@ -351,7 +351,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
          "Read AGENTS.md and README.md first, then inspect actual source files. "
          if READ_ONLY_TASK else
          "You are the sole code-editing agent for the LINGUA LEARNING repository. ")
-
+        +
         "Follow AGENTS.md exactly. Use only the provided tools to inspect and edit files. "
         "Never request, search for, print, or infer API keys, secrets, credentials, deployment "
         "settings, database configuration, or GitHub workflow contents. Do not use shell commands. "
