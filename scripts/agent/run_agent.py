@@ -587,6 +587,7 @@ def main() -> int:
                 "Read-only task changed repository files: " + ", ".join(changed)
             )
         write_report(task, plan, coder_summary, checks, {}, [])
+        mark_read_only_completion()
         print("5/5 — Read-only inspection completed; no changes were expected or produced.")
         return 0
 
