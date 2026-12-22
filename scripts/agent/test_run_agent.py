@@ -46,6 +46,32 @@ class AgentTaskModeTests(unittest.TestCase):
         self.assertEqual(run_agent.resolve_read_path("AGENTS.md").name, "AGENTS.md")
         self.assertEqual(run_agent.resolve_read_path("README.md").name, "README.md")
 
+    def test_read_file_reads_actual_repository_files(self):
+        for path in (
+            "AGENTS.md",
+            "README.md",
+            ".github/workflows/gemini-supervisor.yml",
+            "scripts/agent/config.py",
+        ):
+            with self.subTest(path=path):
+                result = run_agent.read_file(path)
+                self.assertEqual(result.get("path"), path)
+                self.assertIn("content", result)
+                self.assertTrue(result["content"])
+
+    def test_read_file_normalizes_common_model_path_forms(self):
+        for path in ("./AGENTS.md", "`AGENTS.md`", "Lingua-learning/AGENTS.md"):
+            with self.subTest(path=path):
+                result = run_agent.read_file(path)
+                self.assertEqual(result.get("path"), "AGENTS.md")
+                self.assertIn("content", result)
+
+    def test_read_file_reports_requested_and_normalized_missing_path(self):
+        result = run_agent.read_file("missing-file-for-read-contract-test.md")
+        self.assertEqual(result.get("error"), "File does not exist.")
+        self.assertEqual(result.get("requested_path"), "missing-file-for-read-contract-test.md")
+        self.assertEqual(result.get("normalized_path"), "missing-file-for-read-contract-test.md")
+
     def test_repository_wide_read_access_includes_control_plane_and_docs(self):
         for path in (
             ".github/workflows/gemini-supervisor.yml",
