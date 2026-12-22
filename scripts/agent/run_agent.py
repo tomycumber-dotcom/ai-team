@@ -170,8 +170,6 @@ def load_task_grant() -> None:
         raise RuntimeError("The supervisor task grant signature is invalid.")
     if int(time.time()) >= ACTIVE_GRANT.expires_at:
         raise RuntimeError("The supervisor task grant has expired.")
-    if "repo.discover" not in ACTIVE_GRANT.capabilities:
-        raise RuntimeError("The task grant does not authorize repository discovery.")
     PERMISSION_AUDIT.append({"event": "worker_grant_accepted", **ACTIVE_GRANT.public_record()})
     delegated_token = os.environ.get("DELEGATED_GITHUB_TOKEN", "").strip()
     repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
@@ -792,7 +790,10 @@ def main() -> int:
         raise RuntimeError("Task input is too long (maximum 8,000 characters).")
 
     load_task_grant()
-    verify_repository_read_contract()
+    if has_capability("repo.discover") and has_capability("repo.read"):
+        verify_repository_read_contract()
+    else:
+        print("Repository file preflight skipped: this task grant does not include both discovery and read capabilities.")
 
     supervisor_plan = os.environ.get("SUPERVISOR_PLAN", "").strip()
     if supervisor_plan:
