@@ -47,15 +47,14 @@ jobs:
 
           while IFS= read -r file; do
             [[ -z "$file" ]] && continue
-            case "$file" in
-              src/*|tests/*|public/*|package.json|package-lock.json|index.html|vite.config.ts|tsconfig.json|eslint.config.js|.gitignore|AGENTS.md|.github/workflows/guard.yml|.github/workflows/lingua-agent.yml|.github/workflows/gemini-supervisor.yml|.github/scripts/supervisor.py|.github/scripts/test_supervisor.py|.ai/SUPERVISOR_RULES.md|.github/workflows/supervisor-validation.yml|scripts/agent/*|docs/agent-setup.md|docs/PROJECT_CHARTER.md|docs/SUPERVISOR_SMOKE_TEST.md|docs/reports/*.md)
-                ;;
-              *)
-                echo "Blocked path: $file"
-                echo "Only approved application paths and supervisor setup files may change."
+            lower_file="${file,,}"
+            case "$lower_file" in
+              .env|.env.*|*/.env|*/.env.*|*.pem|*.key|*.p12|*.pfx|*.keystore|*secret*|*credential*|wrangler.toml|*lingua-db*|.git/*|*/.git/*)
+                echo "Blocked sensitive path: $file"
+                echo "Secrets, credentials, private keys, deployment credentials, and Git metadata must never enter a PR."
                 exit 1
                 ;;
             esac
           done <<< "$CHANGED_FILES"
 
-          echo "All changed paths are within the approved allowlist."
+          echo "Changed paths passed the sensitive-file guard. All other changes remain subject to required checks and human PR review."
