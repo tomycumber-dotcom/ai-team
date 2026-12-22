@@ -52,6 +52,7 @@ CAPABILITY_TO_APP_PERMISSION = {
     "workflow.dispatch": {"actions": "write", "workflows": "write", "metadata": "read"},
     "repository.settings.read": {"administration": "read", "metadata": "read"},
     "repository.settings.write": {"administration": "write", "metadata": "read"},
+    "supervisor.config.write": {"contents": "write", "workflows": "write", "metadata": "read"},
     "collaborators.read": {"administration": "read", "metadata": "read"},
     "collaborators.manage": {"administration": "write", "metadata": "read"},
     "releases.read": {"contents": "read", "metadata": "read"},
