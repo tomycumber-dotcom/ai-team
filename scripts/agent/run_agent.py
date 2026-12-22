@@ -12,6 +12,7 @@ from typing import Any
 from openai import OpenAI
 
 from permissions import PermissionBroker, TaskGrant
+from github_tools import GitHubOperationBroker, TOOL_CAPABILITIES, openai_tool_declarations
 
 from config import (
     MAX_CODER_TURNS,
@@ -51,6 +52,7 @@ PERMISSION_BROKER: PermissionBroker | None = None
 ACTIVE_GRANT: TaskGrant | None = None
 TASK_AGENT_ID = ""
 PERMISSION_AUDIT: list[dict[str, Any]] = []
+GITHUB_OPERATION_BROKER: GitHubOperationBroker | None = None
 
 
 def plan_is_read_only(plan: str) -> bool:
@@ -151,7 +153,7 @@ def ask_role(role: str, messages: list[dict[str, Any]], max_tokens: int = 2500) 
 
 def load_task_grant() -> None:
     """Load the supervisor-signed grant passed to this trusted worker process."""
-    global PERMISSION_BROKER, ACTIVE_GRANT, TASK_AGENT_ID, PERMISSION_AUDIT
+    global PERMISSION_BROKER, ACTIVE_GRANT, TASK_AGENT_ID, PERMISSION_AUDIT, GITHUB_OPERATION_BROKER
     raw = os.environ.get("TASK_GRANT_JSON", "").strip()
     signing_key = os.environ.get("PERMISSION_SIGNING_KEY", "")
     TASK_AGENT_ID = os.environ.get("TASK_AGENT_ID", "").strip()
@@ -169,6 +171,15 @@ def load_task_grant() -> None:
     ):
         raise RuntimeError("The task grant is invalid, expired, or revoked.")
     PERMISSION_AUDIT.append({"event": "worker_grant_accepted", **ACTIVE_GRANT.public_record()})
+    delegated_token = os.environ.get("DELEGATED_GITHUB_TOKEN", "").strip()
+    repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if not delegated_token or not repository:
+        raise RuntimeError("The supervisor did not provide a scoped GitHub token and repository identity.")
+    GITHUB_OPERATION_BROKER = GitHubOperationBroker(
+        repository=repository,
+        token=delegated_token,
+        granted_capabilities=ACTIVE_GRANT.capabilities,
+    )
 
 
 def has_capability(name: str) -> bool:
@@ -438,6 +449,13 @@ TOOLS = [
 
 def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     try:
+        if name in TOOL_CAPABILITIES:
+            capability = TOOL_CAPABILITIES[name]
+            if not has_capability(capability):
+                return {"error": f"Task grant does not authorize {capability}."}
+            if GITHUB_OPERATION_BROKER is None:
+                return {"error": "Delegated GitHub operation broker is unavailable."}
+            return GITHUB_OPERATION_BROKER.execute(name, arguments)
         required_capability = {
             "list_project_files": "repo.discover",
             "read_file": "repo.read",
@@ -477,7 +495,10 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_coder(task: str, plan: str, review_notes: str = "") -> str:
-    route = ROUTES["coder"]
+    route_key = os.environ.get("AGENT_ROUTE", "coder").strip()
+    if route_key not in {"coder", "architect", "code_reviewer", "ux_reviewer"}:
+        raise RuntimeError(f"Supervisor selected an unsupported specialist route: {route_key}")
+    route = ROUTES[route_key]
     if READ_ONLY_TASK:
         access_instructions = (
             "This is a strictly read-only task: inspect files but do not write, create, or delete anything. "
@@ -527,17 +548,20 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
             model=route.model,
             messages=messages,
             tools=[
-                tool for tool in TOOLS
-                if has_capability({
-                    "list_project_files": "repo.discover",
-                    "read_file": "repo.read",
-                    "write_file": "repo.write",
-                    "run_check": "checks.run",
-                }[tool["function"]["name"]])
-                and not (
-                    READ_ONLY_TASK
-                    and tool["function"]["name"] in {"write_file", "run_check"}
-                )
+                *[
+                    tool for tool in TOOLS
+                    if has_capability({
+                        "list_project_files": "repo.discover",
+                        "read_file": "repo.read",
+                        "write_file": "repo.write",
+                        "run_check": "checks.run",
+                    }[tool["function"]["name"]])
+                    and not (
+                        READ_ONLY_TASK
+                        and tool["function"]["name"] in {"write_file", "run_check"}
+                    )
+                ],
+                *openai_tool_declarations(ACTIVE_GRANT.capabilities if ACTIVE_GRANT else frozenset()),
             ],
             tool_choice="auto",
             temperature=0.1,
