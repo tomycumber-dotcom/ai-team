@@ -159,6 +159,7 @@ def _relative_safe_path(raw: str) -> tuple[Path, str]:
     if any(
         part.startswith(".env")
         or part in SENSITIVE_NAMES
+        or "lingua-db" in part
         or "secret" in part
         or "credential" in part
         or part.endswith(SENSITIVE_SUFFIXES)
@@ -182,7 +183,7 @@ def resolve_write_path(raw: str) -> Path:
     if maintenance_mode_enabled():
         return candidate
     first = relative.split("/", 1)[0]
-    if first in PROTECTED_WRITE_PREFIXES or relative in PROTECTED_WRITE_FILES:
+    if any(relative == prefix or relative.startswith(prefix + "/") for prefix in PROTECTED_WRITE_PREFIXES) or relative in PROTECTED_WRITE_FILES:
         raise ValueError(
             "This is a protected supervisor/control-plane path. "
             "Enable the explicit maintenance mode for a separately reviewed maintenance task."
