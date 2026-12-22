@@ -270,6 +270,11 @@ def resolve_write_path(raw: str) -> Path:
     return candidate
 
 
+def read_change_diff() -> dict[str, Any]:
+    """Return the current task-branch diff for independent read-only review."""
+    return {"diff": get_diff()[:MAX_REVIEW_DIFF_CHARS]}
+
+
 def list_project_files() -> dict[str, Any]:
     """Enumerate the repository instead of assuming src/tests/public exist."""
     found: list[str] = []
@@ -408,6 +413,14 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "read_change_diff",
+            "description": "Read the current task-branch diff, including untracked new files, for independent review.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "list_project_files",
             "description": "List repository files across all project and supervisor directories, excluding secrets, generated folders, and Git metadata.",
             "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -470,6 +483,7 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         required_capability = {
             "list_project_files": "repo.discover",
             "read_file": "repo.read",
+            "read_change_diff": "repo.read",
             "write_file": "repo.write",
             "run_check": "checks.run",
         }.get(name)
@@ -481,6 +495,8 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             return {"error": f"Task grant does not authorize {required_capability}."}
         if name == "list_project_files":
             return list_project_files()
+        if name == "read_change_diff":
+            return read_change_diff()
         if name == "read_file":
             requested = arguments.get("path", "")
             result = read_file(requested)
@@ -570,6 +586,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
                     if has_capability({
                         "list_project_files": "repo.discover",
                         "read_file": "repo.read",
+                        "read_change_diff": "repo.read",
                         "write_file": "repo.write",
                         "run_check": "checks.run",
                     }[tool["function"]["name"]])
