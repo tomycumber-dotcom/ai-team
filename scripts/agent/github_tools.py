@@ -86,6 +86,11 @@ TOOL_CAPABILITIES = {
     "list_issues": "issues.read",
     "create_issue": "issues.write",
     "update_issue": "issues.write",
+    "list_repository_discussions": "discussions.read",
+    "list_discussion_categories": "discussions.read",
+    "read_discussion": "discussions.read",
+    "create_discussion": "discussions.write",
+    "comment_on_discussion": "discussions.write",
     "list_releases": "releases.read",
     "read_release": "releases.read",
     "create_release": "releases.write",
@@ -142,6 +147,11 @@ TOOL_DECLARATIONS = [
     {"name": "list_releases", "description": "List repository releases.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
     {"name": "read_release", "description": "Read one release by ID.", "parameters": {"type": "OBJECT", "properties": {"release_id": {"type": "INTEGER"}}, "required": ["release_id"]}},
     {"name": "delete_release", "description": "Delete one release by ID. Does not delete its tag.", "parameters": {"type": "OBJECT", "properties": {"release_id": {"type": "INTEGER"}}, "required": ["release_id"]}},
+    {"name": "list_repository_discussions", "description": "List repository discussions using the GitHub GraphQL API.", "parameters": {"type": "OBJECT", "properties": {"first": {"type": "INTEGER"}}, "required": []}},
+    {"name": "list_discussion_categories", "description": "List discussion categories and their node IDs.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
+    {"name": "read_discussion", "description": "Read one discussion by its number.", "parameters": {"type": "OBJECT", "properties": {"number": {"type": "INTEGER"}}, "required": ["number"]}},
+    {"name": "create_discussion", "description": "Create a repository discussion in an existing category.", "parameters": {"type": "OBJECT", "properties": {"category_id": {"type": "STRING"}, "title": {"type": "STRING"}, "body": {"type": "STRING"}}, "required": ["category_id", "title", "body"]}},
+    {"name": "comment_on_discussion", "description": "Add a comment to a discussion by its node ID.", "parameters": {"type": "OBJECT", "properties": {"discussion_id": {"type": "STRING"}, "body": {"type": "STRING"}}, "required": ["discussion_id", "body"]}},
     {"name": "create_issue", "description": "Create a repository issue.", "parameters": {"type": "OBJECT", "properties": {"title": {"type": "STRING"}, "body": {"type": "STRING"}}, "required": ["title", "body"]}},
     {"name": "create_release", "description": "Create a GitHub release from an existing tag.", "parameters": {"type": "OBJECT", "properties": {"tag_name": {"type": "STRING"}, "name": {"type": "STRING"}, "body": {"type": "STRING"}, "draft": {"type": "BOOLEAN"}, "prerelease": {"type": "BOOLEAN"}}, "required": ["tag_name", "name", "body"]}},
 ]
@@ -224,6 +234,38 @@ class GitHubOperationBroker:
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:800]
             raise RuntimeError(f"GitHub API returned HTTP {exc.code}: {detail}") from exc
+
+    def _graphql(self, capability: str, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if self.control_plane is not None:
+            token = self.control_plane.supervisor_token
+            if not token:
+                raise PermissionError("Supervisor root session is not initialized.")
+        else:
+            if capability not in self.granted_capabilities:
+                raise PermissionError(f"Delegated task grant does not authorize {capability}.")
+            token = self.token
+        request = urllib.request.Request(
+            "https://api.github.com/graphql",
+            data=json.dumps({"query": query, "variables": variables}).encode("utf-8"),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "Content-Type": "application/json",
+                "User-Agent": "LINGUA-LEARNING-Gemini-Helium",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:800]
+            raise RuntimeError(f"GitHub GraphQL API returned HTTP {exc.code}: {detail}") from exc
+        errors = payload.get("errors") or []
+        if errors:
+            raise RuntimeError("GitHub GraphQL operation failed: " + json.dumps(errors[:3])[:1500])
+        return payload.get("data") or {}
+
 
     def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         capability = TOOL_CAPABILITIES.get(name)
@@ -505,6 +547,44 @@ class GitHubOperationBroker:
                 raise ValueError("A valid username and permission are required.")
             result = self._call(capability, "PUT", f"/repos/{self.repository}/collaborators/{username}", {"permission": permission})
             return {"invitation_sent": True, "username": username, "permission": permission, "result": result}
+        if name == "list_repository_discussions":
+            first = max(1, min(int(arguments.get("first", 30)), 100))
+            query = """query($owner:String!,$name:String!,$first:Int!){repository(owner:$owner,name:$name){discussions(first:$first,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{ id number title body url createdAt updatedAt category{name} }}}}"""
+            data = self._graphql(capability, query, {"owner": self.owner, "name": self.name, "first": first})
+            nodes = ((data.get("repository") or {}).get("discussions") or {}).get("nodes") or []
+            return {"discussions": nodes}
+        if name == "list_discussion_categories":
+            query = """query($owner:String!,$name:String!){repository(owner:$owner,name:$name){id discussionCategories(first:100){nodes{id name description emoji isAnswerable}}}}"""
+            data = self._graphql(capability, query, {"owner": self.owner, "name": self.name})
+            repository = data.get("repository") or {}
+            categories = (repository.get("discussionCategories") or {}).get("nodes") or []
+            return {"repository_id": repository.get("id"), "categories": categories}
+        if name == "read_discussion":
+            number = int(arguments["number"])
+            query = """query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){discussion(number:$number){id number title body url createdAt updatedAt category{name} comments(first:100){nodes{author{login} body createdAt url}}}}}"""
+            data = self._graphql(capability, query, {"owner": self.owner, "name": self.name, "number": number})
+            return {"discussion": (data.get("repository") or {}).get("discussion")}
+        if name == "create_discussion":
+            category_id = str(arguments["category_id"]).strip()
+            title = str(arguments["title"]).strip()
+            body = str(arguments["body"])
+            if not category_id or not title:
+                raise ValueError("A discussion category ID and title are required.")
+            query = """mutation($input:CreateDiscussionInput!){createDiscussion(input:$input){discussion{id number title url}}}"""
+            data = self._graphql(capability, query, {"input": {
+                "repositoryId": self._graphql("discussions.read", "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){id}}", {"owner": self.owner, "name": self.name}).get("repository", {}).get("id"),
+                "categoryId": category_id,
+                "title": title[:240],
+                "body": body[:60000],
+            }})
+            return {"discussion": (data.get("createDiscussion") or {}).get("discussion")}
+        if name == "comment_on_discussion":
+            discussion_id = str(arguments["discussion_id"]).strip()
+            if not discussion_id:
+                raise ValueError("A discussion node ID is required.")
+            query = """mutation($input:AddDiscussionCommentInput!){addDiscussionComment(input:$input){comment{id body url createdAt}}}"""
+            data = self._graphql(capability, query, {"input": {"discussionId": discussion_id, "body": str(arguments["body"])[:60000]}})
+            return {"comment": (data.get("addDiscussionComment") or {}).get("comment")}
         if name == "list_issues":
             state = str(arguments["state"])
             if state not in {"open", "closed", "all"}:
