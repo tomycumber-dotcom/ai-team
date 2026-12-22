@@ -516,11 +516,23 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
             "modify .github/, .ai/, scripts/agent/, AGENTS.md, or docs/agent-setup.md; those require "
             "the separately enabled maintenance mode. "
         )
+    specialist_role = os.environ.get("AGENT_ROLE", "coder").strip()
+    if READ_ONLY_TASK or specialist_role in {"reader", "reviewer"}:
+        role_instructions = (
+            "You are a read-only repository specialist. Do not attempt file modifications. "
+            "Inspect the repository and produce evidence-based findings with exact paths. "
+        )
+    elif specialist_role == "tester":
+        role_instructions = (
+            "You are a test specialist. Do not modify source files. Inspect the test setup and run only checks "
+            "authorized by your tools. Report exact commands, outcomes, and failures. "
+        )
+    else:
+        role_instructions = (
+            f"You are the {specialist_role} implementation specialist for the LINGUA LEARNING repository. "
+        )
     system = (
-        ("You are a read-only repository inspector. Do not attempt any file modifications. "
-         "Read AGENTS.md and README.md first, then inspect actual source files. "
-         if READ_ONLY_TASK else
-         "You are the sole code-editing agent for the LINGUA LEARNING repository. ")
+        role_instructions
         + access_instructions
         + "Follow AGENTS.md exactly. Use only the provided tools to inspect and edit files. "
         "Never request, search for, print, or infer API keys, secrets, credentials, deployment "
@@ -762,10 +774,30 @@ def main() -> int:
 
     global READ_ONLY_TASK
     READ_ONLY_TASK = plan_is_read_only(plan)
+    specialist_mode = os.environ.get("DELEGATED_SPECIALIST_MODE", "").strip().lower() == "true"
+    specialist_role = os.environ.get("AGENT_ROLE", "coder").strip()
+    if specialist_role in {"reader", "reviewer"}:
+        READ_ONLY_TASK = True
+
+    if specialist_mode:
+        print(
+            f"DELEGATED SPECIALIST MODE — role={specialist_role}, "
+            f"route={os.environ.get('AGENT_ROUTE', 'coder')}, "
+            f"capabilities={sorted(ACTIVE_GRANT.capabilities if ACTIVE_GRANT else [])}"
+        )
+        coder_summary = run_coder(task, plan)
+        print(coder_summary)
+        changed = changed_files()
+        if READ_ONLY_TASK and changed:
+            raise RuntimeError("Read-only specialist changed repository files: " + ", ".join(changed))
+        write_report(task, plan, coder_summary, [], {}, changed)
+        print(f"DELEGATED SPECIALIST COMPLETE — {specialist_role}; changed_files={changed}")
+        return 0
+
     if READ_ONLY_TASK:
         print("2/5 — Read-only inspection mode: file-writing tools are disabled.")
     else:
-        print("2/5 — Qwen3 Coder Plus: implementing through restricted file tools.")
+        print("2/5 — Specialist implementation: executing through capability-filtered tools.")
     coder_summary = run_coder(task, plan)
     print(coder_summary)
 
