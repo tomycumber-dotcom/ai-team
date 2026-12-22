@@ -34,7 +34,10 @@ SUPERVISOR_CAPABILITIES = frozenset({
     "statuses.read", "statuses.write",
 })
 
-# Roles are free-form task labels; they do not constrain the delegated capability set.\n\n\n@dataclass(frozen=True)
+# Roles are free-form task labels; they do not constrain the delegated capability set.
+
+
+@dataclass(frozen=True)
 class TaskGrant:
     grant_id: str
     task_id: str
