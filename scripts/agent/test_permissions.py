@@ -168,9 +168,38 @@ class GitHubAppScopeTests(unittest.TestCase):
             }),
             patch.object(broker, "revoke_installation_token") as revoke,
         ):
-            with self.assertRaisesRegex(RuntimeError, "without all requested permission levels"):
+            with self.assertRaisesRegex(RuntimeError, "unexpected permission scope"):
                 broker.mint_installation_token({"contents": "write", "metadata": "read"})
         revoke.assert_called_once_with("under-scoped-token")
+
+    def test_supervisor_token_uses_installed_permissions_without_re_requesting_them(self) -> None:
+        from github_app import SUPERVISOR_APP_PERMISSIONS
+        broker = GitHubAppTokenBroker(
+            app_id="123",
+            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
+            installation_id="456",
+        )
+        with (
+            patch.object(broker, "installed_permissions", return_value=dict(SUPERVISOR_APP_PERMISSIONS)),
+            patch.object(broker, "_app_jwt", return_value="app-jwt"),
+            patch.object(broker, "_request", return_value={
+                "token": "root",
+                "permissions": dict(SUPERVISOR_APP_PERMISSIONS),
+            }) as request,
+        ):
+            result = broker.mint_supervisor_token()
+        self.assertEqual(result["token"], "root")
+        self.assertIsNone(request.call_args.args[3])
+
+    def test_supervisor_token_reports_missing_installed_permission(self) -> None:
+        broker = GitHubAppTokenBroker(
+            app_id="123",
+            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
+            installation_id="456",
+        )
+        with patch.object(broker, "installed_permissions", return_value={"metadata": "read", "contents": "write"}):
+            with self.assertRaisesRegex(RuntimeError, "administration:write"):
+                broker.mint_supervisor_token()
 
     def test_supervisor_token_requests_admin_and_workflow_control(self) -> None:
         broker = GitHubAppTokenBroker(
