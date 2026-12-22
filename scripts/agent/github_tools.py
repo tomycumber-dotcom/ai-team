@@ -9,6 +9,8 @@ import base64
 import json
 import re
 from typing import Any
+import urllib.error
+import urllib.request
 
 from control_plane import SupervisorControlPlane
 from permissions import SUPERVISOR_CAPABILITIES
@@ -88,18 +90,53 @@ TOOL_DECLARATIONS = [
 
 
 class GitHubOperationBroker:
-    def __init__(self, control_plane: SupervisorControlPlane) -> None:
+    def __init__(
+        self,
+        control_plane: SupervisorControlPlane | None = None,
+        *,
+        repository: str | None = None,
+        token: str | None = None,
+        granted_capabilities: set[str] | frozenset[str] | None = None,
+    ) -> None:
         self.control_plane = control_plane
-        self.repository = control_plane.repository
+        self.repository = repository or (control_plane.repository if control_plane else "")
+        if not self.repository or "/" not in self.repository:
+            raise ValueError("A repository in owner/name form is required.")
         self.owner, self.name = self.repository.split("/", 1)
+        self.token = token
+        self.granted_capabilities = frozenset(granted_capabilities or ())
+        if control_plane is None and (not token or not self.granted_capabilities):
+            raise ValueError("A delegated GitHub token and capability grant are required.")
 
     def _call(self, capability: str, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         if capability not in SUPERVISOR_CAPABILITIES:
             raise PermissionError("Unknown supervisor capability.")
-        token = self.control_plane.supervisor_token
-        if not token:
-            raise PermissionError("Supervisor root session is not initialized.")
-        return self.control_plane.github.request_with_token(token, method, path, payload)
+        if self.control_plane is not None:
+            token = self.control_plane.supervisor_token
+            if not token:
+                raise PermissionError("Supervisor root session is not initialized.")
+            return self.control_plane.github.request_with_token(token, method, path, payload)
+        if capability not in self.granted_capabilities:
+            raise PermissionError(f"Delegated task grant does not authorize {capability}.")
+        request = urllib.request.Request(
+            "https://api.github.com" + path,
+            data=json.dumps(payload).encode("utf-8") if payload is not None else None,
+            method=method.upper(),
+            headers={
+                "Authorization": f"Bearer {self.token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "Content-Type": "application/json",
+                "User-Agent": "LINGUA-LEARNING-delegated-agent",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                raw = response.read().decode("utf-8")
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:800]
+            raise RuntimeError(f"GitHub API returned HTTP {exc.code}: {detail}") from exc
 
     def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         capability = TOOL_CAPABILITIES.get(name)
