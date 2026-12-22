@@ -32,6 +32,13 @@ class AgentTaskModeTests(unittest.TestCase):
         finally:
             run_agent.READ_ONLY_TASK = previous
 
+    def test_read_only_completion_sets_workflow_skip_flag(self):
+        with tempfile.NamedTemporaryFile(mode="r+", encoding="utf-8") as env_file:
+            with patch.dict(os.environ, {"GITHUB_ENV": env_file.name}):
+                run_agent.mark_read_only_completion()
+            env_file.seek(0)
+            self.assertEqual(env_file.read(), "SUPERVISOR_NO_CHANGES=true\\n")
+
     def test_repository_guidance_files_are_readable(self):
         self.assertEqual(run_agent.resolve_read_path("AGENTS.md").name, "AGENTS.md")
         self.assertEqual(run_agent.resolve_read_path("README.md").name, "README.md")
