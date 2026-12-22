@@ -321,6 +321,7 @@ def run_delegated_specialist(
         "event": "delegation_issued",
         "agent_id": agent_id,
         "role": role,
+        "work_type": work_type,
         "route": route,
         "provider": ROUTES[route].provider,
         "model": ROUTES[route].model,
@@ -328,7 +329,7 @@ def run_delegated_specialist(
         "grant_id": grant.grant_id,
         "expires_at": grant.expires_at,
     })
-    print(f"DELEGATION STARTED — agent={agent_id}, role={role}, route={route}, capabilities={sorted(capabilities)}")
+    print(f"DELEGATION STARTED — agent={agent_id}, role={role}, work_type={work_type}, provider={ROUTES[route].provider}, model={ROUTES[route].model}, capabilities={sorted(capabilities)}")
     try:
         result = subprocess.run(
             [sys.executable, str(runner)],
@@ -376,6 +377,8 @@ def run_delegated_specialist(
         ORCHESTRATION_AUDIT.append({
             "event": "delegation_failed",
             "agent_id": agent_id,
+            "role": role,
+            "work_type": work_type,
             "grant_id": grant.grant_id,
             "error": f"{type(exc).__name__}: {str(exc)[:1000]}",
         })
@@ -385,6 +388,8 @@ def run_delegated_specialist(
         ORCHESTRATION_AUDIT.append({
             "event": "delegation_revoked",
             "agent_id": agent_id,
+            "role": role,
+            "work_type": work_type,
             "grant_id": grant.grant_id,
         })
 
