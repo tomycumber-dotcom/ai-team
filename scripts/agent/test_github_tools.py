@@ -45,6 +45,18 @@ class GitHubToolSafetyTests(unittest.TestCase):
                 "path": "src/a.py", "branch": "task/x", "content": "x", "message": "x"
             })
 
+    def test_delegated_file_write_is_bound_to_assigned_task_branch(self):
+        broker = GitHubOperationBroker(
+            repository="owner/repo",
+            token="scoped-token",
+            granted_capabilities={"repo.write", "repo.read"},
+            allowed_branch="supervisor/test",
+        )
+        with self.assertRaisesRegex(PermissionError, "assigned task branch"):
+            broker.execute("write_repository_file", {
+                "path": "src/a.py", "branch": "other/branch", "content": "x", "message": "x"
+            })
+
     def test_repository_owner_cannot_be_removed_as_collaborator(self):
         broker = GitHubOperationBroker(
             repository="owner/repo",
