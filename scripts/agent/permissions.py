@@ -27,6 +27,7 @@ SUPERVISOR_CAPABILITIES = frozenset({
     "releases.read", "releases.write",
     "issues.read", "issues.write",
     "discussions.read", "discussions.write",
+    "projects.read", "projects.write",
     "deployments.read", "deployments.write",
     "pages.read", "pages.write",
     "statuses.read", "statuses.write",
