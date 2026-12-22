@@ -30,6 +30,26 @@ class SupervisorControlPlane:
         """Mint the supervisor's maximum configured App token and verify effective admin."""
         issued = self.github.mint_supervisor_token()
         self.supervisor_token = issued["token"]
+        required = {
+            "administration": "write",
+            "contents": "write",
+            "pull_requests": "write",
+            "actions": "write",
+            "workflows": "write",
+        }
+        effective = issued.get("permissions") or {}
+        missing = [
+            f"{name}:{level}" for name, level in required.items()
+            if effective.get(name) != level
+            and not (level == "read" and effective.get(name) == "write")
+        ]
+        if missing:
+            self.github.revoke_installation_token(self.supervisor_token)
+            self.supervisor_token = None
+            raise PermissionError(
+                "GitHub App installation is missing required supervisor permissions: "
+                + ", ".join(missing)
+            )
         try:
             self.repository_access = self.github.verify_repository_admin(
                 self.supervisor_token, self.repository
@@ -41,7 +61,7 @@ class SupervisorControlPlane:
         return {
             **self.repository_access,
             "token_expires_at": issued.get("expires_at"),
-            "permissions": issued.get("permissions", {}),
+            "permissions": effective,
         }
 
     def delegate(
