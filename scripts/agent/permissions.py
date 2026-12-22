@@ -64,6 +64,22 @@ class TaskGrant:
             "expires_at": self.expires_at,
         }
 
+    def to_wire(self) -> dict[str, object]:
+        """Serialize a signed grant for the trusted worker process only."""
+        return {**self.public_record(), "signature": self.signature}
+
+    @classmethod
+    def from_wire(cls, payload: dict[str, object]) -> "TaskGrant":
+        return cls(
+            grant_id=str(payload["grant_id"]),
+            task_id=str(payload["task_id"]),
+            agent_id=str(payload["agent_id"]),
+            role=str(payload["role"]),
+            capabilities=frozenset(str(item) for item in payload["capabilities"]),
+            expires_at=int(payload["expires_at"]),
+            signature=str(payload["signature"]),
+        )
+
 
 class PermissionBroker:
     """Issues, validates, expires, and revokes in-process delegated capabilities."""
