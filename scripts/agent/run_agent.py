@@ -817,8 +817,8 @@ def main() -> int:
     if specialist_mode:
         granted = ACTIVE_GRANT.capabilities if ACTIVE_GRANT else frozenset()
         READ_ONLY_TASK = (
-            specialist_role in {"reader", "reviewer"}
-            and not bool({"repo.write", "repo.delete_file", "supervisor.config.write"} & set(granted))
+            plan_is_read_only(plan)
+            and not bool({"repo.write", "repo.delete_file", "supervisor.config.write", "branch.create", "branch.update", "branch.delete"} & set(granted))
         )
 
     if specialist_mode:
