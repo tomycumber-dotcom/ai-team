@@ -47,6 +47,7 @@ class AgentTaskModeTests(unittest.TestCase):
             "TASK_AGENT_ID": "test-reader",
             "DELEGATED_GITHUB_TOKEN": "scoped-test-token",
             "GITHUB_REPOSITORY": "owner/repo",
+            "SUPERVISOR_BRANCH": "supervisor/test",
         }, clear=False):
             os.environ.pop("PERMISSION_SIGNING_KEY", None)
             run_agent.load_task_grant()
