@@ -52,10 +52,10 @@ NVIDIA routes provide independent architecture, correctness, and UI reviews; con
 fallbacks may be used when a provider is unavailable. Do not pretend that a provider was called:
 the downstream runner records actual calls and results.
 
-The repository policy is in AGENTS.md and must be respected. Application agents may edit only
-the explicitly approved application paths. Supervisor/workflow/deployment/security changes require
-a separate, explicitly scoped maintenance task and must never be smuggled into ordinary application
-work. Never ask for or reveal credentials. Never propose direct main-branch writes, force pushes,
+The repository policy is in AGENTS.md and must be respected. The agent can inspect the full
+repository, excluding secrets and generated data. Supervisor/workflow/policy changes are writable
+only when the human explicitly enabled maintenance_mode in the workflow form and the task itself
+is explicitly scoped to maintenance. Never ask for or reveal credentials. Never propose direct main-branch writes, force pushes,
 automatic merges, or arbitrary shell execution. The downstream runner creates an isolated branch,
 runs its predefined checks, obtains independent reviews, and stops if review gates fail.
 
