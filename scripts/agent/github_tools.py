@@ -234,8 +234,8 @@ class GitHubOperationBroker:
         self.token = token
         self.granted_capabilities = frozenset(granted_capabilities or ())
         self.allowed_branch = allowed_branch
-        if control_plane is None and (not token or not self.granted_capabilities or not allowed_branch):
-            raise ValueError("A delegated GitHub token, capability grant, and task branch are required.")
+        if control_plane is None and (not token or not allowed_branch):
+            raise ValueError("A delegated GitHub token and task branch are required.")
 
     def _call(self, capability: str, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         if capability not in SUPERVISOR_CAPABILITIES:
