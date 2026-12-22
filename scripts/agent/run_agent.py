@@ -34,9 +34,13 @@ GENERATED_DIRS = {
 }
 SENSITIVE_NAMES = {
     ".dev.vars", "wrangler.toml", "credentials.json", "secrets.json",
-    "lingua-db",
+    ".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519",
+    "authorized_keys", "known_hosts", "lingua-db",
 }
-SENSITIVE_SUFFIXES = (".pem", ".p12", ".pfx", ".key", ".keystore")
+SENSITIVE_SUFFIXES = (
+    ".pem", ".p12", ".pfx", ".key", ".keystore",
+    ".tfstate", ".tfvars", ".asc", ".gpg", ".p8",
+)
 CHECKS = ("build", "lint", "typecheck", "test")
 USAGE: list[dict[str, Any]] = []
 ACTIVE_ROUTES: dict[str, ModelRoute] = {}
