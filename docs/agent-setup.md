@@ -83,11 +83,11 @@ Create a GitHub App owned by the repository owner and install it on `tomycumber-
 
 Install the App on this repository. Repository selection must include `Lingua-learning`. The App's installation permissions are the hard maximum; Gemini Helium can delegate narrower subsets but cannot expand beyond the owner's configuration.
 
-Add these **repository Actions secrets**:
+Add these **repository Actions secrets**. GitHub reserves the `GITHUB_` prefix, so use the supported `SUPERVISOR_` names below:
 
-- `GITHUB_APP_ID` — the GitHub App ID.
-- `GITHUB_APP_PRIVATE_KEY` — the App private key PEM.
-- `GITHUB_APP_INSTALLATION_ID` — the installation ID for this repository.
+- `SUPERVISOR_APP_ID` — the GitHub App ID.
+- `SUPERVISOR_APP_PRIVATE_KEY` — the App private key PEM.
+- `SUPERVISOR_APP_INSTALLATION_ID` — the installation ID for this repository.
 - `PERMISSION_SIGNING_KEY` — a random secret of at least 32 characters. This stays in the supervisor process and is never passed to specialist processes.
 
 The existing provider secrets must also be configured for the selected routes:
