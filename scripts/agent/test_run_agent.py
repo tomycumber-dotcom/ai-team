@@ -1,10 +1,12 @@
 """Tests for safe task-mode behavior in the multi-model agent."""
+import json
 import os
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import run_agent
+from permissions import PermissionBroker
 
 
 class AgentTaskModeTests(unittest.TestCase):
@@ -30,6 +32,35 @@ class AgentTaskModeTests(unittest.TestCase):
                 {"path": "src/should-not-exist.txt", "content": "blocked"},
             )
         self.assertIn("does not authorize", result.get("error", "").lower())
+
+    def test_worker_verifies_grant_with_public_key_only(self):
+        issuer = PermissionBroker("public-verifier-test-signing-key-123456")
+        grant = issuer.issue(
+            task_id="TASK_PUBLIC_VERIFY",
+            agent_id="test-reader",
+            role="reader",
+            capabilities={"repo.discover", "repo.read"},
+        )
+        with patch.dict(os.environ, {
+            "TASK_GRANT_JSON": json.dumps(grant.to_wire()),
+            "PERMISSION_VERIFY_KEY": issuer.public_key,
+            "TASK_AGENT_ID": "test-reader",
+            "DELEGATED_GITHUB_TOKEN": "scoped-test-token",
+            "GITHUB_REPOSITORY": "owner/repo",
+        }, clear=False):
+            os.environ.pop("PERMISSION_SIGNING_KEY", None)
+            run_agent.load_task_grant()
+            self.assertTrue(run_agent.has_capability("repo.read"))
+            self.assertFalse(run_agent.has_capability("repository.settings.write"))
+        self.assertEqual(run_agent.GITHUB_OPERATION_BROKER.granted_capabilities, grant.capabilities)
+        run_agent.ACTIVE_GRANT = None
+        run_agent.PERMISSION_PUBLIC_KEY = ""
+        run_agent.TASK_AGENT_ID = ""
+        run_agent.GITHUB_OPERATION_BROKER = None
+
+    def test_read_change_diff_returns_branch_changes(self):
+        with patch.object(run_agent, "get_diff", return_value="diff --git a/a b/a"):
+            self.assertIn("diff --git", run_agent.read_change_diff()["diff"])
 
     def test_read_only_completion_sets_workflow_skip_flag(self):
         with tempfile.NamedTemporaryFile(mode="r+", encoding="utf-8") as env_file:
