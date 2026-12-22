@@ -830,8 +830,9 @@ def main() -> int:
         coder_summary = run_coder(task, plan)
         print(coder_summary)
         changed = changed_files()
-        if READ_ONLY_TASK and changed:
-            raise RuntimeError("Read-only specialist changed repository files: " + ", ".join(changed))
+        uncommitted = git_output("status", "--porcelain", "--untracked-files=all")
+        if READ_ONLY_TASK and uncommitted:
+            raise RuntimeError("Read-only specialist created uncommitted repository changes: " + uncommitted[:2000])
         write_report(task, plan, coder_summary, [], {}, changed)
         print(f"DELEGATED SPECIALIST COMPLETE — {specialist_role}; changed_files={changed}")
         return 0
