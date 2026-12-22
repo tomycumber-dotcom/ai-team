@@ -76,6 +76,14 @@ TOOL_CAPABILITIES = {
     "create_release": "releases.write",
 }
 
+TOOL_REQUIRED_CAPABILITIES = {
+    "create_task_branch": frozenset({"branch.create", "repo.read"}),
+    "write_repository_file": frozenset({"repo.write", "repo.read"}),
+    "delete_repository_file": frozenset({"repo.delete_file", "repo.read"}),
+    "delete_task_branch": frozenset({"branch.delete", "repo.read"}),
+}
+
+
 TOOL_DECLARATIONS = [
     {"name": "repository_overview", "description": "Read repository identity, default branch, permissions, and visibility.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
     {"name": "list_repository_files", "description": "List safe repository files at a branch or commit. Secrets and generated paths are omitted.", "parameters": {"type": "OBJECT", "properties": {"ref": {"type": "STRING"}}, "required": ["ref"]}},
@@ -122,7 +130,8 @@ def openai_tool_declarations(capabilities: set[str] | frozenset[str]) -> list[di
     result = []
     for declaration in TOOL_DECLARATIONS:
         capability = TOOL_CAPABILITIES[declaration["name"]]
-        if capability not in capabilities:
+        required = TOOL_REQUIRED_CAPABILITIES.get(declaration["name"], frozenset({capability}))
+        if not required.issubset(capabilities):
             continue
         result.append({
             "type": "function",
@@ -188,8 +197,10 @@ class GitHubOperationBroker:
         capability = TOOL_CAPABILITIES.get(name)
         if capability is None:
             raise PermissionError("Unknown GitHub operation.")
-        if self.control_plane is None and capability not in self.granted_capabilities:
-            raise PermissionError(f"Delegated task grant does not authorize {capability}.")
+        required = TOOL_REQUIRED_CAPABILITIES.get(name, frozenset({capability}))
+        if self.control_plane is None and not required.issubset(self.granted_capabilities):
+            missing = sorted(required - self.granted_capabilities)
+            raise PermissionError("Delegated task grant is missing required capabilities: " + ", ".join(missing))
         if name == "repository_overview":
             result = self._call(capability, "GET", f"/repos/{self.repository}")
             return {key: result.get(key) for key in ("full_name", "private", "visibility", "default_branch", "archived", "disabled", "permissions")}
