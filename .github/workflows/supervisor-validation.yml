@@ -22,6 +22,8 @@ on:
       - ".github/workflows/supervisor-validation.yml"
       - ".ai/SUPERVISOR_RULES.md"
       - ".github/workflows/guard.yml"
+      - "scripts/agent/**"
+      - "docs/agent-setup.md"
 
 permissions:
   contents: read
