@@ -103,9 +103,11 @@ jobs:
       - name: Commit local specialist changes and reconcile remote task-branch commits
         if: env.SUPERVISOR_NO_CHANGES != 'true'
         env:
+          GH_TOKEN: ${{ steps.supervisor-token.outputs.token }}
           SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
         shell: bash
         run: |
+          gh auth setup-git
           git add -A
           if ! git diff --cached --quiet; then
             git commit -m "feat: implement Gemini Helium supervised task"
