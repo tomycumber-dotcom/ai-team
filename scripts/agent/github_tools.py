@@ -108,6 +108,7 @@ TOOL_REQUIRED_CAPABILITIES = {
     "delete_repository_file": frozenset({"repo.delete_file", "repo.read"}),
     "delete_task_branch": frozenset({"branch.delete", "repo.read"}),
     "create_discussion": frozenset({"discussions.write", "discussions.read"}),
+    "create_repository_project": frozenset({"projects.write", "projects.read"}),
 }
 
 
