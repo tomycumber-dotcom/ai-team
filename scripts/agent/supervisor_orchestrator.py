@@ -496,7 +496,7 @@ Use tools until the work is actually complete. Then return a concise but detaile
     history: list[Any] = [
         types.Content(role="user", parts=[types.Part.from_text(text=system)])
     ]
-    global REMOTE_FILE_WRITES
+    global REMOTE_FILE_WRITES, LAST_REVIEWED_SHA, LAST_TESTED_SHA
     tool_calls = 0
     max_tool_calls = 45
     while tool_calls < max_tool_calls:
