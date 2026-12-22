@@ -108,9 +108,9 @@ class GitHubAppTokenBroker:
     @classmethod
     def from_environment(cls) -> "GitHubAppTokenBroker":
         return cls(
-            app_id=os.environ["GITHUB_APP_ID"],
-            private_key=os.environ["GITHUB_APP_PRIVATE_KEY"],
-            installation_id=os.environ["GITHUB_APP_INSTALLATION_ID"],
+            app_id=os.environ["SUPERVISOR_APP_ID"],
+            private_key=os.environ["SUPERVISOR_APP_PRIVATE_KEY"],
+            installation_id=os.environ["SUPERVISOR_APP_INSTALLATION_ID"],
         )
 
     def _app_jwt(self) -> str:
