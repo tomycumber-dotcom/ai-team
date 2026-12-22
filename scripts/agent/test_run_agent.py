@@ -90,8 +90,9 @@ class AgentTaskModeTests(unittest.TestCase):
         for mode in ("false", "true"):
             with patch.dict(os.environ, {"SUPERVISOR_MAINTENANCE_MODE": mode}):
                 for path in (
-                    ".env", "src/.env.production", "secrets/api.json",
-                    "docs/credentials.txt", "wrangler.toml", "private.pem",
+                    ".env", "src/.env.production", ".dev.vars", ".netrc", ".npmrc",
+                    "secrets/api.json", "docs/credentials.txt", "credentials.json",
+                    "id_ed25519", "wrangler.toml", "private.pem", "terraform.tfstate",
                     "node_modules/pkg/index.js", ".git/config",
                 ):
                     with self.subTest(mode=mode, path=path):
