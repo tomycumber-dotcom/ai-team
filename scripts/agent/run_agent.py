@@ -203,11 +203,6 @@ def has_capability(name: str) -> bool:
     return allowed
 
 
-def maintenance_mode_enabled() -> bool:
-    """Only a human-selected workflow input can unlock control-plane writes."""
-    return os.environ.get("SUPERVISOR_MAINTENANCE_MODE", "").strip().lower() == "true"
-
-
 def _relative_safe_path(raw: str) -> tuple[Path, str]:
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("A non-empty repository-relative path is required.")
