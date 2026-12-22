@@ -560,6 +560,7 @@ def main() -> int:
         github = GitHubOperationBroker(control_plane)
         print("GEMINI HELIUM CONTROL LOOP STARTED — repository tools and dynamic specialist delegation are enabled.")
         report = run_gemini_supervisor(task, control_plane, github)
+        synchronize_task_branch(control_plane, "gemini-helium-final")
         print(report)
         changed = repository_changed_files()
         github_env = os.environ.get("GITHUB_ENV", "").strip()
