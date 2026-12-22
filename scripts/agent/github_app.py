@@ -15,8 +15,6 @@ from typing import Any
 
 API = "https://api.github.com"
 
-# The GitHub App must be configured with these repository permissions. The
-# installation token can only request a subset of what the App was granted.
 SUPERVISOR_APP_PERMISSIONS = {
     "actions": "write",
     "administration": "write",
@@ -146,6 +144,9 @@ class GitHubAppTokenBroker:
             "permissions": result.get("permissions", permissions),
         }
 
+    def mint_supervisor_token(self) -> dict[str, Any]:
+        return self.mint_installation_token(dict(SUPERVISOR_APP_PERMISSIONS))
+
     def mint_for_capabilities(self, capabilities: set[str] | frozenset[str]) -> dict[str, Any]:
         permissions: dict[str, str] = {"metadata": "read"}
         for capability in capabilities:
@@ -156,6 +157,16 @@ class GitHubAppTokenBroker:
                 if permissions.get(name) != "write":
                     permissions[name] = level
         return self.mint_installation_token(permissions)
+
+    def verify_repository_admin(self, token: str, repository: str) -> dict[str, Any]:
+        result = self._request("GET", f"/repos/{repository}", token)
+        permissions = result.get("permissions") or {}
+        if permissions.get("admin") is not True:
+            raise GitHubAppError(
+                "The installed GitHub App does not have effective admin access to "
+                f"{repository}. Check the App's repository administration permission and installation."
+            )
+        return {"repository": repository, "admin": True, "default_branch": result.get("default_branch")}
 
     def revoke_installation_token(self, token: str) -> None:
         self._request("DELETE", "/installation/token", token)
