@@ -195,9 +195,7 @@ class GitHubAppTokenBroker:
             if level == "write" and SUPERVISOR_APP_PERMISSIONS[name] != "write":
                 raise PermissionError(f"The supervisor App policy does not allow {name}:write.")
 
-        # Metadata is implicitly present on installation tokens. Do not include it
-        # in the requested fine-grained permission body.
-        requested = {name: level for name, level in permissions.items() if name != "metadata"}
+        requested = dict(permissions)}
         result = self._request(
             "POST",
             f"/app/installations/{self.installation_id}/access_tokens",
@@ -264,7 +262,8 @@ class GitHubAppTokenBroker:
         }
 
     def mint_for_capabilities(self, capabilities: set[str] | frozenset[str]) -> dict[str, Any]:
-        permissions: dict[str, str] = {}
+        # Metadata is read-only and required for repository-scoped API calls.
+        permissions: dict[str, str] = {"metadata": "read"}
         for capability in capabilities:
             if capability in LOCAL_ONLY_CAPABILITIES:
                 continue
