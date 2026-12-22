@@ -5,7 +5,7 @@ import json
 import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import supervisor_orchestrator as orchestrator
 
@@ -25,7 +25,7 @@ class SupervisorPlanningRecoveryTests(unittest.TestCase):
     def test_transient_gemini_outage_retries_then_uses_free_fallback(self) -> None:
         gemini_client = SimpleNamespace(
             models=SimpleNamespace(
-                generate_content=unittest.mock.Mock(
+                generate_content=Mock(
                     side_effect=RuntimeError("503 UNAVAILABLE: temporary high demand")
                 )
             )
