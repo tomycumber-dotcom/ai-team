@@ -43,24 +43,13 @@ jobs:
           cache-dependency-path: scripts/agent/requirements.txt
 
       - name: Install supervisor and specialist runtimes
-        run: |
-          python -m pip install --disable-pip-version-check -r scripts/agent/requirements.txt
-          python -m pip install --disable-pip-version-check "google-genai>=1.0,<2.0"
+        run: python -m pip install --disable-pip-version-check -r scripts/agent/requirements.txt
 
       - name: Validate orchestration and agent syntax
         run: |
-          python -c 'import ast, pathlib; files = [pathlib.Path(".github/scripts/supervisor.py"), pathlib.Path("scripts/agent/config.py"), pathlib.Path("scripts/agent/run_agent.py"), pathlib.Path("scripts/agent/supervisor_orchestrator.py"), pathlib.Path("scripts/agent/smoke_test.py")]; [ast.parse(p.read_text(encoding="utf-8"), filename=str(p)) for p in files]; print("Python syntax is valid.")'
+          python -c 'import ast, pathlib; files = [pathlib.Path(".github/scripts/supervisor.py"), pathlib.Path("scripts/agent/config.py"), pathlib.Path("scripts/agent/run_agent.py"), pathlib.Path("scripts/agent/supervisor_orchestrator.py"), pathlib.Path("scripts/agent/permissions.py"), pathlib.Path("scripts/agent/github_app.py"), pathlib.Path("scripts/agent/control_plane.py"), pathlib.Path("scripts/agent/smoke_test.py")]; [ast.parse(p.read_text(encoding="utf-8"), filename=str(p)) for p in files]; print("Python syntax is valid.")'
           python -m unittest discover -s .github/scripts -p "test_*.py" -v
           python -m unittest discover -s scripts/agent -p "test_*.py" -v
-
-      - name: Create an isolated supervisor task branch
-        shell: bash
-        run: |
-          BRANCH="supervisor/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          git switch -c "$BRANCH"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          echo "SUPERVISOR_BRANCH=$BRANCH" >> "$GITHUB_ENV"
 
       - name: Run Gemini Helium central orchestration
         env:
@@ -71,6 +60,11 @@ jobs:
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_APP_ID: ${{ secrets.GITHUB_APP_ID }}
+          GITHUB_APP_PRIVATE_KEY: ${{ secrets.GITHUB_APP_PRIVATE_KEY }}
+          GITHUB_APP_INSTALLATION_ID: ${{ secrets.GITHUB_APP_INSTALLATION_ID }}
+          PERMISSION_SIGNING_KEY: ${{ secrets.PERMISSION_SIGNING_KEY }}
           PYTHONDONTWRITEBYTECODE: "1"
           AGENT_REPORT_PATH: ${{ runner.temp }}/agent-report.md
         run: python scripts/agent/supervisor_orchestrator.py
