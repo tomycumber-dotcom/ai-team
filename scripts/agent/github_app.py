@@ -195,7 +195,7 @@ class GitHubAppTokenBroker:
             if level == "write" and SUPERVISOR_APP_PERMISSIONS[name] != "write":
                 raise PermissionError(f"The supervisor App policy does not allow {name}:write.")
 
-        requested = dict(permissions)}
+        requested = dict(permissions)
         result = self._request(
             "POST",
             f"/app/installations/{self.installation_id}/access_tokens",
