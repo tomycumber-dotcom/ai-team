@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import sys
 from pathlib import Path
 from typing import Any
@@ -167,7 +168,7 @@ def load_task_grant() -> None:
         raise RuntimeError("The task grant identity does not match this worker.")
     if not PermissionBroker.verify_signature(ACTIVE_GRANT, PERMISSION_PUBLIC_KEY):
         raise RuntimeError("The supervisor task grant signature is invalid.")
-    if int(__import__("time").time()) >= ACTIVE_GRANT.expires_at:
+    if int(time.time()) >= ACTIVE_GRANT.expires_at:
         raise RuntimeError("The supervisor task grant has expired.")
     if "repo.discover" not in ACTIVE_GRANT.capabilities:
         raise RuntimeError("The task grant does not authorize repository discovery.")
