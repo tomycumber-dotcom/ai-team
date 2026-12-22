@@ -242,6 +242,31 @@ def read_file(path: str) -> dict[str, Any]:
         return {"error": "Binary or non-UTF-8 files cannot be read.", "path": relative}
 
 
+def verify_repository_read_contract() -> None:
+    """Fail before model dispatch if discovery and reading disagree in this runtime."""
+    required = (
+        "AGENTS.md",
+        "README.md",
+        ".github/workflows/gemini-supervisor.yml",
+        "scripts/agent/config.py",
+    )
+    discovered = set(list_project_files()["files"])
+    missing = [path for path in required if path not in discovered]
+    if missing:
+        raise RuntimeError(
+            "Repository read preflight could not discover required files: " + ", ".join(missing)
+        )
+    for path in required:
+        result = read_file(path)
+        if "content" not in result:
+            raise RuntimeError(
+                "Repository read preflight failed for "
+                f"{path}: {result.get('error', 'unknown error')} "
+                f"(normalized path: {result.get('normalized_path', 'unavailable')})."
+            )
+    print("Repository read preflight passed: discovery and reading agree for all required paths.")
+
+
 def write_file(path: str, content: str) -> dict[str, Any]:
     target = resolve_write_path(path)
     encoded = content.encode("utf-8")
@@ -432,6 +457,10 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
         "Never request, search for, print, or infer API keys, secrets, credentials, deployment "
         "credentials, or database credentials. Do not use shell commands or delete files. "
         "Repository file discovery and reading are not limited to src/tests/public. "
+        "When calling read_file, pass the exact repository-relative path returned by list_project_files; "
+        "do not prepend the repository name, current working directory, or an absolute path. "
+        "If a read error includes normalized_path, retry once using that exact value before concluding "
+        "that repository reading is unavailable. "
         "Make focused changes, add or update tests when appropriate, and run available checks. "
         "Do not claim a check passed unless run_check returned passed. If requirements are ambiguous, "
         "state the blocker rather than inventing product behavior. Finish with a concise implementation summary."
@@ -611,6 +640,8 @@ def main() -> int:
         raise RuntimeError("The workflow task input is empty.")
     if len(task) > 8000:
         raise RuntimeError("Task input is too long (maximum 8,000 characters).")
+
+    verify_repository_read_contract()
 
     supervisor_plan = os.environ.get("SUPERVISOR_PLAN", "").strip()
     if supervisor_plan:
