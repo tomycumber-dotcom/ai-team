@@ -163,6 +163,10 @@ class GitHubAppTokenBroker:
             and not (level == "read" and effective.get(name) == "write")
         }
         if insufficient:
+            try:
+                self.revoke_installation_token(token)
+            except Exception:
+                pass
             raise GitHubAppError(
                 "GitHub issued a token without all requested permission levels: "
                 + ", ".join(f"{name}:{level}" for name, level in insufficient.items())
