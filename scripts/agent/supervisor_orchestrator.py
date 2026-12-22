@@ -222,6 +222,21 @@ DELEGATE_DECLARATION = {
 }
 
 
+def repository_changed_files() -> list[str]:
+    result = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [
+        line[3:].strip()
+        for line in result.stdout.splitlines()
+        if len(line) > 3
+    ]
+
+
 def run_delegated_specialist(
     control_plane: SupervisorControlPlane,
     task: str,
@@ -296,7 +311,7 @@ def run_delegated_specialist(
         "route": route,
         "capabilities": sorted(capabilities),
         "grant_id": grant.grant_id,
-        "ttl_seconds": grant.expires_at,
+        "expires_at": grant.expires_at,
     })
     print(f"DELEGATION STARTED — agent={agent_id}, role={role}, route={route}, capabilities={sorted(capabilities)}")
     try:
@@ -322,7 +337,7 @@ def run_delegated_specialist(
             "event": "delegation_completed",
             "agent_id": agent_id,
             "grant_id": grant.grant_id,
-            "changed_files": changed_files(),
+            "changed_files": repository_changed_files(),
         })
         return {
             "agent_id": agent_id,
@@ -533,8 +548,9 @@ def main() -> int:
             text=True,
             check=True,
         ).stdout.strip()
-        if not status:
-            with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as handle:
+        github_env = os.environ.get("GITHUB_ENV", "").strip()
+        if not status and github_env:
+            with open(github_env, "a", encoding="utf-8") as handle:
                 handle.write("SUPERVISOR_NO_CHANGES=true\\n")
         report_path = Path(required_env("AGENT_REPORT_PATH"))
         report_path.parent.mkdir(parents=True, exist_ok=True)
