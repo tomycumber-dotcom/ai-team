@@ -174,7 +174,11 @@ def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str
     token = control_plane.supervisor_token
     if not branch or not token:
         raise RuntimeError("Cannot synchronize the task branch without its name and supervisor token.")
-    env = os.environ.copy()
+    env = {
+        key: value for key, value in os.environ.items()
+        if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY"))
+        and key.upper() not in {"PERMISSION_SIGNING_KEY", "GITHUB_APP_PRIVATE_KEY"}
+    }
     auth = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
     env["GIT_CONFIG_COUNT"] = "1"
     env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
@@ -221,7 +225,7 @@ def repository_changed_files() -> list[str]:
     ):
         result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=True)
         for line in result.stdout.splitlines():
-            name = line[3:].strip() if line.startswith((" M", "A ", "??", "D ", "R ")) else line.strip()
+            name = line[3:].strip() if len(line) > 3 else line.strip()
             if " -> " in name:
                 name = name.split(" -> ", 1)[1]
             if name:
@@ -291,6 +295,8 @@ def run_delegated_specialist(
     for name in (
         "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY",
         "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_TOKEN", "PERMISSION_SIGNING_KEY",
+        "GITHUB_TOKEN", "GH_TOKEN", "ACTIONS_RUNTIME_TOKEN",
+        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
     ):
         env.pop(name, None)
     runner = ROOT / "scripts" / "agent" / "run_agent.py"
