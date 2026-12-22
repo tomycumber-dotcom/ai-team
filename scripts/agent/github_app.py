@@ -66,6 +66,8 @@ CAPABILITY_TO_APP_PERMISSION = {
     "releases.write": {"contents": "write", "metadata": "read"},
     "issues.read": {"issues": "read", "metadata": "read"},
     "issues.write": {"issues": "write", "metadata": "read"},
+    "discussions.read": {"discussions": "read", "metadata": "read"},
+    "discussions.write": {"discussions": "write", "metadata": "read"},
 }
 
 
