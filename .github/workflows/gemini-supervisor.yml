@@ -7,6 +7,11 @@ on:
         description: "Describe the complete coding task for Gemini Helium"
         required: true
         type: string
+      maintenance_mode:
+        description: "Allow this task to modify supervisor, agent, policy, and workflow files. Enable only for explicitly scoped maintenance work."
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -60,6 +65,7 @@ jobs:
       - name: Run Gemini Helium central orchestration
         env:
           TASK_TEXT: ${{ inputs.prompt }}
+          SUPERVISOR_MAINTENANCE_MODE: ${{ inputs.maintenance_mode }}
           GEMINI_MODEL: gemini-helium
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
