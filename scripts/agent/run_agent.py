@@ -446,10 +446,10 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         }.get(name)
         if required_capability is None:
             return {"error": "Unknown tool."}
-        if not has_capability(required_capability):
-            return {"error": f"Task grant does not authorize {required_capability}."}
         if READ_ONLY_TASK and name in {"write_file", "run_check"}:
             return {"error": "Write operations and project commands are disabled for this read-only task."}
+        if not has_capability(required_capability):
+            return {"error": f"Task grant does not authorize {required_capability}."}
         if name == "list_project_files":
             return list_project_files()
         if name == "read_file":
