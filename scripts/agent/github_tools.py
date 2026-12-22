@@ -229,6 +229,12 @@ class GitHubOperationBroker:
             return {"branch": branch, "sha": created.get("object", {}).get("sha")}
         if name == "write_repository_file":
             path = safe_repo_path(str(arguments["path"]))
+            protected = (
+                path in {"AGENTS.md", "docs/agent-setup.md"}
+                or any(path == prefix or path.startswith(prefix + "/") for prefix in (".github", ".ai", "scripts/agent"))
+            )
+            if protected and self.control_plane is None and "supervisor.config.write" not in self.granted_capabilities:
+                raise PermissionError("Protected supervisor files require the separately delegated supervisor.config.write capability.")
             branch = str(arguments["branch"]).strip()
             if branch == "main" or branch.startswith("main/"):
                 raise PermissionError("Direct writes to main are forbidden.")
