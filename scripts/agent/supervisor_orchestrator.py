@@ -23,6 +23,8 @@ ORCHESTRATION_AUDIT: list[dict[str, object]] = []
 DELEGATION_COUNT = 0
 DELEGATED_WORK_TYPES: list[str] = []
 REMOTE_FILE_WRITES = 0
+LAST_REVIEWED_SHA: str | None = None
+LAST_TESTED_SHA: str | None = None
 
 
 def required_env(name: str) -> str:
@@ -171,6 +173,17 @@ DELEGATE_DECLARATION = {
 }
 
 
+def current_head_sha() -> str:
+    result = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
 def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str) -> None:
     """Commit trusted local edits and rebase them with any scoped GitHub API branch writes."""
     branch = os.environ.get("SUPERVISOR_BRANCH", "").strip()
@@ -267,6 +280,7 @@ def run_delegated_specialist(
     capabilities = set(raw_capabilities)
     ttl = max(1, min(int(arguments.get("ttl_seconds", 1800)), 3600))
     synchronize_task_branch(control_plane, agent_id + "-pre")
+    before_agent_sha = current_head_sha()
     task_id = "TASK_" + os.environ.get("GITHUB_RUN_ID", "LOCAL") + "_" + uuid.uuid4().hex[:10]
     global DELEGATION_COUNT
     grant = control_plane.delegate(
@@ -349,6 +363,15 @@ def run_delegated_specialist(
             raise RuntimeError(f"Specialist {agent_id} failed with exit code {result.returncode}: {errors[-2000:]}")
         report = report_path.read_text(encoding="utf-8") if report_path.exists() else ""
         synchronize_task_branch(control_plane, agent_id)
+        after_agent_sha = current_head_sha()
+        global LAST_REVIEWED_SHA, LAST_TESTED_SHA
+        if after_agent_sha != before_agent_sha:
+            LAST_REVIEWED_SHA = None
+            LAST_TESTED_SHA = None
+        elif work_type == "review":
+            LAST_REVIEWED_SHA = after_agent_sha
+        elif work_type == "testing":
+            LAST_TESTED_SHA = after_agent_sha
         DELEGATION_COUNT += 1
         DELEGATED_WORK_TYPES.append(work_type)
         ORCHESTRATION_AUDIT.append({
@@ -500,14 +523,15 @@ Use tools until the work is actually complete. Then return a concise but detaile
             if not final_text.strip():
                 raise RuntimeError("Gemini Helium ended without a final execution report.")
             code_changes = bool(repository_changed_files()) or REMOTE_FILE_WRITES > 0
+            current_sha = current_head_sha()
             missing_roles = []
-            if code_changes and "review" not in DELEGATED_WORK_TYPES:
+            if code_changes and LAST_REVIEWED_SHA != current_sha:
                 missing_roles.append(
-                    "delegate an independent reviewer (role=reviewer) with repo.discover, repo.read, and checks.read; have it call read_change_diff and inspect the actual branch changes"
+                    "delegate an independent work_type=review specialist with repo.discover, repo.read, checks.read, and read_change_diff access; it must review the current HEAD SHA and make no code changes during the review"
                 )
-            if code_changes and "testing" not in DELEGATED_WORK_TYPES:
+            if code_changes and LAST_TESTED_SHA != current_sha:
                 missing_roles.append(
-                    "delegate a tester (role=tester) with repo.discover, repo.read, checks.read, and checks.run; have it run the available checks and report skipped checks accurately"
+                    "delegate a work_type=testing specialist with repo.discover, repo.read, checks.read, and checks.run; it must test the current HEAD SHA and make no code changes during testing"
                 )
             if DELEGATION_COUNT == 0:
                 missing_roles.append(
@@ -535,8 +559,14 @@ Use tools until the work is actually complete. Then return a concise but detaile
                     result: object = run_delegated_specialist(control_plane, task, arguments)
                 else:
                     result = github.execute(name, arguments)
-                    if name == "write_repository_file":
+                    if name in {"write_repository_file", "delete_repository_file"}:
                         REMOTE_FILE_WRITES += 1
+                        synchronize_task_branch(control_plane, "gemini-api-" + name)
+                        new_head = current_head_sha()
+                        if new_head != LAST_REVIEWED_SHA:
+                            LAST_REVIEWED_SHA = None
+                        if new_head != LAST_TESTED_SHA:
+                            LAST_TESTED_SHA = None
                     ORCHESTRATION_AUDIT.append({
                         "event": "github_operation",
                         "operation": name,
