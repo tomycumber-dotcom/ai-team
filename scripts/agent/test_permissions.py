@@ -88,6 +88,19 @@ class GitHubAppScopeTests(unittest.TestCase):
             {"metadata": "read", "contents": "read", "pull_requests": "write"},
         )
 
+    def test_local_test_capability_does_not_expand_github_token(self) -> None:
+        broker = GitHubAppTokenBroker(
+            app_id="123",
+            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
+            installation_id="456",
+        )
+        with patch.object(broker, "mint_installation_token", return_value={"token": "test"}) as mint:
+            broker.mint_for_capabilities({"repo.read", "checks.run"})
+        self.assertEqual(
+            mint.call_args.args[0],
+            {"metadata": "read", "contents": "read"},
+        )
+
     def test_supervisor_token_requests_admin_and_workflow_control(self) -> None:
         broker = GitHubAppTokenBroker(
             app_id="123",
