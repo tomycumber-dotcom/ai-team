@@ -1,6 +1,6 @@
 """Safe, branch-based Gemini task proposal runner."""
 from __future__ import annotations
-import base64, json, os, sys, urllib.error, urllib.parse, urllib.request
+import base64, json, os, re, sys, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timezone
 from typing import Any
 
@@ -10,6 +10,7 @@ MAX_CONTEXT_FILES, MAX_CONTEXT_BYTES = 8, 50_000
 BLOCKED_DIRS = {".git", ".github", ".ai", "node_modules", "vendor"}
 BLOCKED_NAMES = {".env", "secrets", "secret", "credentials", "credential", "private", "id_rsa"}
 BLOCKED_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore")
+SECRET_PATTERNS = (r"-----BEGIN [A-Z ]*PRIVATE KEY-----", r"\bgh[pousr]_[A-Za-z0-9]{20,}\b", r"\bgithub_pat_[A-Za-z0-9_]{20,}\b", r"\bAIza[0-9A-Za-z_-]{30,}\b", r"\bAKIA[0-9A-Z]{16}\b")
 REPORT_DIR = "docs/reports"
 
 class SupervisorError(RuntimeError):
@@ -79,6 +80,8 @@ def parse_proposal(raw: str) -> dict[str, Any]:
         path, content = safe_path(item.get("path")), item.get("content")
         if not isinstance(content, str):
             raise SupervisorError(f"Content must be a string for {path}.")
+        if any(re.search(pattern, content) for pattern in SECRET_PATTERNS):
+            raise SupervisorError(f"Content appears to contain a credential or private key: {path}")
         if path in seen:
             raise SupervisorError(f"Duplicate path: {path}")
         seen.add(path)
