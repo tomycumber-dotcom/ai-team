@@ -23,17 +23,13 @@ class AgentTaskModeTests(unittest.TestCase):
     def test_invalid_plan_is_not_silently_read_only(self):
         self.assertFalse(run_agent.plan_is_read_only("not-json"))
 
-    def test_read_only_mode_blocks_write_tool_dispatch(self):
-        previous = run_agent.READ_ONLY_TASK
-        try:
-            run_agent.READ_ONLY_TASK = True
+    def test_write_tool_dispatch_requires_explicit_capability(self):
+        with patch.object(run_agent, "has_capability", return_value=False):
             result = run_agent.dispatch_tool(
                 "write_file",
                 {"path": "src/should-not-exist.txt", "content": "blocked"},
             )
-            self.assertIn("disabled", result.get("error", "").lower())
-        finally:
-            run_agent.READ_ONLY_TASK = previous
+        self.assertIn("does not authorize", result.get("error", "").lower())
 
     def test_read_only_completion_sets_workflow_skip_flag(self):
         with tempfile.NamedTemporaryFile(mode="r+", encoding="utf-8") as env_file:
