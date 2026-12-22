@@ -523,21 +523,29 @@ def main() -> int:
     if len(task) > 8000:
         raise RuntimeError("Task input is too long (maximum 8,000 characters).")
 
-    print("1/5 — GPT-6 Luna: planning the task.")
-    plan = ask_role(
-        "planner",
-        [
-            {"role": "system", "content": (
-                "You are the technical task planner for LINGUA LEARNING. Produce a concise plan "
-                "with: objective, likely files, ordered implementation steps, acceptance criteria, "
-                "and checks. Respect AGENTS.md and do not propose edits outside its permitted paths. "
-                "Do not request or expose secrets. Do not introduce paid APIs or providers."
-            )},
-            {"role": "user", "content": task},
-        ],
-        max_tokens=3000,
-    )
-    print(plan)
+    supervisor_plan = os.environ.get("SUPERVISOR_PLAN", "").strip()
+    if supervisor_plan:
+        if len(supervisor_plan) > 20000:
+            raise RuntimeError("Supervisor plan exceeds the 20,000-character limit.")
+        plan = supervisor_plan
+        print("1/5 — Gemini Helium central supervisor: validated plan received.")
+        print(plan)
+    else:
+        print("1/5 — Gemini planner: planning the task.")
+        plan = ask_role(
+            "planner",
+            [
+                {"role": "system", "content": (
+                    "You are the technical task planner for LINGUA LEARNING. Produce a concise plan "
+                    "with: objective, likely files, ordered implementation steps, acceptance criteria, "
+                    "and checks. Respect AGENTS.md and do not propose edits outside its permitted paths. "
+                    "Do not request or expose secrets. Do not introduce paid APIs or providers."
+                )},
+                {"role": "user", "content": task},
+            ],
+            max_tokens=3000,
+        )
+        print(plan)
 
     print("2/5 — Qwen3 Coder Plus: implementing through restricted file tools.")
     coder_summary = run_coder(task, plan)
