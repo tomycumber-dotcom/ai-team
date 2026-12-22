@@ -1,0 +1,170 @@
+"""Task-scoped capability grants for delegated LINGUA LEARNING agents.
+
+Model providers never receive GitHub credentials. All repository operations must be
+performed by the supervisor's broker after validating one of these short-lived grants.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from dataclasses import dataclass
+from typing import Iterable
+
+
+SUPERVISOR_CAPABILITIES = frozenset({
+    "repo.discover", "repo.read", "repo.write",
+    "branch.create", "branch.update",
+    "pull_request.create", "pull_request.read", "pull_request.review",
+    "checks.read", "checks.run",
+    "workflow.read", "workflow.dispatch",
+    "repository.settings.read", "repository.settings.write",
+    "collaborators.read", "collaborators.manage",
+    "releases.read", "releases.write",
+    "issues.read", "issues.write",
+})
+
+DELEGABLE_CAPABILITIES = frozenset({
+    "repo.discover", "repo.read", "repo.write",
+    "branch.create", "branch.update",
+    "pull_request.read", "pull_request.review",
+    "checks.read", "checks.run",
+    "workflow.read",
+    "issues.read", "issues.write",
+})
+
+ROLE_CAPABILITIES = {
+    "reader": frozenset({"repo.discover", "repo.read"}),
+    "coder": frozenset({"repo.discover", "repo.read", "repo.write"}),
+    "reviewer": frozenset({"repo.discover", "repo.read", "pull_request.read", "pull_request.review", "checks.read"}),
+    "tester": frozenset({"repo.discover", "repo.read", "checks.read", "checks.run"}),
+    "release_assistant": frozenset({"repo.discover", "repo.read", "branch.create", "pull_request.read", "releases.read"}),
+}
+
+
+@dataclass(frozen=True)
+class TaskGrant:
+    grant_id: str
+    task_id: str
+    agent_id: str
+    role: str
+    capabilities: frozenset[str]
+    expires_at: int
+    signature: str
+
+    def public_record(self) -> dict[str, object]:
+        """Safe audit representation; contains no credentials or signing material."""
+        return {
+            "grant_id": self.grant_id,
+            "task_id": self.task_id,
+            "agent_id": self.agent_id,
+            "role": self.role,
+            "capabilities": sorted(self.capabilities),
+            "expires_at": self.expires_at,
+        }
+
+
+class PermissionBroker:
+    """Issues, validates, expires, and revokes in-process delegated capabilities."""
+
+    def __init__(self, signing_key: str, *, supervisor_id: str = "gemini-helium") -> None:
+        if len(signing_key) < 32:
+            raise ValueError("PERMISSION_SIGNING_KEY must contain at least 32 characters.")
+        self._key = signing_key.encode("utf-8")
+        self.supervisor_id = supervisor_id
+        self._revoked: set[str] = set()
+        self.audit: list[dict[str, object]] = []
+
+    def _signature(self, payload: dict[str, object]) -> str:
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hmac.new(self._key, encoded, hashlib.sha256).hexdigest()
+
+    def issue(
+        self,
+        *,
+        task_id: str,
+        agent_id: str,
+        role: str,
+        capabilities: Iterable[str],
+        ttl_seconds: int = 1800,
+    ) -> TaskGrant:
+        if not task_id.strip() or not agent_id.strip():
+            raise ValueError("task_id and agent_id are required.")
+        if role not in ROLE_CAPABILITIES:
+            raise PermissionError(f"Unknown delegated role: {role}")
+        requested = frozenset(capabilities)
+        unknown = requested - DELEGABLE_CAPABILITIES
+        role_excess = requested - ROLE_CAPABILITIES[role]
+        if unknown:
+            raise PermissionError("Requested capability is not delegable: " + ", ".join(sorted(unknown)))
+        if role_excess:
+            raise PermissionError(f"Role {role} cannot receive: " + ", ".join(sorted(role_excess)))
+        if not 1 <= ttl_seconds <= 3600:
+            raise ValueError("Grant lifetime must be between 1 and 3600 seconds.")
+        payload: dict[str, object] = {
+            "grant_id": secrets.token_urlsafe(18),
+            "task_id": task_id,
+            "agent_id": agent_id,
+            "role": role,
+            "capabilities": sorted(requested),
+            "expires_at": int(time.time()) + ttl_seconds,
+        }
+        grant = TaskGrant(
+            grant_id=str(payload["grant_id"]),
+            task_id=task_id,
+            agent_id=agent_id,
+            role=role,
+            capabilities=requested,
+            expires_at=int(payload["expires_at"]),
+            signature=self._signature(payload),
+        )
+        self.audit.append({"event": "grant_issued", **grant.public_record()})
+        return grant
+
+    def authorize(self, grant: TaskGrant, *, agent_id: str, capability: str) -> bool:
+        payload: dict[str, object] = {
+            "grant_id": grant.grant_id,
+            "task_id": grant.task_id,
+            "agent_id": grant.agent_id,
+            "role": grant.role,
+            "capabilities": sorted(grant.capabilities),
+            "expires_at": grant.expires_at,
+        }
+        valid = (
+            grant.grant_id not in self._revoked
+            and hmac.compare_digest(grant.signature, self._signature(payload))
+            and grant.agent_id == agent_id
+            and int(time.time()) < grant.expires_at
+            and capability in grant.capabilities
+        )
+        self.audit.append({
+            "event": "capability_check",
+            "grant_id": grant.grant_id,
+            "agent_id": agent_id,
+            "capability": capability,
+            "allowed": valid,
+        })
+        return valid
+
+    def revoke(self, grant: TaskGrant, *, actor: str = "gemini-helium") -> None:
+        if actor != self.supervisor_id:
+            raise PermissionError("Only the central supervisor may revoke delegated grants.")
+        self._revoked.add(grant.grant_id)
+        self.audit.append({
+            "event": "grant_revoked",
+            "grant_id": grant.grant_id,
+            "task_id": grant.task_id,
+            "agent_id": grant.agent_id,
+            "actor": actor,
+            "revoked_at": int(time.time()),
+        })
+
+    def revoke_task(self, task_id: str, grants: Iterable[TaskGrant]) -> int:
+        count = 0
+        for grant in grants:
+            if grant.task_id == task_id and grant.grant_id not in self._revoked:
+                self.revoke(grant)
+                count += 1
+        return count
