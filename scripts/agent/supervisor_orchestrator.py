@@ -241,10 +241,25 @@ def main() -> int:
         plan = build_plan(task)
         print(plan)
 
+        task_id = os.environ.get("TASK_ID", "").strip() or (
+            "TASK_" + os.environ.get("GITHUB_RUN_ID", "LOCAL")
+            + "_ATTEMPT_" + os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+        )
+        coder_grant = control_plane.delegate(
+            task_id=task_id,
+            agent_id="xkiro-coder",
+            role="coder",
+            capabilities={
+                "repo.discover", "repo.read", "repo.write", "checks.read", "checks.run"
+            },
+            ttl_seconds=3600,
+        )
         env = os.environ.copy()
         env["SUPERVISOR_PLAN"] = plan
         env["TASK_TEXT"] = task
-        # Never pass the App private key or root installation token to specialist processes.
+        env["TASK_GRANT_JSON"] = json.dumps(coder_grant.to_wire())
+        env["TASK_AGENT_ID"] = coder_grant.agent_id
+        # The App private key and root token remain in the supervisor process.
         for name in (
             "GITHUB_APP_ID",
             "GITHUB_APP_PRIVATE_KEY",
@@ -253,6 +268,10 @@ def main() -> int:
         ):
             env.pop(name, None)
         runner = ROOT / "scripts" / "agent" / "run_agent.py"
+        print(
+            "DELEGATION ISSUED — xKiro coder received a task-bound capability grant; "
+            "the supervisor retains the App root credential."
+        )
         print("STAGE 2/2 — Dispatching to specialist coding and review pipeline.")
         try:
             result = subprocess.run(
@@ -267,6 +286,8 @@ def main() -> int:
         except subprocess.TimeoutExpired as exc:
             output = (exc.stdout or "") + "\\n" + (exc.stderr or "")
             raise RuntimeError("Specialist pipeline timed out after 40 minutes.\\n" + output[-6000:]) from exc
+        finally:
+            control_plane.revoke(coder_grant.grant_id)
         if result.stdout:
             print(result.stdout, end="" if result.stdout.endswith("\\n") else "\\n")
         if result.stderr:
