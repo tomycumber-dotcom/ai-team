@@ -52,6 +52,8 @@ TOOL_CAPABILITIES = {
     "read_repository_file": "repo.read",
     "create_task_branch": "branch.create",
     "write_repository_file": "repo.write",
+    "delete_repository_file": "repo.delete_file",
+    "delete_task_branch": "branch.delete",
     "list_pull_requests": "pull_request.read",
     "read_pull_request": "pull_request.read",
     "create_pull_request": "pull_request.create",
@@ -62,6 +64,11 @@ TOOL_CAPABILITIES = {
     "update_repository_settings": "repository.settings.write",
     "read_branch_protection": "repository.settings.read",
     "update_branch_protection": "repository.settings.write",
+    "list_repository_rulesets": "repository.settings.read",
+    "read_repository_ruleset": "repository.settings.read",
+    "create_repository_ruleset": "repository.settings.write",
+    "update_repository_ruleset": "repository.settings.write",
+    "delete_repository_ruleset": "repository.settings.write",
     "list_collaborators": "collaborators.read",
     "update_collaborator_permission": "collaborators.manage",
     "list_issues": "issues.read",
@@ -75,6 +82,8 @@ TOOL_DECLARATIONS = [
     {"name": "read_repository_file", "description": "Read one safe text file from a branch or commit.", "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}, "ref": {"type": "STRING"}}, "required": ["path", "ref"]}},
     {"name": "create_task_branch", "description": "Create a new task branch from a base ref. Never use main as a write target.", "parameters": {"type": "OBJECT", "properties": {"branch": {"type": "STRING"}, "base": {"type": "STRING"}}, "required": ["branch", "base"]}},
     {"name": "write_repository_file", "description": "Create or update a safe text file on a non-main task branch.", "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}, "branch": {"type": "STRING"}, "content": {"type": "STRING"}, "message": {"type": "STRING"}}, "required": ["path", "branch", "content", "message"]}},
+    {"name": "delete_repository_file", "description": "Delete a file from a non-default task branch after resolving its current blob SHA.", "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}, "branch": {"type": "STRING"}, "message": {"type": "STRING"}}, "required": ["path", "branch", "message"]}},
+    {"name": "delete_task_branch", "description": "Delete a non-default task branch. Never delete main or the repository default branch.", "parameters": {"type": "OBJECT", "properties": {"branch": {"type": "STRING"}}, "required": ["branch"]}},
     {"name": "list_pull_requests", "description": "List pull requests with state, head, base, and checks metadata.", "parameters": {"type": "OBJECT", "properties": {"state": {"type": "STRING"}}, "required": ["state"]}},
     {"name": "read_pull_request", "description": "Read one pull request and its changed files.", "parameters": {"type": "OBJECT", "properties": {"number": {"type": "INTEGER"}}, "required": ["number"]}},
     {"name": "create_pull_request", "description": "Create a pull request from a task branch. It is always created as a draft.", "parameters": {"type": "OBJECT", "properties": {"head": {"type": "STRING"}, "base": {"type": "STRING"}, "title": {"type": "STRING"}, "body": {"type": "STRING"}}, "required": ["head", "base", "title", "body"]}},
@@ -85,6 +94,11 @@ TOOL_DECLARATIONS = [
     {"name": "update_repository_settings", "description": "Update only explicitly allowed repository settings fields.", "parameters": {"type": "OBJECT", "properties": {"settings": {"type": "OBJECT"}}, "required": ["settings"]}},
     {"name": "read_branch_protection", "description": "Read branch protection settings for a named branch.", "parameters": {"type": "OBJECT", "properties": {"branch": {"type": "STRING"}}, "required": ["branch"]}},
     {"name": "update_branch_protection", "description": "Update protection on a branch. Requires explicit maintenance authorization and owner-configured App permissions.", "parameters": {"type": "OBJECT", "properties": {"branch": {"type": "STRING"}, "protection": {"type": "OBJECT"}}, "required": ["branch", "protection"]}},
+    {"name": "list_repository_rulesets", "description": "List repository rulesets and enforcement status.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
+    {"name": "read_repository_ruleset", "description": "Read one repository ruleset by ID.", "parameters": {"type": "OBJECT", "properties": {"ruleset_id": {"type": "INTEGER"}}, "required": ["ruleset_id"]}},
+    {"name": "create_repository_ruleset", "description": "Create a repository ruleset using GitHub's ruleset schema.", "parameters": {"type": "OBJECT", "properties": {"ruleset": {"type": "OBJECT"}}, "required": ["ruleset"]}},
+    {"name": "update_repository_ruleset", "description": "Update an existing repository ruleset.", "parameters": {"type": "OBJECT", "properties": {"ruleset_id": {"type": "INTEGER"}, "ruleset": {"type": "OBJECT"}}, "required": ["ruleset_id", "ruleset"]}},
+    {"name": "delete_repository_ruleset", "description": "Delete a repository ruleset by ID.", "parameters": {"type": "OBJECT", "properties": {"ruleset_id": {"type": "INTEGER"}}, "required": ["ruleset_id"]}},
     {"name": "list_collaborators", "description": "List repository collaborators and their permission levels.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
     {"name": "update_collaborator_permission", "description": "Grant or change a collaborator's repository role. Never remove the repository owner.", "parameters": {"type": "OBJECT", "properties": {"username": {"type": "STRING"}, "permission": {"type": "STRING"}}, "required": ["username", "permission"]}},
     {"name": "list_issues", "description": "List repository issues (excluding pull requests).", "parameters": {"type": "OBJECT", "properties": {"state": {"type": "STRING"}}, "required": ["state"]}},
@@ -232,6 +246,27 @@ class GitHubOperationBroker:
                 payload["sha"] = current["sha"]
             result = self._call(capability, "PUT", f"/repos/{self.repository}/contents/{quote(path, safe='/')}", payload)
             return {"path": path, "branch": branch, "commit_sha": result.get("commit", {}).get("sha")}
+        if name == "delete_repository_file":
+            path = safe_repo_path(str(arguments["path"]))
+            branch = str(arguments["branch"]).strip()
+            if branch in {"main", "master"}:
+                raise PermissionError("Deleting files from a protected default branch is forbidden.")
+            current = self._call("repo.read", "GET", f"/repos/{self.repository}/contents/{quote(path, safe='/')}?ref={quote(branch, safe='')}")
+            result = self._call(capability, "DELETE", f"/repos/{self.repository}/contents/{quote(path, safe='/')}", {
+                "message": str(arguments["message"])[:200],
+                "sha": current["sha"],
+                "branch": branch,
+            })
+            return {"deleted": path, "branch": branch, "commit_sha": result.get("commit", {}).get("sha")}
+        if name == "delete_task_branch":
+            branch = str(arguments["branch"]).strip()
+            if not re.fullmatch(r"[A-Za-z0-9._/-]{1,180}", branch) or branch in {"main", "master"}:
+                raise PermissionError("The default branch cannot be deleted.")
+            repo_info = self._call("repo.read", "GET", f"/repos/{self.repository}")
+            if branch == repo_info.get("default_branch"):
+                raise PermissionError("The repository default branch cannot be deleted.")
+            self._call(capability, "DELETE", f"/repos/{self.repository}/git/refs/heads/{quote(branch, safe='/')}")
+            return {"deleted_branch": branch}
         if name == "list_pull_requests":
             state = str(arguments["state"])
             if state not in {"open", "closed", "all"}:
@@ -294,6 +329,27 @@ class GitHubOperationBroker:
                 raise ValueError("A valid branch name is required.")
             result = self._call(capability, "PUT", f"/repos/{self.repository}/branches/{quote(branch, safe='/')}/protection", protection)
             return {"updated": True, "branch": branch, "protection": result}
+        if name == "list_repository_rulesets":
+            result = self._call(capability, "GET", f"/repos/{self.repository}/rulesets?per_page=100")
+            return {"rulesets": result}
+        if name == "read_repository_ruleset":
+            ruleset_id = int(arguments["ruleset_id"])
+            return self._call(capability, "GET", f"/repos/{self.repository}/rulesets/{ruleset_id}")
+        if name == "create_repository_ruleset":
+            ruleset = arguments.get("ruleset")
+            if not isinstance(ruleset, dict):
+                raise ValueError("ruleset must be an object.")
+            return self._call(capability, "POST", f"/repos/{self.repository}/rulesets", ruleset)
+        if name == "update_repository_ruleset":
+            ruleset_id = int(arguments["ruleset_id"])
+            ruleset = arguments.get("ruleset")
+            if not isinstance(ruleset, dict):
+                raise ValueError("ruleset must be an object.")
+            return self._call(capability, "PUT", f"/repos/{self.repository}/rulesets/{ruleset_id}", ruleset)
+        if name == "delete_repository_ruleset":
+            ruleset_id = int(arguments["ruleset_id"])
+            self._call(capability, "DELETE", f"/repos/{self.repository}/rulesets/{ruleset_id}")
+            return {"deleted_ruleset_id": ruleset_id}
         if name == "list_collaborators":
             result = self._call(capability, "GET", f"/repos/{self.repository}/collaborators?per_page=100")
             return {"collaborators": [{k: c.get(k) for k in ("login", "permissions", "role_name")} for c in result]}
