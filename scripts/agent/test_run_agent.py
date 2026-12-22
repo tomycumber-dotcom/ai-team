@@ -86,11 +86,10 @@ class AgentTaskModeTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(run_agent.resolve_read_path(path).name, path.split("/")[-1])
 
-    def test_normal_mode_allows_project_docs_and_scripts_but_blocks_control_plane_writes(self):
+    def test_normal_mode_blocks_protected_control_plane_writes_without_grant(self):
         with patch.dict(os.environ, {"SUPERVISOR_MAINTENANCE_MODE": "false"}):
-            self.assertEqual(
-                run_agent.resolve_write_path("docs/PROJECT_CHARTER.md").as_posix().endswith("docs/PROJECT_CHARTER.md"),
-                True,
+            self.assertTrue(
+                run_agent.resolve_write_path("docs/PROJECT_CHARTER.md").as_posix().endswith("docs/PROJECT_CHARTER.md")
             )
             for path in (
                 ".github/workflows/gemini-supervisor.yml",
@@ -99,18 +98,19 @@ class AgentTaskModeTests(unittest.TestCase):
                 "AGENTS.md",
                 "docs/agent-setup.md",
             ):
-                with self.subTest(path=path):
-                    with self.assertRaises(ValueError):
+                with self.subTest(path=path), patch.object(run_agent, "has_capability", return_value=False):
+                    with self.assertRaises(PermissionError):
                         run_agent.resolve_write_path(path)
 
-    def test_maintenance_mode_allows_supervisor_control_plane_writes(self):
-        with patch.dict(os.environ, {"SUPERVISOR_MAINTENANCE_MODE": "true"}):
+    def test_supervisor_config_capability_allows_protected_control_plane_writes(self):
+        with patch.object(run_agent, "has_capability", side_effect=lambda name: name == "supervisor.config.write"):
             for path in (
                 ".github/workflows/gemini-supervisor.yml",
                 ".github/scripts/supervisor.py",
                 ".ai/SUPERVISOR_RULES.md",
                 "scripts/agent/run_agent.py",
                 "AGENTS.md",
+                "docs/agent-setup.md",
             ):
                 with self.subTest(path=path):
                     self.assertEqual(run_agent.resolve_write_path(path).name, path.split("/")[-1])
