@@ -138,6 +138,24 @@ class GitHubAppScopeTests(unittest.TestCase):
             {"metadata": "read", "contents": "read"},
         )
 
+    def test_underscoped_installation_token_is_revoked(self) -> None:
+        broker = GitHubAppTokenBroker(
+            app_id="123",
+            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
+            installation_id="456",
+        )
+        with (
+            patch.object(broker, "_app_jwt", return_value="app-jwt"),
+            patch.object(broker, "_request", return_value={
+                "token": "under-scoped-token",
+                "permissions": {"metadata": "read"},
+            }),
+            patch.object(broker, "revoke_installation_token") as revoke,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "without all requested permission levels"):
+                broker.mint_installation_token({"contents": "write", "metadata": "read"})
+        revoke.assert_called_once_with("under-scoped-token")
+
     def test_supervisor_token_requests_admin_and_workflow_control(self) -> None:
         broker = GitHubAppTokenBroker(
             app_id="123",
