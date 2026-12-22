@@ -625,7 +625,10 @@ def main() -> int:
         "the supervisor owns the root token and specialists receive only task-scoped tokens."
     )
     try:
-        github = GitHubOperationBroker(control_plane)
+        github = GitHubOperationBroker(
+            control_plane,
+            allowed_branch=os.environ.get("SUPERVISOR_BRANCH", "").strip(),
+        )
         print("GEMINI HELIUM CONTROL LOOP STARTED — repository tools and dynamic specialist delegation are enabled.")
         report = run_gemini_supervisor(task, control_plane, github)
         synchronize_task_branch(control_plane, "gemini-helium-final")
