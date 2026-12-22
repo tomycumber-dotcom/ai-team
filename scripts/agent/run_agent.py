@@ -531,11 +531,18 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
             "writes additionally require supervisor.config.write. Secrets, credentials, deployment "
             "credentials, Git metadata, and generated dependency/build folders remain inaccessible. "
         )
-    specialist_role = os.environ.get("AGENT_ROLE", "coder").strip()
-    if specialist_role.lower().find("test") >= 0:
+    specialist_role = os.environ.get("AGENT_ROLE", "specialist").strip()
+    specialist_work_type = os.environ.get("AGENT_WORK_TYPE", "implementation").strip()
+    if specialist_work_type == "testing":
         role_instructions = (
-            "You are a test specialist. Prioritize the authorized checks and test evidence. "
+            f"You are the {specialist_role} testing specialist. Prioritize authorized checks and test evidence. "
             "Do not modify files unless repo.write is explicitly granted and the task requires it. "
+        )
+    elif specialist_work_type == "review":
+        role_instructions = (
+            f"You are the independent {specialist_role} reviewer. Inspect the actual task diff, identify correctness, "
+            "security, maintainability, and regression risks, and submit a formal review only if pull_request.review is granted. "
+            "Do not modify files unless repo.write is explicitly granted and the task asks for repairs. "
         )
     elif READ_ONLY_TASK:
         role_instructions = (
@@ -759,6 +766,10 @@ def write_report(task: str, plan: str, coder_summary: str, checks: list[dict[str
             )
     else:
         sections.append("- Provider usage metadata was not returned.")
+    sections.append("## Specialist assignment")
+    sections.append(f"- Role: {os.environ.get('AGENT_ROLE', 'not specified')}")
+    sections.append(f"- Work type: {os.environ.get('AGENT_WORK_TYPE', 'not specified')}")
+    sections.append(f"- Model route: {os.environ.get('AGENT_ROUTE', 'not specified')}")
     sections.append("## Delegated capability audit")
     if PERMISSION_AUDIT:
         sections.extend(
