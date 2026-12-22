@@ -72,6 +72,15 @@ jobs:
           AGENT_REPORT_PATH: ${{ runner.temp }}/agent-report.md
         run: python scripts/agent/supervisor_orchestrator.py
 
+      - name: Remove the empty task branch when no file changes were produced
+        if: env.SUPERVISOR_NO_CHANGES == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
+        run: |
+          gh auth setup-git
+          git push origin --delete "$SUPERVISOR_BRANCH" || true
+
       - name: Preserve the execution report
         if: always()
         uses: actions/upload-artifact@v4
