@@ -1,0 +1,254 @@
+"""Capability-gated GitHub repository operations for Gemini Helium.
+
+All operations use short-lived GitHub App installation tokens owned by the
+trusted control plane. Tokens are never returned in tool results or model context.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import re
+from typing import Any
+
+from control_plane import SupervisorControlPlane
+from permissions import SUPERVISOR_CAPABILITIES
+
+
+SENSITIVE_PARTS = {
+    ".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build",
+    "coverage", ".next", ".cache",
+}
+SENSITIVE_NAMES = {
+    ".env", ".env.local", ".env.production", ".dev.vars", ".netrc",
+    "credentials.json", "secrets.json", "id_rsa", "id_ed25519",
+}
+SENSITIVE_SUFFIXES = (".pem", ".p12", ".pfx", ".key", ".keystore", ".tfstate", ".tfvars")
+MAX_READ_BYTES = 120_000
+MAX_WRITE_BYTES = 120_000
+
+
+def safe_repo_path(value: str) -> str:
+    path = value.strip().replace("\\", "/").strip("/")
+    if not path or path.startswith("/") or any(part in {"", ".", ".."} for part in path.split("/")):
+        raise ValueError("A normalized repository-relative path is required.")
+    parts = path.split("/")
+    name = parts[-1].lower()
+    if any(part.lower() in SENSITIVE_PARTS for part in parts):
+        raise PermissionError("Generated and private repository paths are not accessible.")
+    if name in SENSITIVE_NAMES or name.startswith(".env.") or name.endswith(SENSITIVE_SUFFIXES):
+        raise PermissionError("Credential and secret files are not accessible.")
+    return path
+
+
+TOOL_CAPABILITIES = {
+    "repository_overview": "repo.discover",
+    "list_repository_files": "repo.discover",
+    "read_repository_file": "repo.read",
+    "create_task_branch": "branch.create",
+    "write_repository_file": "repo.write",
+    "list_pull_requests": "pull_request.read",
+    "read_pull_request": "pull_request.read",
+    "create_pull_request": "pull_request.create",
+    "list_workflow_runs": "workflow.read",
+    "read_workflow_run": "workflow.read",
+    "dispatch_workflow": "workflow.dispatch",
+    "read_repository_settings": "repository.settings.read",
+    "update_repository_settings": "repository.settings.write",
+    "read_branch_protection": "repository.settings.read",
+    "update_branch_protection": "repository.settings.write",
+    "list_collaborators": "collaborators.read",
+    "update_collaborator_permission": "collaborators.manage",
+    "list_issues": "issues.read",
+    "create_issue": "issues.write",
+    "create_release": "releases.write",
+}
+
+TOOL_DECLARATIONS = [
+    {"name": "repository_overview", "description": "Read repository identity, default branch, permissions, and visibility.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
+    {"name": "list_repository_files", "description": "List safe repository files at a branch or commit. Secrets and generated paths are omitted.", "parameters": {"type": "OBJECT", "properties": {"ref": {"type": "STRING"}}, "required": ["ref"]}},
+    {"name": "read_repository_file", "description": "Read one safe text file from a branch or commit.", "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}, "ref": {"type": "STRING"}}, "required": ["path", "ref"]}},
+    {"name": "create_task_branch", "description": "Create a new task branch from a base ref. Never use main as a write target.", "parameters": {"type": "OBJECT", "properties": {"branch": {"type": "STRING"}, "base": {"type": "STRING"}}, "required": ["branch", "base"]}},
+    {"name": "write_repository_file", "description": "Create or update a safe text file on a non-main task branch.", "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}, "branch": {"type": "STRING"}, "content": {"type": "STRING"}, "message": {"type": "STRING"}}, "required": ["path", "branch", "content", "message"]}},
+    {"name": "list_pull_requests", "description": "List pull requests with state, head, base, and checks metadata.", "parameters": {"type": "OBJECT", "properties": {"state": {"type": "STRING"}}, "required": ["state"]}},
+    {"name": "read_pull_request", "description": "Read one pull request and its changed files.", "parameters": {"type": "OBJECT", "properties": {"number": {"type": "INTEGER"}}, "required": ["number"]}},
+    {"name": "create_pull_request", "description": "Create a pull request from a task branch. It is always created as a draft.", "parameters": {"type": "OBJECT", "properties": {"head": {"type": "STRING"}, "base": {"type": "STRING"}, "title": {"type": "STRING"}, "body": {"type": "STRING"}}, "required": ["head", "base", "title", "body"]}},
+    {"name": "list_workflow_runs", "description": "List recent GitHub Actions workflow runs.", "parameters": {"type": "OBJECT", "properties": {"branch": {"type": "STRING"}, "per_page": {"type": "INTEGER"}}, "required": ["branch"]}},
+    {"name": "read_workflow_run", "description": "Read one workflow run and its job/check outcomes.", "parameters": {"type": "OBJECT", "properties": {"run_id": {"type": "INTEGER"}}, "required": ["run_id"]}},
+    {"name": "dispatch_workflow", "description": "Dispatch an existing workflow on an explicitly named branch.", "parameters": {"type": "OBJECT", "properties": {"workflow_id": {"type": "STRING"}, "ref": {"type": "STRING"}, "inputs": {"type": "OBJECT"}}, "required": ["workflow_id", "ref"]}},
+    {"name": "read_repository_settings", "description": "Read repository settings and effective App permissions.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
+    {"name": "update_repository_settings", "description": "Update only explicitly allowed repository settings fields.", "parameters": {"type": "OBJECT", "properties": {"settings": {"type": "OBJECT"}}, "required": ["settings"]}},
+    {"name": "read_branch_protection", "description": "Read branch protection settings for a named branch.", "parameters": {"type": "OBJECT", "properties": {"branch": {"type": "STRING"}}, "required": ["branch"]}},
+    {"name": "update_branch_protection", "description": "Update protection on a branch. Requires explicit maintenance authorization and owner-configured App permissions.", "parameters": {"type": "OBJECT", "properties": {"branch": {"type": "STRING"}, "protection": {"type": "OBJECT"}}, "required": ["branch", "protection"]}},
+    {"name": "list_collaborators", "description": "List repository collaborators and their permission levels.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
+    {"name": "update_collaborator_permission", "description": "Grant or change a collaborator's repository role. Never remove the repository owner.", "parameters": {"type": "OBJECT", "properties": {"username": {"type": "STRING"}, "permission": {"type": "STRING"}}, "required": ["username", "permission"]}},
+    {"name": "list_issues", "description": "List repository issues (excluding pull requests).", "parameters": {"type": "OBJECT", "properties": {"state": {"type": "STRING"}}, "required": ["state"]}},
+    {"name": "create_issue", "description": "Create a repository issue.", "parameters": {"type": "OBJECT", "properties": {"title": {"type": "STRING"}, "body": {"type": "STRING"}}, "required": ["title", "body"]}},
+    {"name": "create_release", "description": "Create a GitHub release from an existing tag.", "parameters": {"type": "OBJECT", "properties": {"tag_name": {"type": "STRING"}, "name": {"type": "STRING"}, "body": {"type": "STRING"}, "draft": {"type": "BOOLEAN"}, "prerelease": {"type": "BOOLEAN"}}, "required": ["tag_name", "name", "body"]}},
+]
+
+
+class GitHubOperationBroker:
+    def __init__(self, control_plane: SupervisorControlPlane) -> None:
+        self.control_plane = control_plane
+        self.repository = control_plane.repository
+        self.owner, self.name = self.repository.split("/", 1)
+
+    def _call(self, capability: str, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        if capability not in SUPERVISOR_CAPABILITIES:
+            raise PermissionError("Unknown supervisor capability.")
+        token = self.control_plane.supervisor_token
+        if not token:
+            raise PermissionError("Supervisor root session is not initialized.")
+        return self.control_plane.github.request_with_token(token, method, path, payload)
+
+    def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        capability = TOOL_CAPABILITIES.get(name)
+        if capability is None:
+            raise PermissionError("Unknown GitHub operation.")
+        if name == "repository_overview":
+            result = self._call(capability, "GET", f"/repos/{self.repository}")
+            return {key: result.get(key) for key in ("full_name", "private", "visibility", "default_branch", "archived", "disabled", "permissions")}
+        if name == "list_repository_files":
+            ref = str(arguments["ref"]).strip()
+            if not ref or len(ref) > 200:
+                raise ValueError("A valid ref is required.")
+            result = self._call(capability, "GET", f"/repos/{self.repository}/git/trees/{ref}?recursive=1")
+            files = [
+                item["path"] for item in result.get("tree", [])
+                if item.get("type") == "blob"
+                and self._safe_listing_path(item["path"])
+            ]
+            return {"files": files[:5000], "count": len(files), "truncated": len(files) > 5000, "tree_truncated": result.get("truncated", False)}
+        if name == "read_repository_file":
+            path = safe_repo_path(str(arguments["path"]))
+            ref = str(arguments["ref"]).strip()
+            result = self._call(capability, "GET", f"/repos/{self.repository}/contents/{path}?ref={ref}")
+            if result.get("encoding") != "base64":
+                raise ValueError("The requested file is not available as base64 text content.")
+            raw = base64.b64decode(result.get("content", "")).decode("utf-8")
+            if len(raw.encode("utf-8")) > MAX_READ_BYTES:
+                raise ValueError("File exceeds the supervisor read limit.")
+            return {"path": path, "ref": ref, "sha": result.get("sha"), "content": raw}
+        if name == "create_task_branch":
+            branch = str(arguments["branch"]).strip()
+            base = str(arguments["base"]).strip()
+            if branch == "main" or branch.startswith("main/") or not re.fullmatch(r"[A-Za-z0-9._/-]{1,180}", branch):
+                raise PermissionError("A unique non-main task branch name is required.")
+            if base == "main" and branch == "main":
+                raise PermissionError("Direct main writes are forbidden.")
+            base_ref = self._call("repo.read", "GET", f"/repos/{self.repository}/git/ref/heads/{base}")
+            sha = base_ref["object"]["sha"]
+            created = self._call(capability, "POST", f"/repos/{self.repository}/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha})
+            return {"branch": branch, "sha": created.get("object", {}).get("sha")}
+        if name == "write_repository_file":
+            path = safe_repo_path(str(arguments["path"]))
+            branch = str(arguments["branch"]).strip()
+            if branch == "main" or branch.startswith("main/"):
+                raise PermissionError("Direct writes to main are forbidden.")
+            content = str(arguments["content"])
+            if len(content.encode("utf-8")) > MAX_WRITE_BYTES:
+                raise ValueError("File exceeds the supervisor write limit.")
+            current = None
+            try:
+                current = self._call("repo.read", "GET", f"/repos/{self.repository}/contents/{path}?ref={branch}")
+            except Exception as exc:
+                if "404" not in str(exc):
+                    raise
+            payload = {"message": str(arguments["message"])[:200], "content": base64.b64encode(content.encode()).decode(), "branch": branch}
+            if current and current.get("sha"):
+                payload["sha"] = current["sha"]
+            result = self._call(capability, "PUT", f"/repos/{self.repository}/contents/{path}", payload)
+            return {"path": path, "branch": branch, "commit_sha": result.get("commit", {}).get("sha")}
+        if name == "list_pull_requests":
+            state = str(arguments["state"])
+            if state not in {"open", "closed", "all"}:
+                raise ValueError("state must be open, closed, or all.")
+            result = self._call(capability, "GET", f"/repos/{self.repository}/pulls?state={state}&per_page=100")
+            return {"pull_requests": [{k: p.get(k) for k in ("number", "title", "state", "draft", "html_url", "head", "base", "user")} for p in result]}
+        if name == "read_pull_request":
+            number = int(arguments["number"])
+            pr = self._call(capability, "GET", f"/repos/{self.repository}/pulls/{number}")
+            files = self._call(capability, "GET", f"/repos/{self.repository}/pulls/{number}/files?per_page=100")
+            return {"pull_request": pr, "files": files}
+        if name == "create_pull_request":
+            head, base = str(arguments["head"]), str(arguments["base"])
+            if not head or not base or base == head:
+                raise ValueError("Distinct head and base branches are required.")
+            result = self._call(capability, "POST", f"/repos/{self.repository}/pulls", {"head": head, "base": base, "title": str(arguments["title"])[:240], "body": str(arguments["body"])[:60000], "draft": True})
+            return {"number": result.get("number"), "url": result.get("html_url"), "draft": result.get("draft")}
+        if name == "list_workflow_runs":
+            branch = str(arguments["branch"]).strip()
+            per_page = max(1, min(int(arguments.get("per_page", 20)), 100))
+            result = self._call(capability, "GET", f"/repos/{self.repository}/actions/runs?branch={branch}&per_page={per_page}")
+            return {"workflow_runs": [{k: r.get(k) for k in ("id", "name", "event", "status", "conclusion", "head_branch", "head_sha", "html_url", "created_at", "updated_at")} for r in result.get("workflow_runs", [])]}
+        if name == "read_workflow_run":
+            run_id = int(arguments["run_id"])
+            run = self._call(capability, "GET", f"/repos/{self.repository}/actions/runs/{run_id}")
+            jobs = self._call(capability, "GET", f"/repos/{self.repository}/actions/runs/{run_id}/jobs?per_page=100")
+            return {"run": run, "jobs": jobs.get("jobs", [])}
+        if name == "dispatch_workflow":
+            workflow = str(arguments["workflow_id"]).strip()
+            ref = str(arguments["ref"]).strip()
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+", workflow) or not ref:
+                raise ValueError("A valid workflow ID and ref are required.")
+            payload = {"ref": ref, "inputs": arguments.get("inputs", {})}
+            self._call(capability, "POST", f"/repos/{self.repository}/actions/workflows/{workflow}/dispatches", payload)
+            return {"dispatched": True, "workflow_id": workflow, "ref": ref}
+        if name == "read_repository_settings":
+            result = self._call(capability, "GET", f"/repos/{self.repository}")
+            return {k: result.get(k) for k in ("full_name", "private", "visibility", "default_branch", "archived", "disabled", "has_issues", "has_projects", "has_wiki", "allow_squash_merge", "allow_merge_commit", "allow_rebase_merge", "delete_branch_on_merge", "permissions")}
+        if name == "update_repository_settings":
+            allowed = {"description", "homepage", "private", "has_issues", "has_projects", "has_wiki", "allow_squash_merge", "allow_merge_commit", "allow_rebase_merge", "delete_branch_on_merge", "archived"}
+            settings = arguments.get("settings")
+            if not isinstance(settings, dict) or not settings or set(settings) - allowed:
+                raise PermissionError("Only documented repository settings fields may be changed.")
+            result = self._call(capability, "PATCH", f"/repos/{self.repository}", settings)
+            return {"updated": True, "settings": {k: result.get(k) for k in settings}}
+        if name == "read_branch_protection":
+            branch = str(arguments["branch"]).strip()
+            result = self._call(capability, "GET", f"/repos/{self.repository}/branches/{branch}/protection")
+            return result
+        if name == "update_branch_protection":
+            branch = str(arguments["branch"]).strip()
+            if not branch:
+                raise ValueError("A branch name is required.")
+            protection = arguments.get("protection")
+            if not isinstance(protection, dict):
+                raise ValueError("Protection settings must be an object.")
+            result = self._call(capability, "PUT", f"/repos/{self.repository}/branches/{branch}/protection", protection)
+            return {"updated": True, "branch": branch, "protection": result}
+        if name == "list_collaborators":
+            result = self._call(capability, "GET", f"/repos/{self.repository}/collaborators?per_page=100")
+            return {"collaborators": [{k: c.get(k) for k in ("login", "permissions", "role_name")} for c in result]}
+        if name == "update_collaborator_permission":
+            username = str(arguments["username"]).strip()
+            permission = str(arguments["permission"]).strip()
+            if not re.fullmatch(r"[A-Za-z0-9-]{1,39}", username) or permission not in {"pull", "triage", "push", "maintain", "admin"}:
+                raise ValueError("A valid username and permission are required.")
+            result = self._call(capability, "PUT", f"/repos/{self.repository}/collaborators/{username}", {"permission": permission})
+            return {"invitation_sent": True, "username": username, "permission": permission, "result": result}
+        if name == "list_issues":
+            state = str(arguments["state"])
+            if state not in {"open", "closed", "all"}:
+                raise ValueError("state must be open, closed, or all.")
+            result = self._call(capability, "GET", f"/repos/{self.repository}/issues?state={state}&per_page=100")
+            return {"issues": [{k: i.get(k) for k in ("number", "title", "state", "html_url", "labels", "assignees")} for i in result if "pull_request" not in i]}
+        if name == "create_issue":
+            result = self._call(capability, "POST", f"/repos/{self.repository}/issues", {"title": str(arguments["title"])[:240], "body": str(arguments["body"])[:60000]})
+            return {"number": result.get("number"), "url": result.get("html_url")}
+        if name == "create_release":
+            tag = str(arguments["tag_name"]).strip()
+            if not tag:
+                raise ValueError("An existing release tag is required.")
+            payload = {"tag_name": tag, "name": str(arguments["name"])[:240], "body": str(arguments["body"])[:60000], "draft": bool(arguments.get("draft", True)), "prerelease": bool(arguments.get("prerelease", False))}
+            result = self._call(capability, "POST", f"/repos/{self.repository}/releases", payload)
+            return {"id": result.get("id"), "url": result.get("html_url"), "tag_name": result.get("tag_name")}
+        raise PermissionError("Operation is not implemented.")
+        
+    @staticmethod
+    def _safe_listing_path(path: str) -> bool:
+        try:
+            safe_repo_path(path)
+            return True
+        except (ValueError, PermissionError):
+            return False
