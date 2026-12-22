@@ -31,6 +31,10 @@ SUPERVISOR_APP_PERMISSIONS = {
     "workflows": "write",
 }
 
+# Local runner capabilities are enforced by the trusted process and do not need
+# GitHub API permissions in the delegated installation token.
+LOCAL_ONLY_CAPABILITIES = frozenset({"checks.run"})
+
 CAPABILITY_TO_APP_PERMISSION = {
     "repo.discover": {"contents": "read", "metadata": "read"},
     "repo.read": {"contents": "read", "metadata": "read"},
@@ -150,6 +154,8 @@ class GitHubAppTokenBroker:
     def mint_for_capabilities(self, capabilities: set[str] | frozenset[str]) -> dict[str, Any]:
         permissions: dict[str, str] = {"metadata": "read"}
         for capability in capabilities:
+            if capability in LOCAL_ONLY_CAPABILITIES:
+                continue
             mapping = CAPABILITY_TO_APP_PERMISSION.get(capability)
             if mapping is None:
                 raise PermissionError(f"No GitHub App mapping exists for capability {capability}.")
