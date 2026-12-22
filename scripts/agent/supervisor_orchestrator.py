@@ -9,9 +9,6 @@ import time
 import uuid
 from pathlib import Path
 
-from openai import OpenAI
-
-from config import FALLBACKS, ROUTES
 from control_plane import SupervisorControlPlane
 from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS
 
@@ -123,58 +120,8 @@ def build_plan_with_gemini(task: str) -> str:
     return validate_plan(response.text or "", "Gemini Helium")
 
 
-def build_plan_with_fallbacks(task: str, primary_error: Exception) -> str:
-    """Use configured free planning routes if Gemini Helium remains unavailable."""
-    messages = [
-        {
-            "role": "system",
-            "content": (
-                "You are the central engineering supervisor for LINGUA LEARNING. "
-                "Return only one JSON object with the exact plan keys requested. "
-                "Respect repository policy, keep read-only tasks read-only, and never propose "
-                "direct main writes, force pushes, automatic merges, secret access, or arbitrary shell execution."
-            ),
-        },
-        {"role": "user", "content": plan_prompt(task)},
-    ]
-    failures = [f"Gemini Helium: {type(primary_error).__name__}: {primary_error}"]
-    candidates = (ROUTES["planner"], *FALLBACKS.get("planner", ()))
-    for route in candidates:
-        key = os.environ.get(route.secret_name, "").strip()
-        if not key:
-            failures.append(f"{route.provider}/{route.model}: missing {route.secret_name}")
-            continue
-        try:
-            print(
-                "Gemini Helium unavailable; trying free planning fallback "
-                f"{route.provider}/{route.model}."
-            )
-            client = OpenAI(api_key=key, base_url=route.base_url, timeout=90.0, max_retries=1)
-            response = client.chat.completions.create(
-                model=route.model,
-                messages=messages,
-                response_format={"type": "json_object"},
-                temperature=0.1,
-                max_tokens=3500,
-            )
-            raw = response.choices[0].message.content or ""
-            plan = validate_plan(raw, f"{route.provider}/{route.model}")
-            print(f"Planning fallback succeeded: {route.provider}/{route.model}.")
-            return plan
-        except Exception as exc:
-            message = str(exc)
-            if key:
-                message = message.replace(key, "[REDACTED]")
-            failures.append(f"{route.provider}/{route.model}: {type(exc).__name__}: {message[:300]}")
-            print(f"Planning fallback {route.provider}/{route.model} failed; trying the next free route.")
-    raise RuntimeError(
-        "Gemini Helium and all configured free planning fallbacks failed. "
-        + " | ".join(failures)
-    )
-
-
 def build_plan(task: str) -> str:
-    """Prefer Gemini Helium, retry temporary outages, then use configured free fallbacks."""
+    """Gemini Helium remains the sole supervisor; no other model can replace it."""
     last_error: Exception | None = None
     for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
         try:
@@ -184,17 +131,18 @@ def build_plan(task: str) -> str:
         except Exception as exc:
             last_error = exc
             if not is_transient_provider_error(exc):
-                print(f"Gemini Helium planning failed; moving to free fallbacks: {type(exc).__name__}.")
                 break
             if attempt < len(GEMINI_RETRY_DELAYS):
                 delay = GEMINI_RETRY_DELAYS[attempt]
                 print(
-                    f"Gemini Helium returned a temporary provider error; "
-                    f"retrying in {delay} seconds ({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
+                    f"Gemini Helium temporary outage; retrying in {delay} seconds "
+                    f"({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
                 )
                 time.sleep(delay)
-    assert last_error is not None
-    return build_plan_with_fallbacks(task, last_error)
+    raise RuntimeError(
+        "Gemini Helium is unavailable. The supervisor will not transfer its authority "
+        f"to another model. Last error: {type(last_error).__name__}: {last_error}"
+    ) from last_error
 
 
 DELEGATE_DECLARATION = {
