@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import secrets
 import time
 from dataclasses import dataclass
@@ -33,18 +34,7 @@ SUPERVISOR_CAPABILITIES = frozenset({
     "statuses.read", "statuses.write",
 })
 
-# The supervisor can delegate any capability in its own installed permission ceiling.
-DELEGABLE_CAPABILITIES = SUPERVISOR_CAPABILITIES
-
-# Roles describe work type, not a static permission ceiling. Gemini Helium chooses
-# the exact minimum capabilities for each individual task grant.
-ROLE_CAPABILITIES = {
-    role: SUPERVISOR_CAPABILITIES
-    for role in ("reader", "coder", "reviewer", "tester", "release_assistant")
-}
-
-
-@dataclass(frozen=True)
+# Roles are free-form task labels; they do not constrain the delegated capability set.\n\n\n@dataclass(frozen=True)
 class TaskGrant:
     grant_id: str
     task_id: str
@@ -130,15 +120,12 @@ class PermissionBroker:
     ) -> TaskGrant:
         if not task_id.strip() or not agent_id.strip():
             raise ValueError("task_id and agent_id are required.")
-        if role not in ROLE_CAPABILITIES:
-            raise PermissionError(f"Unknown delegated role: {role}")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}", role.strip()):
+            raise ValueError("A short descriptive specialist role label is required.")
         requested = frozenset(capabilities)
-        unknown = requested - DELEGABLE_CAPABILITIES
-        role_excess = requested - ROLE_CAPABILITIES[role]
+        unknown = requested - SUPERVISOR_CAPABILITIES
         if unknown:
-            raise PermissionError("Requested capability is not delegable: " + ", ".join(sorted(unknown)))
-        if role_excess:
-            raise PermissionError(f"Role {role} cannot receive: " + ", ".join(sorted(role_excess)))
+            raise PermissionError("Requested capability exceeds the supervisor App ceiling: " + ", ".join(sorted(unknown)))
         if not 1 <= ttl_seconds <= 3600:
             raise ValueError("Grant lifetime must be between 1 and 3600 seconds.")
         payload: dict[str, object] = {
