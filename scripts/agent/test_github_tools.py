@@ -44,6 +44,15 @@ class GitHubToolSafetyTests(unittest.TestCase):
                 "path": "src/a.py", "branch": "task/x", "content": "x", "message": "x"
             })
 
+    def test_repository_owner_cannot_be_removed_as_collaborator(self):
+        broker = GitHubOperationBroker(
+            repository="owner/repo",
+            token="scoped-token",
+            granted_capabilities={"collaborators.manage"},
+        )
+        with self.assertRaises(PermissionError):
+            broker.execute("remove_collaborator", {"username": "owner"})
+
     def test_delegated_broker_rejects_direct_main_write(self):
         broker = GitHubOperationBroker(
             repository="owner/repo",
