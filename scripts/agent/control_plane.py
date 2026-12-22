@@ -5,7 +5,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-from github_app import GitHubAppTokenBroker
+from github_app import GitHubAppTokenBroker, SUPERVISOR_APP_PERMISSIONS
 from permissions import PermissionBroker, TaskGrant
 
 
@@ -30,13 +30,7 @@ class SupervisorControlPlane:
         """Mint the supervisor's maximum configured App token and verify effective admin."""
         issued = self.github.mint_supervisor_token()
         self.supervisor_token = issued["token"]
-        required = {
-            "administration": "write",
-            "contents": "write",
-            "pull_requests": "write",
-            "actions": "write",
-            "workflows": "write",
-        }
+        required = dict(SUPERVISOR_APP_PERMISSIONS)
         effective = issued.get("permissions") or {}
         missing = [
             f"{name}:{level}" for name, level in required.items()
