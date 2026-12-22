@@ -37,7 +37,7 @@ DELEGABLE_CAPABILITIES = frozenset({
 
 ROLE_CAPABILITIES = {
     "reader": frozenset({"repo.discover", "repo.read"}),
-    "coder": frozenset({"repo.discover", "repo.read", "repo.write"}),
+    "coder": frozenset({"repo.discover", "repo.read", "repo.write", "checks.read", "checks.run"}),
     "reviewer": frozenset({"repo.discover", "repo.read", "pull_request.read", "pull_request.review", "checks.read"}),
     "tester": frozenset({"repo.discover", "repo.read", "checks.read", "checks.run"}),
     "release_assistant": frozenset({"repo.discover", "repo.read", "branch.create", "pull_request.read", "releases.read"}),
@@ -55,7 +55,6 @@ class TaskGrant:
     signature: str
 
     def public_record(self) -> dict[str, object]:
-        """Safe audit representation; contains no credentials or signing material."""
         return {
             "grant_id": self.grant_id,
             "task_id": self.task_id,
