@@ -11,6 +11,7 @@ import re
 from typing import Any
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 
 from control_plane import SupervisorControlPlane
 from permissions import SUPERVISOR_CAPABILITIES
@@ -187,7 +188,7 @@ class GitHubOperationBroker:
         if name == "read_repository_file":
             path = safe_repo_path(str(arguments["path"]))
             ref = str(arguments["ref"]).strip()
-            result = self._call(capability, "GET", f"/repos/{self.repository}/contents/{path}?ref={ref}")
+            result = self._call(capability, "GET", f"/repos/{self.repository}/contents/{quote(path, safe='/')}?ref={quote(ref, safe='')}")
             if result.get("encoding") != "base64":
                 raise ValueError("The requested file is not available as base64 text content.")
             raw = base64.b64decode(result.get("content", "")).decode("utf-8")
@@ -201,7 +202,9 @@ class GitHubOperationBroker:
                 raise PermissionError("A unique non-main task branch name is required.")
             if base == "main" and branch == "main":
                 raise PermissionError("Direct main writes are forbidden.")
-            base_ref = self._call("repo.read", "GET", f"/repos/{self.repository}/git/ref/heads/{base}")
+            if not re.fullmatch(r"[A-Za-z0-9._/-]{1,180}", base):
+                raise ValueError("A valid base branch name is required.")
+            base_ref = self._call("repo.read", "GET", f"/repos/{self.repository}/git/ref/heads/{quote(base, safe='/')}")
             sha = base_ref["object"]["sha"]
             created = self._call(capability, "POST", f"/repos/{self.repository}/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha})
             return {"branch": branch, "sha": created.get("object", {}).get("sha")}
@@ -215,14 +218,14 @@ class GitHubOperationBroker:
                 raise ValueError("File exceeds the supervisor write limit.")
             current = None
             try:
-                current = self._call("repo.read", "GET", f"/repos/{self.repository}/contents/{path}?ref={branch}")
+                current = self._call("repo.read", "GET", f"/repos/{self.repository}/contents/{quote(path, safe='/')}?ref={quote(branch, safe='')}")
             except Exception as exc:
                 if "404" not in str(exc):
                     raise
             payload = {"message": str(arguments["message"])[:200], "content": base64.b64encode(content.encode()).decode(), "branch": branch}
             if current and current.get("sha"):
                 payload["sha"] = current["sha"]
-            result = self._call(capability, "PUT", f"/repos/{self.repository}/contents/{path}", payload)
+            result = self._call(capability, "PUT", f"/repos/{self.repository}/contents/{quote(path, safe='/')}", payload)
             return {"path": path, "branch": branch, "commit_sha": result.get("commit", {}).get("sha")}
         if name == "list_pull_requests":
             state = str(arguments["state"])
@@ -271,7 +274,9 @@ class GitHubOperationBroker:
             return {"updated": True, "settings": {k: result.get(k) for k in settings}}
         if name == "read_branch_protection":
             branch = str(arguments["branch"]).strip()
-            result = self._call(capability, "GET", f"/repos/{self.repository}/branches/{branch}/protection")
+            if not re.fullmatch(r"[A-Za-z0-9._/-]{1,180}", branch):
+                raise ValueError("A valid branch name is required.")
+            result = self._call(capability, "GET", f"/repos/{self.repository}/branches/{quote(branch, safe='/')}/protection")
             return result
         if name == "update_branch_protection":
             branch = str(arguments["branch"]).strip()
@@ -280,7 +285,9 @@ class GitHubOperationBroker:
             protection = arguments.get("protection")
             if not isinstance(protection, dict):
                 raise ValueError("Protection settings must be an object.")
-            result = self._call(capability, "PUT", f"/repos/{self.repository}/branches/{branch}/protection", protection)
+            if not re.fullmatch(r"[A-Za-z0-9._/-]{1,180}", branch):
+                raise ValueError("A valid branch name is required.")
+            result = self._call(capability, "PUT", f"/repos/{self.repository}/branches/{quote(branch, safe='/')}/protection", protection)
             return {"updated": True, "branch": branch, "protection": result}
         if name == "list_collaborators":
             result = self._call(capability, "GET", f"/repos/{self.repository}/collaborators?per_page=100")
