@@ -339,12 +339,44 @@ class GitHubOperationBroker:
             pr = self._call(capability, "GET", f"/repos/{self.repository}/pulls/{number}")
             files = self._call(capability, "GET", f"/repos/{self.repository}/pulls/{number}/files?per_page=100")
             return {"pull_request": pr, "files": files}
+        if name == "submit_pull_request_review":
+            number = int(arguments["number"])
+            event = str(arguments["event"])
+            if event not in {"APPROVE", "REQUEST_CHANGES", "COMMENT"}:
+                raise ValueError("Unsupported pull request review event.")
+            result = self._call(capability, "POST", f"/repos/{self.repository}/pulls/{number}/reviews", {
+                "event": event,
+                "body": str(arguments.get("body", ""))[:60000],
+            })
+            return {"review_id": result.get("id"), "state": result.get("state"), "html_url": result.get("html_url")}
+        if name == "create_pull_request_comment":
+            number = int(arguments["number"])
+            result = self._call(capability, "POST", f"/repos/{self.repository}/issues/{number}/comments", {
+                "body": str(arguments["body"])[:60000]
+            })
+            return {"comment_id": result.get("id"), "html_url": result.get("html_url")}
         if name == "create_pull_request":
             head, base = str(arguments["head"]), str(arguments["base"])
             if not head or not base or base == head:
                 raise ValueError("Distinct head and base branches are required.")
             result = self._call(capability, "POST", f"/repos/{self.repository}/pulls", {"head": head, "base": base, "title": str(arguments["title"])[:240], "body": str(arguments["body"])[:60000], "draft": True})
             return {"number": result.get("number"), "url": result.get("html_url"), "draft": result.get("draft")}
+        if name == "list_workflows":
+            result = self._call(capability, "GET", f"/repos/{self.repository}/actions/workflows?per_page=100")
+            return {"workflows": [{k: w.get(k) for k in ("id", "name", "path", "state", "html_url")} for w in result.get("workflows", [])]}
+        if name == "list_action_secrets":
+            result = self._call(capability, "GET", f"/repos/{self.repository}/actions/secrets?per_page=100")
+            return {
+                "total_count": result.get("total_count"),
+                "secrets": [{k: s.get(k) for k in ("name", "created_at", "updated_at")} for s in result.get("secrets", [])],
+                "values_exposed": False,
+            }
+        if name == "list_check_runs":
+            ref = str(arguments["ref"]).strip()
+            if not ref:
+                raise ValueError("A commit, branch, or ref is required.")
+            result = self._call(capability, "GET", f"/repos/{self.repository}/commits/{quote(ref, safe='')}/check-runs?per_page=100")
+            return {"total_count": result.get("total_count"), "check_runs": [{k: item.get(k) for k in ("id", "name", "status", "conclusion", "html_url", "started_at", "completed_at")} for item in result.get("check_runs", [])]}
         if name == "list_workflow_runs":
             branch = str(arguments["branch"]).strip()
             per_page = max(1, min(int(arguments.get("per_page", 20)), 100))
@@ -411,6 +443,58 @@ class GitHubOperationBroker:
             ruleset_id = int(arguments["ruleset_id"])
             self._call(capability, "DELETE", f"/repos/{self.repository}/rulesets/{ruleset_id}")
             return {"deleted_ruleset_id": ruleset_id}
+        if name == "read_pages_configuration":
+            return self._call(capability, "GET", f"/repos/{self.repository}/pages")
+        if name == "update_pages_configuration":
+            configuration = arguments.get("configuration")
+            allowed = {"build_type", "source", "cname", "https_enforced"}
+            if not isinstance(configuration, dict) or not configuration or set(configuration) - allowed:
+                raise PermissionError("Only supported GitHub Pages configuration fields may be changed.")
+            return self._call(capability, "PUT", f"/repos/{self.repository}/pages", configuration)
+        if name == "list_deployments":
+            environment = str(arguments.get("environment", "")).strip()
+            query = f"?environment={quote(environment, safe='')}" if environment else ""
+            result = self._call(capability, "GET", f"/repos/{self.repository}/deployments{query}&per_page=100" if query else f"/repos/{self.repository}/deployments?per_page=100")
+            return {"deployments": [{k: item.get(k) for k in ("id", "ref", "sha", "task", "environment", "description", "created_at", "updated_at")} for item in result]}
+        if name == "create_deployment":
+            ref = str(arguments["ref"]).strip()
+            environment = str(arguments["environment"]).strip()
+            if not ref or not environment:
+                raise ValueError("A deployment ref and environment are required.")
+            payload = {
+                "ref": ref,
+                "environment": environment,
+                "description": str(arguments.get("description", ""))[:140],
+                "required_contexts": arguments.get("required_contexts", []),
+                "auto_merge": False,
+            }
+            result = self._call(capability, "POST", f"/repos/{self.repository}/deployments", payload)
+            return {"deployment_id": result.get("id"), "environment": result.get("environment"), "sha": result.get("sha")}
+        if name == "create_deployment_status":
+            deployment_id = int(arguments["deployment_id"])
+            state = str(arguments["state"])
+            allowed = {"error", "failure", "inactive", "in_progress", "queued", "pending", "success"}
+            if state not in allowed:
+                raise ValueError("Unsupported deployment state.")
+            payload = {"state": state, "description": str(arguments.get("description", ""))[:140]}
+            if arguments.get("environment_url"):
+                payload["environment_url"] = str(arguments["environment_url"])
+            result = self._call(capability, "POST", f"/repos/{self.repository}/deployments/{deployment_id}/statuses", payload)
+            return {"status_id": result.get("id"), "state": result.get("state"), "environment_url": result.get("environment_url")}
+        if name == "list_commit_statuses":
+            ref = str(arguments["ref"]).strip()
+            result = self._call(capability, "GET", f"/repos/{self.repository}/commits/{quote(ref, safe='')}/statuses?per_page=100")
+            return {"statuses": [{k: item.get(k) for k in ("state", "context", "description", "target_url", "created_at", "updated_at")} for item in result]}
+        if name == "create_commit_status":
+            sha = str(arguments["sha"]).strip()
+            state = str(arguments["state"])
+            if not re.fullmatch(r"[0-9a-fA-F]{7,40}", sha) or state not in {"error", "failure", "pending", "success"}:
+                raise ValueError("A valid commit SHA and status state are required.")
+            payload = {"state": state, "context": str(arguments["context"])[:200], "description": str(arguments.get("description", ""))[:140]}
+            if arguments.get("target_url"):
+                payload["target_url"] = str(arguments["target_url"])
+            result = self._call(capability, "POST", f"/repos/{self.repository}/statuses/{sha}", payload)
+            return {"status_id": result.get("id"), "state": result.get("state"), "context": result.get("context")}
         if name == "list_collaborators":
             result = self._call(capability, "GET", f"/repos/{self.repository}/collaborators?per_page=100")
             return {"collaborators": [{k: c.get(k) for k in ("login", "permissions", "role_name")} for c in result]}
@@ -427,6 +511,26 @@ class GitHubOperationBroker:
                 raise ValueError("state must be open, closed, or all.")
             result = self._call(capability, "GET", f"/repos/{self.repository}/issues?state={state}&per_page=100")
             return {"issues": [{k: i.get(k) for k in ("number", "title", "state", "html_url", "labels", "assignees")} for i in result if "pull_request" not in i]}
+        if name == "update_issue":
+            number = int(arguments["number"])
+            fields = arguments.get("fields")
+            allowed = {"title", "body", "state", "state_reason", "labels", "assignees", "milestone"}
+            if not isinstance(fields, dict) or not fields or set(fields) - allowed:
+                raise PermissionError("Only supported issue fields may be updated.")
+            if "state" in fields and fields["state"] not in {"open", "closed"}:
+                raise ValueError("Issue state must be open or closed.")
+            result = self._call(capability, "PATCH", f"/repos/{self.repository}/issues/{number}", fields)
+            return {"number": result.get("number"), "state": result.get("state"), "html_url": result.get("html_url")}
+        if name == "list_releases":
+            result = self._call(capability, "GET", f"/repos/{self.repository}/releases?per_page=100")
+            return {"releases": [{k: item.get(k) for k in ("id", "tag_name", "name", "draft", "prerelease", "html_url", "published_at")} for item in result]}
+        if name == "read_release":
+            release_id = int(arguments["release_id"])
+            return self._call(capability, "GET", f"/repos/{self.repository}/releases/{release_id}")
+        if name == "delete_release":
+            release_id = int(arguments["release_id"])
+            self._call(capability, "DELETE", f"/repos/{self.repository}/releases/{release_id}")
+            return {"deleted_release_id": release_id, "tag_deleted": False}
         if name == "create_issue":
             result = self._call(capability, "POST", f"/repos/{self.repository}/issues", {"title": str(arguments["title"])[:240], "body": str(arguments["body"])[:60000]})
             return {"number": result.get("number"), "url": result.get("html_url")}
