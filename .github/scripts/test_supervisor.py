@@ -1,6 +1,9 @@
 import unittest
 
-from supervisor import SupervisorError, execution_report_path, parse_proposal, safe_path
+from supervisor import (
+    SupervisorError, execution_report_path, format_run_report,
+    parse_proposal, safe_path,
+)
 
 
 class SupervisorSafetyTests(unittest.TestCase):
@@ -69,6 +72,53 @@ class SupervisorSafetyTests(unittest.TestCase):
         with self.assertRaises(SupervisorError):
             parse_proposal(__import__("json").dumps(payload))
 
+
+    def test_reads_only_allowlisted_supervisor_context(self):
+        self.assertEqual(
+            safe_path(".ai/SUPERVISOR_RULES.md", purpose="read"),
+            ".ai/SUPERVISOR_RULES.md",
+        )
+        self.assertEqual(
+            safe_path(".github/scripts/supervisor.py", purpose="read"),
+            ".github/scripts/supervisor.py",
+        )
+        with self.assertRaises(SupervisorError):
+            safe_path(".github/workflows/guard.yml", purpose="read")
+
+    def test_writes_only_allowlisted_supervisor_maintenance_files(self):
+        self.assertEqual(
+            safe_path(".github/scripts/supervisor.py"),
+            ".github/scripts/supervisor.py",
+        )
+        self.assertEqual(
+            safe_path(".github/scripts/test_supervisor.py"),
+            ".github/scripts/test_supervisor.py",
+        )
+        for path in (".ai/SUPERVISOR_RULES.md", ".github/workflows/gemini-supervisor.yml"):
+            with self.subTest(path=path):
+                with self.assertRaises(SupervisorError):
+                    safe_path(path)
+
+    def test_run_report_covers_no_change_and_failure_states(self):
+        no_change = format_run_report(
+            status="NO CHANGES PROPOSED",
+            run_id="123",
+            attempt="1",
+            task="Review the supervisor",
+            summary="No files need changes.",
+        )
+        self.assertIn("NO CHANGES PROPOSED", no_change)
+        self.assertIn("No automatic merge was performed.", no_change)
+
+        failure = format_run_report(
+            status="FAILED — NO MERGE PERFORMED",
+            run_id="123",
+            attempt="2",
+            task="Repair supervisor",
+            error="Gemini API unavailable",
+        )
+        self.assertIn("FAILED — NO MERGE PERFORMED", failure)
+        self.assertIn("Gemini API unavailable", failure)
 
     def test_task_id_uses_stable_execution_report_name(self):
         self.assertEqual(
