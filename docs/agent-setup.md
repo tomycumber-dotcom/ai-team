@@ -7,6 +7,24 @@ the LINGUA LEARNING product. It runs only when manually started from GitHub Acti
 on `main`, creates an isolated task branch, edits permitted application files,
 runs checks, requests independent reviews, and opens a pull request. It never merges.
 
+## Central supervisor entry point
+
+All coding tasks must now start from **Actions → Gemini Helium Central Supervisor**.
+Gemini Helium is the central task classifier and planner. It creates the structured task plan,
+then dispatches that plan to the existing specialist pipeline. The specialist pipeline performs
+implementation, independent architecture/correctness/UI reviews as applicable, one bounded
+repair round, predefined project checks, and report generation. The supervisor workflow publishes
+the resulting isolated branch and opens a draft pull request.
+
+The separate **LINGUA Model Provider Connectivity** workflow is diagnostic only; it cannot
+execute coding tasks. This prevents ordinary coding work from bypassing the central supervisor.
+
+The supervisor does not bypass provider availability, token budgets, model review gates, repository
+path policies, or human approval. It cannot merge pull requests or write directly to main.
+A failed provider, failed check, or unresolved review blocks PR publication and is reported as a
+failed run. Provider credentials remain GitHub Actions secrets and are never included in prompts
+or generated reports.
+
 ## Selected model roles
 
 | Role | Primary route | Responsibility |

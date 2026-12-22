@@ -85,16 +85,13 @@ class SupervisorSafetyTests(unittest.TestCase):
         with self.assertRaises(SupervisorError):
             safe_path(".github/workflows/guard.yml", purpose="read")
 
-    def test_writes_only_allowlisted_supervisor_maintenance_files(self):
-        self.assertEqual(
-            safe_path(".github/scripts/supervisor.py"),
+    def test_ordinary_tasks_cannot_write_supervisor_or_workflow_files(self):
+        for path in (
             ".github/scripts/supervisor.py",
-        )
-        self.assertEqual(
-            safe_path(".github/scripts/test_supervisor.py"),
             ".github/scripts/test_supervisor.py",
-        )
-        for path in (".ai/SUPERVISOR_RULES.md", ".github/workflows/gemini-supervisor.yml"):
+            ".ai/SUPERVISOR_RULES.md",
+            ".github/workflows/gemini-supervisor.yml",
+        ):
             with self.subTest(path=path):
                 with self.assertRaises(SupervisorError):
                     safe_path(path)
