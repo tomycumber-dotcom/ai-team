@@ -448,8 +448,8 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             return {"error": "Unknown tool."}
         if not has_capability(required_capability):
             return {"error": f"Task grant does not authorize {required_capability}."}
-        if READ_ONLY_TASK and name == "write_file":
-            return {"error": "Write operations are disabled for this read-only task."}
+        if READ_ONLY_TASK and name in {"write_file", "run_check"}:
+            return {"error": "Write operations and project commands are disabled for this read-only task."}
         if name == "list_project_files":
             return list_project_files()
         if name == "read_file":
@@ -534,7 +534,10 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
                     "write_file": "repo.write",
                     "run_check": "checks.run",
                 }[tool["function"]["name"]])
-                and not (READ_ONLY_TASK and tool["function"]["name"] == "write_file")
+                and not (
+                    READ_ONLY_TASK
+                    and tool["function"]["name"] in {"write_file", "run_check"}
+                )
             ],
             tool_choice="auto",
             temperature=0.1,
