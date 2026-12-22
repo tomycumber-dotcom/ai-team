@@ -161,21 +161,32 @@ class GitHubAppTokenBroker:
             raise GitHubAppError("GitHub did not return the installation permission manifest.")
         return {str(name): str(level) for name, level in permissions.items()}
 
+    @staticmethod
+    def _permission_level_satisfies(actual: str | None, required: str) -> bool:
+        levels = {"read": 1, "write": 2, "admin": 3}
+        return levels.get(actual or "", 0) >= levels[required]
+
+    def _verify_effective_permissions(
+        self, effective: dict[str, str], requested: dict[str, str]
+    ) -> None:
+        insufficient = {
+            name: level for name, level in requested.items()
+            if not self._permission_level_satisfies(effective.get(name), level)
+        }
+        unexpected = set(effective) - set(requested) - {"metadata"}
+        if effective.get("metadata") not in {None, "read"}:
+            insufficient["metadata"] = "read"
+        if insufficient or unexpected:
+            raise GitHubAppError(
+                "GitHub returned an installation token with an unexpected permission scope: "
+                + ", ".join(
+                    [*(f"{name}:{level}" for name, level in insufficient.items()),
+                     *(f"{name}:unexpected" for name in sorted(unexpected))]
+                )
+            )
+
     def mint_installation_token(self, permissions: dict[str, str]) -> dict[str, Any]:
         allowed = set(SUPERVISOR_APP_PERMISSIONS)
-        installed = self.installed_permissions()
-        missing = [
-            f"{name}:{level}" for name, level in permissions.items()
-            if installed.get(name) != level
-            and not (level == "read" and installed.get(name) == "write")
-        ]
-        if missing:
-            raise GitHubAppError(
-                "GitHub App installation permission mismatch. Update the App's "
-                "repository permissions, then approve the updated permissions in "
-                "the repository installation settings. Missing or insufficient: "
-                + ", ".join(missing)
-            )
         if not permissions or set(permissions) - allowed:
             raise PermissionError("Requested GitHub permissions exceed the supervisor App policy.")
         for name, level in permissions.items():
@@ -183,34 +194,28 @@ class GitHubAppTokenBroker:
                 raise ValueError(f"Invalid permission level for {name}.")
             if level == "write" and SUPERVISOR_APP_PERMISSIONS[name] != "write":
                 raise PermissionError(f"The supervisor App policy does not allow {name}:write.")
-        jwt_token = self._app_jwt()
+
+        # Metadata is implicitly present on installation tokens. Do not include it
+        # in the requested fine-grained permission body.
+        requested = {name: level for name, level in permissions.items() if name != "metadata"}
         result = self._request(
             "POST",
             f"/app/installations/{self.installation_id}/access_tokens",
-            jwt_token,
-            {"permissions": permissions},
+            self._app_jwt(),
+            {"permissions": requested} if requested else None,
         )
         token = result.get("token")
         if not token:
             raise GitHubAppError("GitHub did not return an installation token.")
         effective = result.get("permissions") or {}
-        insufficient = {
-            name: level for name, level in permissions.items()
-            if effective.get(name) != level
-        }
-        unexpected = set(effective) - set(permissions)
-        if insufficient or unexpected:
+        try:
+            self._verify_effective_permissions(effective, requested)
+        except GitHubAppError:
             try:
                 self.revoke_installation_token(token)
             except Exception:
                 pass
-            raise GitHubAppError(
-                "GitHub issued a token without all requested permission levels: "
-                + ", ".join(
-                    [*(f"{name}:{level}" for name, level in insufficient.items()),
-                     *(f"{name}:unexpected" for name in sorted(unexpected))]
-                )
-            )
+            raise
         return {
             "token": token,
             "expires_at": result.get("expires_at"),
@@ -218,10 +223,48 @@ class GitHubAppTokenBroker:
         }
 
     def mint_supervisor_token(self) -> dict[str, Any]:
-        return self.mint_installation_token(dict(SUPERVISOR_APP_PERMISSIONS))
+        """Mint the installation's granted maximum without re-requesting its permissions.
+
+        GitHub rejects a requested permission map if even one entry differs from
+        the installation grant. Omitting the map asks GitHub for the permissions
+        already granted, then we verify the returned effective scope ourselves.
+        """
+        installed = self.installed_permissions()
+        missing = {
+            name: level for name, level in SUPERVISOR_APP_PERMISSIONS.items()
+            if not self._permission_level_satisfies(installed.get(name), level)
+        }
+        if missing:
+            raise GitHubAppError(
+                "GitHub App installation is missing required permissions: "
+                + ", ".join(f"{name}:{level}" for name, level in missing.items())
+                + ". The installation permission manifest does not match the App configuration."
+            )
+        result = self._request(
+            "POST",
+            f"/app/installations/{self.installation_id}/access_tokens",
+            self._app_jwt(),
+        )
+        token = result.get("token")
+        if not token:
+            raise GitHubAppError("GitHub did not return a supervisor installation token.")
+        effective = result.get("permissions") or {}
+        try:
+            self._verify_effective_permissions(effective, SUPERVISOR_APP_PERMISSIONS)
+        except GitHubAppError:
+            try:
+                self.revoke_installation_token(token)
+            except Exception:
+                pass
+            raise
+        return {
+            "token": token,
+            "expires_at": result.get("expires_at"),
+            "permissions": effective,
+        }
 
     def mint_for_capabilities(self, capabilities: set[str] | frozenset[str]) -> dict[str, Any]:
-        permissions: dict[str, str] = {"metadata": "read"}
+        permissions: dict[str, str] = {}
         for capability in capabilities:
             if capability in LOCAL_ONLY_CAPABILITIES:
                 continue
