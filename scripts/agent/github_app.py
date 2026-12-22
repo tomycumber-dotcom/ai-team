@@ -149,8 +149,33 @@ class GitHubAppTokenBroker:
         except urllib.error.URLError as exc:
             raise GitHubAppError(f"GitHub App API connection failed: {exc.reason}") from exc
 
+    def installed_permissions(self) -> dict[str, str]:
+        """Read the App installation permission ceiling without exposing credentials."""
+        installation = self._request(
+            "GET",
+            f"/app/installations/{self.installation_id}",
+            self._app_jwt(),
+        )
+        permissions = installation.get("permissions")
+        if not isinstance(permissions, dict):
+            raise GitHubAppError("GitHub did not return the installation permission manifest.")
+        return {str(name): str(level) for name, level in permissions.items()}
+
     def mint_installation_token(self, permissions: dict[str, str]) -> dict[str, Any]:
         allowed = set(SUPERVISOR_APP_PERMISSIONS)
+        installed = self.installed_permissions()
+        missing = [
+            f"{name}:{level}" for name, level in permissions.items()
+            if installed.get(name) != level
+            and not (level == "read" and installed.get(name) == "write")
+        ]
+        if missing:
+            raise GitHubAppError(
+                "GitHub App installation permission mismatch. Update the App's "
+                "repository permissions, then approve the updated permissions in "
+                "the repository installation settings. Missing or insufficient: "
+                + ", ".join(missing)
+            )
         if not permissions or set(permissions) - allowed:
             raise PermissionError("Requested GitHub permissions exceed the supervisor App policy.")
         for name, level in permissions.items():
