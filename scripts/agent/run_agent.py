@@ -41,6 +41,8 @@ def plan_is_read_only(plan: str) -> bool:
         payload = json.loads(plan)
     except (TypeError, json.JSONDecodeError):
         return False
+    if not isinstance(payload, dict):
+        return False
     task_type = str(payload.get("task_type", "")).strip().lower().replace("-", "_")
     markers = ("read_only", "readonly", "inspection", "proposal", "audit")
     return any(marker in task_type for marker in markers)
@@ -590,7 +592,7 @@ def main() -> int:
 
     diff = get_diff()
     if not diff.strip():
-        raise RuntimeError("The agent produced no reviewable source changes.");
+        raise RuntimeError("The agent produced no reviewable source changes.")
 
     for repair_round in range(MAX_REPAIR_ROUNDS + 1):
         print("3/5 — Independent model reviews.")
