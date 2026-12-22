@@ -521,7 +521,7 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
 def run_coder(task: str, plan: str, review_notes: str = "") -> str:
     route_key = os.environ.get("AGENT_ROUTE", "coder").strip()
-    if route_key not in {"coder", "architect", "code_reviewer", "ux_reviewer"}:
+    if route_key not in ROUTES:
         raise RuntimeError(f"Supervisor selected an unsupported specialist route: {route_key}")
     route = ROUTES[route_key]
     if READ_ONLY_TASK:
