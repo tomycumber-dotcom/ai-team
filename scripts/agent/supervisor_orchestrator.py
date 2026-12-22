@@ -258,7 +258,7 @@ def run_delegated_specialist(
     if not isinstance(raw_capabilities, list) or not all(isinstance(item, str) for item in raw_capabilities):
         raise ValueError("capabilities must be a list of strings.")
     capabilities = set(raw_capabilities)
-    ttl = int(arguments.get("ttl_seconds", 1800))
+    ttl = max(1, min(int(arguments.get("ttl_seconds", 1800)), 3600))
     synchronize_task_branch(control_plane, agent_id + "-pre")
     task_id = "TASK_" + os.environ.get("GITHUB_RUN_ID", "LOCAL") + "_" + uuid.uuid4().hex[:10]
     global DELEGATION_COUNT
@@ -309,6 +309,8 @@ def run_delegated_specialist(
         "agent_id": agent_id,
         "role": role,
         "route": route,
+        "provider": ROUTES[route].provider,
+        "model": ROUTES[route].model,
         "capabilities": sorted(capabilities),
         "grant_id": grant.grant_id,
         "expires_at": grant.expires_at,
@@ -322,7 +324,7 @@ def run_delegated_specialist(
             check=False,
             capture_output=True,
             text=True,
-            timeout=min(ttl, 3600),
+            timeout=ttl,
         )
         output = (result.stdout or "")[-12000:]
         errors = (result.stderr or "")[-6000:]
@@ -347,6 +349,8 @@ def run_delegated_specialist(
             "agent_id": agent_id,
             "role": role,
             "route": route,
+            "provider": ROUTES[route].provider,
+            "model": ROUTES[route].model,
             "capabilities": sorted(capabilities),
             "status": "completed",
             "report": report[-12000:],
