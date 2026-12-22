@@ -161,14 +161,18 @@ class GitHubAppTokenBroker:
             name: level for name, level in permissions.items()
             if effective.get(name) != level
         }
-        if insufficient:
+        unexpected = set(effective) - set(permissions)
+        if insufficient or unexpected:
             try:
                 self.revoke_installation_token(token)
             except Exception:
                 pass
             raise GitHubAppError(
                 "GitHub issued a token without all requested permission levels: "
-                + ", ".join(f"{name}:{level}" for name, level in insufficient.items())
+                + ", ".join(
+                    [*(f"{name}:{level}" for name, level in insufficient.items()),
+                     *(f"{name}:unexpected" for name in sorted(unexpected))]
+                )
             )
         return {
             "token": token,
