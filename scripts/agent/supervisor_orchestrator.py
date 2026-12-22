@@ -22,6 +22,7 @@ MAX_PLAN_CHARS = 20000
 ORCHESTRATION_AUDIT: list[dict[str, object]] = []
 DELEGATION_COUNT = 0
 DELEGATED_ROLES: list[str] = []
+DELEGATED_WORK_TYPES: list[str] = []
 REMOTE_FILE_WRITES = 0
 
 
@@ -166,7 +167,7 @@ DELEGATE_DECLARATION = {
             "capabilities": {"type": "ARRAY", "items": {"type": "STRING"}},
             "ttl_seconds": {"type": "INTEGER"},
         },
-        "required": ["agent_id", "role", "route", "task", "capabilities"],
+        "required": ["agent_id", "role", "work_type", "route", "task", "capabilities"],
     },
 }
 
@@ -244,6 +245,7 @@ def run_delegated_specialist(
     """Launch one isolated specialist with only the supervisor-approved task grant."""
     agent_id = str(arguments.get("agent_id", "")).strip()
     role = str(arguments.get("role", "")).strip()
+    work_type = str(arguments.get("work_type", "")).strip()
     route = str(arguments.get("route", "")).strip()
     subtask = str(arguments.get("task", "")).strip()
     raw_capabilities = arguments.get("capabilities", [])
@@ -251,6 +253,8 @@ def run_delegated_specialist(
         raise ValueError("agent_id must be a short alphanumeric identifier.")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}", role):
         raise ValueError("Gemini must provide a short descriptive specialist role label.")
+    if work_type not in {"implementation", "review", "testing", "inspection", "operations", "release"}:
+        raise ValueError("Gemini must select a valid work_type for orchestration gates.")
     if route not in ROUTES:
         raise PermissionError("Gemini selected a model route that is not configured.")
     route_secret = ROUTES[route].secret_name
@@ -287,12 +291,13 @@ def run_delegated_specialist(
         "DELEGATED_GITHUB_TOKEN": control_plane.delegated_token(grant.grant_id),
         "AGENT_ROUTE": route,
         "AGENT_ROLE": role,
+        "AGENT_WORK_TYPE": work_type,
         "DELEGATED_SPECIALIST_MODE": "true",
         "SUPERVISOR_PLAN": json.dumps({
             "objective": subtask[:500],
             "task_type": (
-                "inspection" if not ({"repo.write", "repo.delete_file", "supervisor.config.write", "branch.create", "branch.update", "branch.delete"} & capabilities)
-                else "testing" if "checks.run" in capabilities and not ({"repo.write", "repo.delete_file"} & capabilities)
+                "inspection" if work_type in {"review", "inspection", "operations"}
+                else "testing" if work_type == "testing"
                 else "implementation"
             ),
             "implementation_plan": ["Execute only the assigned subtask."],
@@ -346,16 +351,19 @@ def run_delegated_specialist(
         synchronize_task_branch(control_plane, agent_id)
         DELEGATION_COUNT += 1
         DELEGATED_ROLES.append(role)
+        DELEGATED_WORK_TYPES.append(work_type)
         ORCHESTRATION_AUDIT.append({
             "event": "delegation_completed",
             "agent_id": agent_id,
             "role": role,
+            "work_type": work_type,
             "grant_id": grant.grant_id,
             "changed_files": repository_changed_files(),
         })
         return {
             "agent_id": agent_id,
             "role": role,
+            "work_type": work_type,
             "route": route,
             "provider": ROUTES[route].provider,
             "model": ROUTES[route].model,
@@ -455,7 +463,7 @@ Use tools until the work is actually complete. Then return a concise but detaile
         + json.dumps({"overview": overview, "repository_settings": repository_settings, "main_branch_protection": main_protection, "repository_rulesets": rulesets, "file_tree": tree, "guidance_files": guidance_files}, ensure_ascii=False)[:65000]
         + "\\n\\nA remote task branch already exists. Delegate at least one bounded specialist task before finalizing. "
         "If the task is an inspection, use a reader/reviewer with read-only capabilities. "
-        "For implementation, delegate a coder and then independent reviewer/tester agents as appropriate. "
+        "For implementation, delegate an implementation specialist and then independent review and testing work_types as appropriate. "
         "Do not use the direct file-writing GitHub API tool if the local specialist can make the same change; "
         "the workflow will publish the isolated branch and open the draft PR after review."
     )
@@ -490,11 +498,11 @@ Use tools until the work is actually complete. Then return a concise but detaile
                 raise RuntimeError("Gemini Helium ended without a final execution report.")
             code_changes = bool(repository_changed_files()) or REMOTE_FILE_WRITES > 0
             missing_roles = []
-            if code_changes and "reviewer" not in DELEGATED_ROLES:
+            if code_changes and "review" not in DELEGATED_WORK_TYPES:
                 missing_roles.append(
                     "delegate an independent reviewer (role=reviewer) with repo.discover, repo.read, and checks.read; have it call read_change_diff and inspect the actual branch changes"
                 )
-            if code_changes and "tester" not in DELEGATED_ROLES:
+            if code_changes and "testing" not in DELEGATED_WORK_TYPES:
                 missing_roles.append(
                     "delegate a tester (role=tester) with repo.discover, repo.read, checks.read, and checks.run; have it run the available checks and report skipped checks accurately"
                 )
