@@ -329,6 +329,8 @@ TOOLS = [
 
 def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     try:
+        if READ_ONLY_TASK and name == "write_file":
+            return {"error": "Write operations are disabled for this read-only task."}
         if name == "list_project_files":
             return list_project_files()
         if name == "read_file":
@@ -345,7 +347,11 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 def run_coder(task: str, plan: str, review_notes: str = "") -> str:
     route = ROUTES["coder"]
     system = (
-        "You are the sole code-editing agent for the LINGUA LEARNING repository. "
+        ("You are a read-only repository inspector. Do not attempt any file modifications. "
+         "Read AGENTS.md and README.md first, then inspect actual source files. "
+         if READ_ONLY_TASK else
+         "You are the sole code-editing agent for the LINGUA LEARNING repository. ")
+
         "Follow AGENTS.md exactly. Use only the provided tools to inspect and edit files. "
         "Never request, search for, print, or infer API keys, secrets, credentials, deployment "
         "settings, database configuration, or GitHub workflow contents. Do not use shell commands. "
