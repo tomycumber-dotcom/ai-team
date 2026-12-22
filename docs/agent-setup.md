@@ -4,7 +4,7 @@
 
 Gemini Helium is the lead engineer and central supervisor, not a passive planner or one reviewer among several. It owns task decomposition, repository inspection, model selection, capability assignment, specialist dispatch, monitoring, review, repair decisions, and the final execution report.
 
-Specialist models work only on tasks Gemini Helium assigns. The role label (coder, reviewer, tester, reader, release assistant) describes the work; it does not impose a fixed permission ceiling. Gemini chooses the exact capabilities for each grant, bounded by the permissions installed by the repository owner on the GitHub App.
+Specialist models work only on tasks Gemini Helium assigns. The role label is free-form and describes the specialist's expertise; it does not impose a fixed permission ceiling. A separate work type (implementation, review, testing, inspection, operations, or release) drives workflow gates but never determines permissions. Gemini chooses the exact capabilities for each grant, including an empty capability set when a model only needs supplied context, bounded by the permissions installed by the repository owner on the GitHub App.
 
 This coding control plane is separate from the future AI language teacher inside the LINGUA LEARNING product.
 
@@ -24,10 +24,10 @@ This coding control plane is separate from the future AI language teacher inside
 1. The trusted workflow starts on `main` and creates an isolated local task branch.
 2. Gemini Helium initializes a GitHub App installation token and verifies that the token has the required effective repository permission ceiling.
 3. The supervisor creates/reuses the corresponding remote task branch, inspects the repository, and runs its tool-calling loop.
-4. Gemini Helium chooses a configured specialist route and task role, then issues a task-specific grant containing the exact requested capabilities and expiry.
+4. Gemini Helium chooses a configured specialist route, free-form task role, work type, and exact capability set, then issues a task-specific grant with expiry.
 5. The trusted launcher mints a short-lived GitHub installation token scoped to those capabilities.
 6. The specialist receives only its signed grant, a public signature-verification key, its scoped token, its selected model route, and the tools allowed by the grant. It never receives the App private key, supervisor token, or grant-signing private key.
-7. Every local or GitHub tool operation checks the task grant. The GitHub operation broker also checks the exact capability before sending the request.
+7. Every local or GitHub tool operation checks the task grant. The GitHub operation broker also checks the exact capability before sending the request. File writes/deletes and PR creation are bound to the active task branch; the workflow owns draft-PR publication.
 8. On success, failure, or timeout, the supervisor revokes the grant and GitHub installation token. The execution report records issuance, checks, completion/failure, and revocation.
 9. Gemini Helium reviews specialist results and can delegate additional reviewer, tester, or repair tasks. The workflow reconciles local specialist commits with any GitHub API branch commits, pushes the task branch, and opens a draft PR when there are reviewable changes.
 
