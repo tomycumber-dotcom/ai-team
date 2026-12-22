@@ -246,15 +246,15 @@ def resolve_read_path(raw: str) -> Path:
 
 
 def resolve_write_path(raw: str) -> Path:
-    """Write project files broadly; reserve control-plane paths for explicit maintenance."""
+    """Require a task-scoped supervisor configuration grant for protected control-plane paths."""
     candidate, relative = _relative_safe_path(raw)
-    if maintenance_mode_enabled():
-        return candidate
-    first = relative.split("/", 1)[0]
-    if any(relative == prefix or relative.startswith(prefix + "/") for prefix in PROTECTED_WRITE_PREFIXES) or relative in PROTECTED_WRITE_FILES:
-        raise ValueError(
-            "This is a protected supervisor/control-plane path. "
-            "Enable the explicit maintenance mode for a separately reviewed maintenance task."
+    protected = (
+        any(relative == prefix or relative.startswith(prefix + "/") for prefix in PROTECTED_WRITE_PREFIXES)
+        or relative in PROTECTED_WRITE_FILES
+    )
+    if protected and not has_capability("supervisor.config.write"):
+        raise PermissionError(
+            "This supervisor/control-plane path requires the explicit supervisor.config.write capability."
         )
     return candidate
 
@@ -503,18 +503,12 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
         access_instructions = (
             "This is a strictly read-only task: inspect files but do not write, create, or delete anything. "
         )
-    elif maintenance_mode_enabled():
-        access_instructions = (
-            "Explicit supervisor maintenance mode is enabled by the human workflow input. "
-            "You may read and modify any repository file needed for this task, including supervisor, "
-            "agent, policy, and GitHub workflow files. Secrets, credentials, deployment credentials, "
-            "Git metadata, and generated dependency/build folders remain inaccessible. "
-        )
     else:
         access_instructions = (
-            "You may read all repository files. You may modify project files broadly, but do not "
-            "modify .github/, .ai/, scripts/agent/, AGENTS.md, or docs/agent-setup.md; those require "
-            "the separately enabled maintenance mode. "
+            "You may read all repository files and modify files only through capabilities granted "
+            "for this task. Ordinary project writes require repo.write. Supervisor/workflow/policy "
+            "writes additionally require supervisor.config.write. Secrets, credentials, deployment "
+            "credentials, Git metadata, and generated dependency/build folders remain inaccessible. "
         )
     specialist_role = os.environ.get("AGENT_ROLE", "coder").strip()
     if READ_ONLY_TASK or specialist_role in {"reader", "reviewer"}:
