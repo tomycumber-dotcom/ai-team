@@ -69,6 +69,12 @@ class SupervisorControlPlane:
         self._delegations[grant.grant_id] = ActiveDelegation(grant, github_token)
         return grant
 
+    def delegated_token(self, grant_id: str) -> str:
+        delegation = self._delegations.get(grant_id)
+        if delegation is None or not delegation.github_token:
+            raise PermissionError("The delegated GitHub token is unavailable.")
+        return delegation.github_token
+
     def authorize(self, grant_id: str, *, agent_id: str, capability: str) -> str:
         delegation = self._delegations.get(grant_id)
         if delegation is None or not self.permissions.authorize(
