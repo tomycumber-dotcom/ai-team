@@ -489,8 +489,6 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         }.get(name)
         if required_capability is None:
             return {"error": "Unknown tool."}
-        if READ_ONLY_TASK and name in {"write_file", "run_check"}:
-            return {"error": "Write operations and project commands are disabled for this read-only task."}
         if not has_capability(required_capability):
             return {"error": f"Task grant does not authorize {required_capability}."}
         if name == "list_project_files":
@@ -538,7 +536,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
             "credentials, Git metadata, and generated dependency/build folders remain inaccessible. "
         )
     specialist_role = os.environ.get("AGENT_ROLE", "coder").strip()
-    if READ_ONLY_TASK or specialist_role in {"reader", "reviewer"}:
+    if READ_ONLY_TASK:
         role_instructions = (
             "You are a read-only repository specialist. Do not attempt file modifications. "
             "Inspect the repository and produce evidence-based findings with exact paths. "
@@ -590,10 +588,6 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
                         "write_file": "repo.write",
                         "run_check": "checks.run",
                     }[tool["function"]["name"]])
-                    and not (
-                        READ_ONLY_TASK
-                        and tool["function"]["name"] in {"write_file", "run_check"}
-                    )
                 ],
                 *openai_tool_declarations(ACTIVE_GRANT.capabilities if ACTIVE_GRANT else frozenset()),
             ],
@@ -820,8 +814,12 @@ def main() -> int:
     READ_ONLY_TASK = plan_is_read_only(plan)
     specialist_mode = os.environ.get("DELEGATED_SPECIALIST_MODE", "").strip().lower() == "true"
     specialist_role = os.environ.get("AGENT_ROLE", "coder").strip()
-    if specialist_role in {"reader", "reviewer"}:
-        READ_ONLY_TASK = True
+    if specialist_mode:
+        granted = ACTIVE_GRANT.capabilities if ACTIVE_GRANT else frozenset()
+        READ_ONLY_TASK = (
+            specialist_role in {"reader", "reviewer"}
+            and not bool({"repo.write", "repo.delete_file", "supervisor.config.write"} & set(granted))
+        )
 
     if specialist_mode:
         print(
