@@ -23,12 +23,24 @@ from config import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-ALLOWED_WRITE_ROOTS = ("src", "tests", "public")
-ROOT_WRITABLE_FILES = {
-    "package.json", "package-lock.json", "index.html",
-    "vite.config.ts", "tsconfig.json", "eslint.config.js",
+# Ordinary tasks can update project material, but supervisor control-plane files
+# require the explicit maintenance switch in the manually dispatched workflow.
+PROTECTED_WRITE_PREFIXES = (".github", ".ai", "scripts/agent")
+PROTECTED_WRITE_FILES = {"AGENTS.md", "docs/agent-setup.md"}
+GENERATED_DIRS = {
+    ".git", "node_modules", ".venv", "venv", "__pycache__",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache",
+    "dist", "build", "coverage",
 }
-READABLE_ROOT_FILES = {"README.md", "AGENTS.md"} | ROOT_WRITABLE_FILES
+SENSITIVE_NAMES = {
+    ".dev.vars", "wrangler.toml", "credentials.json", "secrets.json",
+    ".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519",
+    "authorized_keys", "known_hosts", "lingua-db",
+}
+SENSITIVE_SUFFIXES = (
+    ".pem", ".p12", ".pfx", ".key", ".keystore",
+    ".tfstate", ".tfvars", ".asc", ".gpg", ".p8",
+)
 CHECKS = ("build", "lint", "typecheck", "test")
 USAGE: list[dict[str, Any]] = []
 ACTIVE_ROUTES: dict[str, ModelRoute] = {}
@@ -131,32 +143,14 @@ def ask_role(role: str, messages: list[dict[str, Any]], max_tokens: int = 2500) 
     raise RuntimeError(f"No free model route is available for {role}. " + " | ".join(failures))
 
 
-def resolve_read_path(raw: str) -> Path:
-    candidate = (ROOT / raw).resolve()
-    try:
-        relative = candidate.relative_to(ROOT)
-    except ValueError as exc:
-        raise ValueError("Path is outside the repository.") from exc
-    parts = relative.parts
-    if not parts:
-        raise ValueError("A file path is required.")
-    if any(
-        part.lower().startswith(".env")
-        or part.lower() in {".dev.vars", "wrangler.toml", "credentials.json", "secrets.json"}
-        or "secret" in part.lower()
-        or "credential" in part.lower()
-        or part.lower().endswith((".pem", ".p12", ".pfx", ".key", ".keystore"))
-        for part in parts
-    ):
-        raise ValueError("Sensitive or credential-like paths are blocked.")
-    if parts[0] in ALLOWED_WRITE_ROOTS:
-        return candidate
-    if len(parts) == 1 and parts[0] in READABLE_ROOT_FILES:
-        return candidate
-    raise ValueError("Reading this path is outside the coding agent's permitted scope.")
+def maintenance_mode_enabled() -> bool:
+    """Only a human-selected workflow input can unlock control-plane writes."""
+    return os.environ.get("SUPERVISOR_MAINTENANCE_MODE", "").strip().lower() == "true"
 
 
-def resolve_write_path(raw: str) -> Path:
+def _relative_safe_path(raw: str) -> tuple[Path, str]:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("A non-empty repository-relative path is required.")
     candidate = (ROOT / raw).resolve()
     try:
         relative = candidate.relative_to(ROOT)
@@ -164,34 +158,56 @@ def resolve_write_path(raw: str) -> Path:
         raise ValueError("Path is outside the repository.") from exc
     if not relative.parts:
         raise ValueError("A file path is required.")
+    parts = relative.parts
+    lowered = tuple(part.casefold() for part in parts)
     if any(
-        part.lower().startswith(".env")
-        or part.lower() in {".dev.vars", "wrangler.toml", "credentials.json", "secrets.json"}
-        or "secret" in part.lower()
-        or "credential" in part.lower()
-        or part.lower().endswith((".pem", ".p12", ".pfx", ".key", ".keystore"))
-        for part in relative.parts
+        part.startswith(".env")
+        or part in SENSITIVE_NAMES
+        or "lingua-db" in part
+        or "secret" in part
+        or "credential" in part
+        or part.endswith(SENSITIVE_SUFFIXES)
+        for part in lowered
     ):
         raise ValueError("Sensitive or credential-like paths are blocked.")
-    if relative.parts[0] in ALLOWED_WRITE_ROOTS:
+    if any(part in GENERATED_DIRS for part in lowered):
+        raise ValueError("Generated, dependency, or Git metadata paths are blocked.")
+    return candidate, relative.as_posix()
+
+
+def resolve_read_path(raw: str) -> Path:
+    """Read any repository text file while excluding secrets and generated data."""
+    candidate, _ = _relative_safe_path(raw)
+    return candidate
+
+
+def resolve_write_path(raw: str) -> Path:
+    """Write project files broadly; reserve control-plane paths for explicit maintenance."""
+    candidate, relative = _relative_safe_path(raw)
+    if maintenance_mode_enabled():
         return candidate
-    if len(relative.parts) == 1 and relative.parts[0] in ROOT_WRITABLE_FILES:
-        return candidate
-    raise ValueError("The coding agent may write only inside src/, tests/, public/, and approved root project files.")
+    first = relative.split("/", 1)[0]
+    if any(relative == prefix or relative.startswith(prefix + "/") for prefix in PROTECTED_WRITE_PREFIXES) or relative in PROTECTED_WRITE_FILES:
+        raise ValueError(
+            "This is a protected supervisor/control-plane path. "
+            "Enable the explicit maintenance mode for a separately reviewed maintenance task."
+        )
+    return candidate
 
 
 def list_project_files() -> dict[str, Any]:
+    """Enumerate the repository instead of assuming src/tests/public exist."""
     found: list[str] = []
-    for folder in ALLOWED_WRITE_ROOTS:
-        base = ROOT / folder
-        if base.exists():
-            for path in base.rglob("*"):
-                if path.is_file() and not any(part.startswith(".") for part in path.relative_to(ROOT).parts):
-                    found.append(path.relative_to(ROOT).as_posix())
-    for name in sorted(READABLE_ROOT_FILES):
-        if (ROOT / name).is_file():
-            found.append(name)
-    return {"files": sorted(set(found))[:500]}
+    for path in ROOT.rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            _, relative = _relative_safe_path(path.relative_to(ROOT).as_posix())
+        except ValueError:
+            continue
+        found.append(relative)
+    files = sorted(set(found))
+    return {"files": files[:1000], "total_files": len(files), "truncated": len(files) > 1000}
 
 
 def read_file(path: str) -> dict[str, Any]:
@@ -288,7 +304,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "list_project_files",
-            "description": "List readable application files. Does not expose secrets, workflow files, or deployment configuration.",
+            "description": "List repository files across all project and supervisor directories, excluding secrets, generated folders, and Git metadata.",
             "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
         },
     },
@@ -296,7 +312,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "Read one permitted text file. Allowed: src/, tests/, public/, and selected root project guidance/manifest files.",
+            "description": "Read any repository text file except secrets, credentials, generated folders, and Git metadata.",
             "parameters": {
                 "type": "object",
                 "properties": {"path": {"type": "string"}},
@@ -309,7 +325,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "write_file",
-            "description": "Create or replace a UTF-8 file only inside src/, tests/, public/, or the root project files explicitly listed in AGENTS.md. No deletes or other paths.",
+            "description": "Create or replace a UTF-8 repository file. Supervisor/workflow/control-plane paths require the explicit maintenance mode; secrets and Git metadata are always blocked. No deletes.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -356,20 +372,36 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
 def run_coder(task: str, plan: str, review_notes: str = "") -> str:
     route = ROUTES["coder"]
+    if READ_ONLY_TASK:
+        access_instructions = (
+            "This is a strictly read-only task: inspect files but do not write, create, or delete anything. "
+        )
+    elif maintenance_mode_enabled():
+        access_instructions = (
+            "Explicit supervisor maintenance mode is enabled by the human workflow input. "
+            "You may read and modify any repository file needed for this task, including supervisor, "
+            "agent, policy, and GitHub workflow files. Secrets, credentials, deployment credentials, "
+            "Git metadata, and generated dependency/build folders remain inaccessible. "
+        )
+    else:
+        access_instructions = (
+            "You may read all repository files. You may modify project files broadly, but do not "
+            "modify .github/, .ai/, scripts/agent/, AGENTS.md, or docs/agent-setup.md; those require "
+            "the separately enabled maintenance mode. "
+        )
     system = (
         ("You are a read-only repository inspector. Do not attempt any file modifications. "
          "Read AGENTS.md and README.md first, then inspect actual source files. "
          if READ_ONLY_TASK else
          "You are the sole code-editing agent for the LINGUA LEARNING repository. ")
-        +
-        "Follow AGENTS.md exactly. Use only the provided tools to inspect and edit files. "
+        + access_instructions
+        + "Follow AGENTS.md exactly. Use only the provided tools to inspect and edit files. "
         "Never request, search for, print, or infer API keys, secrets, credentials, deployment "
-        "settings, database configuration, or GitHub workflow contents. Do not use shell commands. "
-        "You may read AGENTS.md and README.md; both are explicitly allowlisted. " 
-        "Write only inside src/, tests/, public/, or approved root project files listed in AGENTS.md. Do not delete files. Make focused changes, "
-        "add or update tests when appropriate, and run available checks. Do not claim a check passed "
-        "unless run_check returned passed. If requirements are ambiguous, state the blocker rather "
-        "than inventing product behavior. Finish with a concise implementation summary."
+        "credentials, or database credentials. Do not use shell commands or delete files. "
+        "Repository file discovery and reading are not limited to src/tests/public. "
+        "Make focused changes, add or update tests when appropriate, and run available checks. "
+        "Do not claim a check passed unless run_check returned passed. If requirements are ambiguous, "
+        "state the blocker rather than inventing product behavior. Finish with a concise implementation summary."
     )
     user = f"Task:\n{task}\n\nApproved plan:\n{plan}"
     if review_notes:
@@ -463,12 +495,7 @@ def changed_files() -> list[str]:
 
 
 def get_diff() -> str:
-    diff = git_output(
-        "diff", "--no-ext-diff", "--",
-        "src", "tests", "public",
-        "package.json", "package-lock.json", "index.html",
-        "vite.config.ts", "tsconfig.json", "eslint.config.js",
-    )
+    diff = git_output("diff", "--no-ext-diff")
     untracked = git_output("ls-files", "--others", "--exclude-standard").splitlines()
     blocks = []
     for name in untracked:
@@ -642,25 +669,17 @@ def main() -> int:
     else:
         raise RuntimeError("Review loop ended unexpectedly.")
 
-    # The agent must not have changed supervisor, workflow, secret, or deployment files.
+    # Revalidate every changed path at the commit boundary, even if a tool guard regresses.
     changed = changed_files()
     for name in changed:
-        if not (
-            name.startswith(tuple(root + "/" for root in ALLOWED_WRITE_ROOTS))
-            or name in ROOT_WRITABLE_FILES
-        ):
-            raise RuntimeError(f"Blocked unexpected changed path: {name}")
+        resolve_write_path(name)
     git_output("diff", "--check")
     git_output("add", "--all", "--", *changed)
     staged = git_output("diff", "--cached", "--name-only").splitlines()
     if not staged:
         raise RuntimeError("No staged application changes were produced.")
     for name in staged:
-        if not (
-            name.startswith(tuple(root + "/" for root in ALLOWED_WRITE_ROOTS))
-            or name in ROOT_WRITABLE_FILES
-        ):
-            raise RuntimeError(f"Blocked staged path: {name}")
+        resolve_write_path(name)
     git_output("commit", "-m", "feat(agent): implement approved repository task")
     changed = staged
     write_report(task, plan, coder_summary, checks, reviews, changed)
