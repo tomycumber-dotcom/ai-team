@@ -18,14 +18,13 @@ concurrency:
 jobs:
   supervise:
     name: Plan, delegate, monitor, review, and report
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
       - name: Check out the approved base branch
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.ref }}
           fetch-depth: 0
           persist-credentials: false
 
