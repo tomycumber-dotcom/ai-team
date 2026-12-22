@@ -260,8 +260,6 @@ def run_delegated_specialist(
     capabilities = set(raw_capabilities)
     if not capabilities.issubset(ROLE_CAPABILITIES[role]):
         raise PermissionError("The requested capabilities exceed this specialist role contract.")
-    if role in {"reader", "reviewer"} and "repo.write" in capabilities:
-        raise PermissionError("Read-only specialist roles cannot receive write access.")
     ttl = int(arguments.get("ttl_seconds", 1800))
     task_id = "TASK_" + os.environ.get("GITHUB_RUN_ID", "LOCAL") + "_" + uuid.uuid4().hex[:10]
     global DELEGATION_COUNT
