@@ -48,6 +48,14 @@ def plan_is_read_only(plan: str) -> bool:
     return any(marker in task_type for marker in markers)
 
 
+def mark_read_only_completion() -> None:
+    """Tell later workflow steps that a successful read-only run has no PR to publish."""
+    env_path = os.environ.get("GITHUB_ENV", "").strip()
+    if env_path:
+        with open(env_path, "a", encoding="utf-8") as handle:
+            handle.write("SUPERVISOR_NO_CHANGES=true\n")
+
+
 def record_usage(route: ModelRoute, response: Any) -> None:
     usage = getattr(response, "usage", None)
     if usage is None:
@@ -577,18 +585,21 @@ def main() -> int:
     coder_summary = run_coder(task, plan)
     print(coder_summary)
 
-    dependency_result = prepare_project_dependencies()
-    checks = run_available_checks()
-    checks.insert(0, {"check": "dependency installation", **dependency_result})
     changed = changed_files()
     if READ_ONLY_TASK:
         if changed:
             raise RuntimeError(
                 "Read-only task changed repository files: " + ", ".join(changed)
             )
-        write_report(task, plan, coder_summary, checks, {}, [])
-        print("5/5 — Read-only inspection completed; no changes were expected or produced.")
+        # Read-only inspection must not install dependencies or execute project scripts.
+        write_report(task, plan, coder_summary, [], {}, [])
+        mark_read_only_completion()
+        print("5/5 — Read-only inspection completed; no changes or project commands were run.")
         return 0
+
+    dependency_result = prepare_project_dependencies()
+    checks = run_available_checks()
+    checks.insert(0, {"check": "dependency installation", **dependency_result})
 
     diff = get_diff()
     if not diff.strip():

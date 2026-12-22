@@ -46,6 +46,7 @@ jobs:
         run: |
           python -c 'import ast, pathlib; files = [pathlib.Path(".github/scripts/supervisor.py"), pathlib.Path("scripts/agent/config.py"), pathlib.Path("scripts/agent/run_agent.py"), pathlib.Path("scripts/agent/supervisor_orchestrator.py"), pathlib.Path("scripts/agent/smoke_test.py")]; [ast.parse(p.read_text(encoding="utf-8"), filename=str(p)) for p in files]; print("Python syntax is valid.")'
           python -m unittest discover -s .github/scripts -p "test_*.py" -v
+          python -m unittest discover -s scripts/agent -p "test_*.py" -v
 
       - name: Create an isolated supervisor task branch
         shell: bash
@@ -78,6 +79,7 @@ jobs:
           retention-days: 30
 
       - name: Publish the reviewed task branch
+        if: env.SUPERVISOR_NO_CHANGES != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
@@ -86,6 +88,7 @@ jobs:
           git push --set-upstream origin "$SUPERVISOR_BRANCH"
 
       - name: Open a draft pull request with the execution report
+        if: env.SUPERVISOR_NO_CHANGES != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}

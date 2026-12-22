@@ -154,7 +154,7 @@ def main() -> int:
             f"Specialist pipeline failed with exit code {result.returncode}.\n"
             + details[-6000:]
         )
-    print("ORCHESTRATION COMPLETE — specialist pipeline finished; inspect its report and PR checks.")
+    print("ORCHESTRATION COMPLETE — specialist pipeline finished; inspect the report and any PR (created only when changes exist).")
     return 0
 
 

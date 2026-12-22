@@ -2,98 +2,99 @@
 
 ## Purpose
 
-This repository coding agent is separate from the future AI language teacher inside
-the LINGUA LEARNING product. It runs only when manually started from GitHub Actions
-on `main`, creates an isolated task branch, edits permitted application files,
-runs checks, requests independent reviews, and opens a pull request. It never merges.
+This repository's coding automation is separate from the future AI language teacher inside
+the LINGUA LEARNING product. Coding tasks are started manually from GitHub Actions on
+`main`. The central supervisor creates an isolated branch, delegates to specialist models,
+runs bounded checks and reviews, and opens a draft pull request only when reviewable changes
+exist. It never merges.
 
-## Central supervisor entry point
+## The single coding entry point
 
-All coding tasks must now start from **Actions → Gemini Helium Central Supervisor**.
-Gemini Helium is the central task classifier and planner. It creates the structured task plan,
-then dispatches that plan to the existing specialist pipeline. The specialist pipeline performs
-implementation, independent architecture/correctness/UI reviews as applicable, one bounded
-repair round, predefined project checks, and report generation. The supervisor workflow publishes
-the resulting isolated branch and opens a draft pull request.
+Use **Actions → Gemini Helium Central Supervisor → Run workflow** for all coding tasks.
+Enter a specific task with expected behavior, acceptance criteria, and constraints.
 
-The separate **LINGUA Model Provider Connectivity** workflow is diagnostic only; it cannot
-execute coding tasks. This prevents ordinary coding work from bypassing the central supervisor.
+Gemini Helium is the central task classifier and planner. It produces a structured plan,
+then dispatches it to the specialist pipeline. The pipeline uses xKiro Qwen as the code editor,
+Gemini and NVIDIA for independent reviews, and configured free OpenRouter fallbacks when needed.
+A single bounded repair round is allowed when reviewers request changes.
 
-The supervisor does not bypass provider availability, token budgets, model review gates, repository
-path policies, or human approval. It cannot merge pull requests or write directly to main.
-A failed provider, failed check, or unresolved review blocks PR publication and is reported as a
-failed run. Provider credentials remain GitHub Actions secrets and are never included in prompts
-or generated reports.
+The **LINGUA Model Provider Connectivity** workflow is diagnostic only. It tests configured
+model routes and cannot execute coding tasks.
 
-## Selected model roles
+## Model roles and routes
 
-| Role | Primary route | Responsibility |
+| Role | Configured route | Responsibility |
 |---|---|---|
-| Planner | Gemini `gemini-3.8-flash` | Break down the task and define acceptance criteria |
+| Central supervisor | Gemini API model alias `gemini-helium` | Classify the task, define plan and acceptance criteria, dispatch work |
+| Optional standalone planner | Gemini `gemini-3.8-flash` | Used only when the agent is run outside the central workflow |
 | Coder | xKiro `qwen/qwen3-coder-plus:free` | Primary code editing through restricted function tools |
 | Architect reviewer | NVIDIA `nvidia/nemotron-3.5-super-vl-120b-a12b` | Architecture, scope, maintainability |
 | Code reviewer | Gemini `gemini-3.8-flash` | Correctness, edge cases, security |
 | UI/UX reviewer | NVIDIA Nemotron 3.5 Super VL | UI code, accessibility, responsive behavior |
 
-### Fallback order
+### Free fallback order
 
-- Planner: OpenRouter `openrouter/free`, then NVIDIA Nemotron.
 - Architect review: Gemini, then OpenRouter.
-- Code review: NVIDIA, then OpenRouter.
+- Code review: OpenRouter, then NVIDIA.
 - UI/UX review: OpenRouter, then Gemini.
-- xKiro remains the sole code-editing model in the initial configuration because
-  it already passed the required function/tool-call connectivity test. The other
-  providers are not automatically substituted into code editing.
+- Standalone planning: OpenRouter, then NVIDIA.
+- xKiro remains the sole code-editing model; review providers are not silently promoted
+  into code-writing roles.
 
-OpenRouter's `openrouter/free` route selects an available free model and can filter
-for tool calling or other capabilities. It is a standby route, not a guarantee of
-unlimited availability. The agent uses only the explicitly configured free routes;
-there is no paid-model fallback.
+OpenRouter's `openrouter/free` route is a best-effort free fallback, not a guarantee of
+unlimited availability. No paid-model fallback is configured.
 
-## GitHub Actions secrets
+## Required GitHub Actions secrets
 
 Configure these repository Actions secrets:
 
-- `XKIRO_API_KEY` — required for the coding model.
-- `GEMINI_API_KEY` — primary planning and code-review route.
-- `NVIDIA_API_KEY` — primary architecture and UI/UX review route.
-- `OPENROUTER_API_KEY` — free-model fallback route.
+- `GEMINI_API_KEY` — central supervisor and Gemini review.
+- `XKIRO_API_KEY` — required coding model.
+- `NVIDIA_API_KEY` — architecture and UI/UX review.
+- `OPENROUTER_API_KEY` — free-model fallback.
 
-`APINEX_API_KEY` is no longer read by the workflow or agent. Existing secrets in
-GitHub are not deleted automatically; you may remove that obsolete secret yourself
-after confirming no other workflow uses it. Secret values must never be placed in
-repository files, task descriptions, or logs.
+Secret values must remain in GitHub Actions secrets. Never place them in repository files,
+task descriptions, or logs. The connectivity workflow does not reveal secret values.
 
-## Connectivity behavior
+## Provider connectivity check
 
-1. Open **Actions** and select **LINGUA Coding Agent**.
-2. Select **Run workflow**, keep the branch set to `main`, and choose `connectivity`.
-3. The test checks each configured provider that has a secret.
+1. Open **Actions → LINGUA Model Provider Connectivity**.
+2. Select **Run workflow** on `main`.
+3. Review the individual `PASS`, `UNAVAILABLE`, or `SKIP` results.
 4. xKiro must pass its function/tool-call test.
-5. At least one of Gemini, NVIDIA, or OpenRouter must respond for planning/review.
-6. Other provider failures are reported as unavailable/standby and do not block
-   the workflow when the minimum working combination is present.
+5. At least one planning/review provider (Gemini, NVIDIA, or OpenRouter) must respond.
+6. Optional provider failures are acceptable only if the required minimum remains available.
 
-Connectivity mode does not create a task branch or change application files.
-Provider quotas and rate limits can change; a free route is not an unlimited route.
+The latest recorded connectivity run before the current supervisor repair reported PASS for
+xKiro, Gemini, NVIDIA, and OpenRouter. Provider quotas, model availability, and credentials
+can change, so rerun this check before important work.
 
-## Starting a coding task
+## Task execution and outcomes
 
-1. Open **Actions** → **LINGUA Coding Agent** → **Run workflow**.
-2. Keep the branch set to `main` and select `task`.
-3. Enter one specific task with expected behavior and constraints.
-4. Wait for the workflow to finish.
-5. Inspect the pull request, changed files, model reviews, and checks.
-6. Do not merge until you have reviewed and approved the proposed changes.
+1. Open **Actions → Gemini Helium Central Supervisor**.
+2. Select **Run workflow**, keep the branch set to `main`, and enter one task.
+3. Inspect the run summary and download its execution-report artifact.
+4. If the task produces reviewed source changes, the workflow publishes an isolated branch
+   and opens a draft PR. Review all files and CI results before merging manually.
+5. If the task is explicitly read-only or produces no changes, the workflow completes with
+   a report artifact and does not attempt to push an empty branch or create an empty PR.
+6. If a provider, check, or review gate fails, the workflow fails and records the failure report.
 
 ## Safety boundaries
 
-The coding model can list and read approved project text files and write only
-inside `src/`, `tests/`, and `public/`, plus the explicitly allowlisted root
-application manifest/configuration files in `AGENTS.md`. It has no shell-command tool.
-The check runner accepts only predefined npm script names and strips API keys and
-GitHub credentials from test subprocesses.
+The coding agent can list and read approved project text files and write only inside
+`src/`, `tests/`, `public/`, plus explicitly allowlisted root application manifest/configuration
+files. It has no arbitrary shell-command tool. The check runner accepts only predefined npm
+script names and strips API keys and GitHub credentials from test subprocesses.
 
-The agent cannot read or modify secret files, deployment settings, database
-credentials, workflow files, or its own supervisor scripts. It cannot push to
-`main`, force-push, or merge a pull request.
+The agent cannot read or modify secret files, deployment settings, database credentials,
+workflow files, or supervisor scripts during ordinary application tasks. It cannot push
+directly to `main`, force-push, or merge pull requests. Read-only tasks have the write tool
+removed from the model's available tool list and a second dispatch-level write guard.
+
+## Repository protection
+
+The current GitHub repository configuration reports that `main` branch protection is disabled.
+Before treating the repository as fully production-safe, enable a branch ruleset or branch
+protection rule for `main`, require pull requests, and require the relevant successful status
+checks. This is a repository Settings action and is not changed by these workflow files.
