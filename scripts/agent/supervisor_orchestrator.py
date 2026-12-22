@@ -270,7 +270,16 @@ def run_delegated_specialist(
         ttl_seconds=max(1, min(ttl, 3600)),
     )
     report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
+    route_secret = ROUTES[route].secret_name
+    route_secret_value = os.environ.get(route_secret, "").strip()
+    if not route_secret_value:
+        control_plane.revoke(grant.grant_id)
+        raise RuntimeError(f"Provider secret {route_secret} is not configured for route {route}.")
     env = os.environ.copy()
+    for key in list(env):
+        if key.endswith("_API_KEY"):
+            env.pop(key, None)
+    env[route_secret] = route_secret_value
     env.update({
         "TASK_TEXT": subtask,
         "TASK_AGENT_ID": agent_id,
