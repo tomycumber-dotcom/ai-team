@@ -1,0 +1,93 @@
+"""Tests for task-scoped delegated permissions."""
+from __future__ import annotations
+
+import unittest
+from unittest.mock import patch
+
+from permissions import PermissionBroker
+from github_app import GitHubAppTokenBroker
+
+
+class PermissionBrokerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.broker = PermissionBroker("test-signing-key-that-is-long-enough-123")
+
+    def test_coder_gets_only_task_scoped_read_and_write(self) -> None:
+        grant = self.broker.issue(
+            task_id="TASK_101",
+            agent_id="xkiro-coder",
+            role="coder",
+            capabilities={"repo.discover", "repo.read", "repo.write"},
+        )
+        self.assertTrue(self.broker.authorize(grant, agent_id="xkiro-coder", capability="repo.write"))
+        self.assertFalse(self.broker.authorize(grant, agent_id="other-model", capability="repo.write"))
+        self.assertFalse(self.broker.authorize(grant, agent_id="xkiro-coder", capability="repository.settings.write"))
+
+    def test_role_cannot_receive_capabilities_outside_its_contract(self) -> None:
+        with self.assertRaises(PermissionError):
+            self.broker.issue(
+                task_id="TASK_102",
+                agent_id="reviewer",
+                role="reviewer",
+                capabilities={"repo.write"},
+            )
+
+    def test_supervisor_can_revoke_grant(self) -> None:
+        grant = self.broker.issue(
+            task_id="TASK_103",
+            agent_id="reviewer",
+            role="reviewer",
+            capabilities={"repo.discover", "repo.read"},
+        )
+        self.assertTrue(self.broker.authorize(grant, agent_id="reviewer", capability="repo.read"))
+        self.broker.revoke(grant)
+        self.assertFalse(self.broker.authorize(grant, agent_id="reviewer", capability="repo.read"))
+
+    def test_grants_expire(self) -> None:
+        grant = self.broker.issue(
+            task_id="TASK_104",
+            agent_id="reader",
+            role="reader",
+            capabilities={"repo.read"},
+            ttl_seconds=1,
+        )
+        with patch("permissions.time.time", return_value=grant.expires_at + 1):
+            self.assertFalse(self.broker.authorize(grant, agent_id="reader", capability="repo.read"))
+
+    def test_unknown_and_non_delegable_capabilities_are_rejected(self) -> None:
+        with self.assertRaises(PermissionError):
+            self.broker.issue(
+                task_id="TASK_105",
+                agent_id="reader",
+                role="reader",
+                capabilities={"repository.settings.write"},
+            )
+
+    def test_audit_records_grant_and_revocation(self) -> None:
+        grant = self.broker.issue(
+            task_id="TASK_106",
+            agent_id="reader",
+            role="reader",
+            capabilities={"repo.read"},
+        )
+        self.broker.revoke(grant)
+        self.assertEqual([item["event"] for item in self.broker.audit], ["grant_issued", "grant_revoked"])
+
+
+class GitHubAppScopeTests(unittest.TestCase):
+    def test_capability_scope_is_minimal_and_merged(self) -> None:
+        broker = GitHubAppTokenBroker(
+            app_id="123",
+            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
+            installation_id="456",
+        )
+        with patch.object(broker, "mint_installation_token", return_value={"token": "test"}) as mint:
+            broker.mint_for_capabilities({"repo.read", "pull_request.review"})
+        self.assertEqual(
+            mint.call_args.args[0],
+            {"metadata": "read", "contents": "read", "pull_requests": "write"},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
