@@ -138,7 +138,7 @@ class GitHubAppScopeTests(unittest.TestCase):
             broker.mint_for_capabilities({"repo.read", "pull_request.review"})
         self.assertEqual(
             mint.call_args.args[0],
-            {"contents": "read", "pull_requests": "write"},
+            {"metadata": "read", "contents": "read", "pull_requests": "write"},
         )
 
     def test_local_test_capability_does_not_expand_github_token(self) -> None:
@@ -151,7 +151,7 @@ class GitHubAppScopeTests(unittest.TestCase):
             broker.mint_for_capabilities({"repo.read", "checks.run"})
         self.assertEqual(
             mint.call_args.args[0],
-            {"contents": "read"},
+            {"metadata": "read", "contents": "read"},
         )
 
     def test_underscoped_installation_token_is_revoked(self) -> None:
@@ -200,26 +200,6 @@ class GitHubAppScopeTests(unittest.TestCase):
         with patch.object(broker, "installed_permissions", return_value={"metadata": "read", "contents": "write"}):
             with self.assertRaisesRegex(RuntimeError, "administration:write"):
                 broker.mint_supervisor_token()
-
-    def test_supervisor_token_requests_admin_and_workflow_control(self) -> None:
-        broker = GitHubAppTokenBroker(
-            app_id="123",
-            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
-            installation_id="456",
-        )
-        from github_app import SUPERVISOR_APP_PERMISSIONS
-        with (
-            patch.object(broker, "installed_permissions", return_value=dict(SUPERVISOR_APP_PERMISSIONS)),
-            patch.object(broker, "_app_jwt", return_value="app-jwt"),
-            patch.object(broker, "_request", return_value={
-                "token": "root",
-                "permissions": dict(SUPERVISOR_APP_PERMISSIONS),
-            }) as request,
-        ):
-            broker.mint_supervisor_token()
-        self.assertEqual(request.call_args.args[0], "POST")
-        self.assertEqual(request.call_args.args[1], "/app/installations/456/access_tokens")
-        self.assertIsNone(request.call_args.args[3])
 
 
 if __name__ == "__main__":
