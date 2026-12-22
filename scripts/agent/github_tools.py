@@ -89,6 +89,34 @@ TOOL_DECLARATIONS = [
 ]
 
 
+def openai_tool_declarations(capabilities: set[str] | frozenset[str]) -> list[dict[str, Any]]:
+    """Expose only GitHub tools whose exact capability is present in a delegated grant."""
+    def normalize_schema(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: (item.lower() if key == "type" and isinstance(item, str) else normalize_schema(item))
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [normalize_schema(item) for item in value]
+        return value
+
+    result = []
+    for declaration in TOOL_DECLARATIONS:
+        capability = TOOL_CAPABILITIES[declaration["name"]]
+        if capability not in capabilities:
+            continue
+        result.append({
+            "type": "function",
+            "function": {
+                "name": declaration["name"],
+                "description": declaration["description"],
+                "parameters": normalize_schema(declaration["parameters"]),
+            },
+        })
+    return result
+
+
 class GitHubOperationBroker:
     def __init__(
         self,
