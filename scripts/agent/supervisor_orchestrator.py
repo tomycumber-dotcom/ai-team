@@ -98,16 +98,16 @@ def write_failure_report(error: Exception) -> None:
         return
     task = os.environ.get("TASK_TEXT", "Unavailable")
     report = (
-        "# Gemini Helium Central Supervisor — Failure Report\\n\\n"
-        "- Status: FAILED\\n"
-        "- Pull request: Not created\\n"
-        "- Merge: Not performed\\n\\n"
-        "## Task\\n\\n"
+        "# Gemini Helium Central Supervisor — Failure Report\n\n"
+        "- Status: FAILED\n"
+        "- Pull request: Not created\n"
+        "- Merge: Not performed\n\n"
+        "## Task\n\n"
         + task[:8000]
-        + "\\n\\n## Failure\\n\\n"
+        + "\n\n## Failure\n\n"
         + f"{type(error).__name__}: {error}"[:4000]
-        + "\\n\\n## Recovery\\n\\n"
-        "Inspect the failed workflow logs, correct the reported blocker, and rerun the task.\\n"
+        + "\n\n## Recovery\n\n"
+        "Inspect the failed workflow logs, correct the reported blocker, and rerun the task.\n"
     )
     target = Path(report_path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -115,7 +115,7 @@ def write_failure_report(error: Exception) -> None:
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as handle:
-            handle.write(report + "\\n")
+            handle.write(report + "\n")
 
 
 def main() -> int:
