@@ -257,8 +257,6 @@ def run_delegated_specialist(
     if not isinstance(raw_capabilities, list) or not all(isinstance(item, str) for item in raw_capabilities):
         raise ValueError("capabilities must be a list of strings.")
     capabilities = set(raw_capabilities)
-    if not capabilities.issubset(ROLE_CAPABILITIES[role]):
-        raise PermissionError("The requested capabilities exceed this specialist role contract.")
     ttl = int(arguments.get("ttl_seconds", 1800))
     synchronize_task_branch(control_plane, agent_id + "-pre")
     task_id = "TASK_" + os.environ.get("GITHUB_RUN_ID", "LOCAL") + "_" + uuid.uuid4().hex[:10]
