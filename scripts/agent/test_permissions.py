@@ -23,6 +23,43 @@ class PermissionBrokerTests(unittest.TestCase):
         self.assertFalse(self.broker.authorize(grant, agent_id="other-model", capability="repo.write"))
         self.assertFalse(self.broker.authorize(grant, agent_id="xkiro-coder", capability="repository.settings.write"))
 
+    def test_gemini_can_delegate_any_installed_capability_to_any_role(self) -> None:
+        grant = self.broker.issue(
+            task_id="TASK_107",
+            agent_id="reviewer-model",
+            role="reviewer",
+            capabilities={
+                "repository.settings.write",
+                "collaborators.manage",
+                "workflow.dispatch",
+                "supervisor.config.write",
+            },
+        )
+        self.assertTrue(
+            self.broker.authorize(
+                grant, agent_id="reviewer-model", capability="repository.settings.write"
+            )
+        )
+
+    def test_public_verifier_validates_grants_without_private_signing_key(self) -> None:
+        grant = self.broker.issue(
+            task_id="TASK_108",
+            agent_id="reader-model",
+            role="reader",
+            capabilities={"repo.discover", "repo.read"},
+        )
+        self.assertTrue(PermissionBroker.verify_signature(grant, self.broker.public_key))
+        tampered = type(grant)(
+            grant_id=grant.grant_id,
+            task_id=grant.task_id,
+            agent_id=grant.agent_id,
+            role=grant.role,
+            capabilities=frozenset({"repo.discover"}),
+            expires_at=grant.expires_at,
+            signature=grant.signature,
+        )
+        self.assertFalse(PermissionBroker.verify_signature(tampered, self.broker.public_key))
+
     def test_role_cannot_receive_capabilities_outside_its_contract(self) -> None:
         with self.assertRaises(PermissionError):
             self.broker.issue(
