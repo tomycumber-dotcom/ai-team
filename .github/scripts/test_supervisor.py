@@ -1,6 +1,9 @@
 import unittest
 
-from supervisor import (\n    SupervisorError, execution_report_path, format_run_report,\n    parse_proposal, safe_path,\n)
+from supervisor import (
+    SupervisorError, execution_report_path, format_run_report,
+    parse_proposal, safe_path,
+)
 
 
 class SupervisorSafetyTests(unittest.TestCase):
