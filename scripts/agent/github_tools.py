@@ -52,6 +52,7 @@ def safe_repo_path(value: str) -> str:
 TOOL_CAPABILITIES = {
     "repository_overview": "repo.discover",
     "list_repository_files": "repo.discover",
+    "list_branches": "repo.discover",
     "read_repository_file": "repo.read",
     "create_task_branch": "branch.create",
     "write_repository_file": "repo.write",
@@ -60,6 +61,7 @@ TOOL_CAPABILITIES = {
     "list_pull_requests": "pull_request.read",
     "read_pull_request": "pull_request.read",
     "create_pull_request": "pull_request.create",
+    "update_pull_request": "pull_request.create",
     "submit_pull_request_review": "pull_request.review",
     "create_pull_request_comment": "pull_request.review",
     "list_workflows": "workflow.read",
@@ -68,6 +70,8 @@ TOOL_CAPABILITIES = {
     "list_check_runs": "checks.read",
     "read_workflow_run": "workflow.read",
     "dispatch_workflow": "workflow.dispatch",
+    "rerun_workflow": "workflow.dispatch",
+    "cancel_workflow_run": "workflow.dispatch",
     "read_repository_settings": "repository.settings.read",
     "update_repository_settings": "repository.settings.write",
     "read_branch_protection": "repository.settings.read",
@@ -79,6 +83,7 @@ TOOL_CAPABILITIES = {
     "delete_repository_ruleset": "repository.settings.write",
     "read_pages_configuration": "pages.read",
     "update_pages_configuration": "pages.write",
+    "disable_pages": "pages.write",
     "list_deployments": "deployments.read",
     "create_deployment": "deployments.write",
     "create_deployment_status": "deployments.write",
@@ -86,6 +91,7 @@ TOOL_CAPABILITIES = {
     "create_commit_status": "statuses.write",
     "list_collaborators": "collaborators.read",
     "update_collaborator_permission": "collaborators.manage",
+    "remove_collaborator": "collaborators.manage",
     "list_issues": "issues.read",
     "create_issue": "issues.write",
     "update_issue": "issues.write",
@@ -103,6 +109,7 @@ TOOL_CAPABILITIES = {
     "read_release": "releases.read",
     "create_release": "releases.write",
     "delete_release": "releases.write",
+    "update_release": "releases.write",
 }
 
 TOOL_REQUIRED_CAPABILITIES = {
@@ -119,6 +126,7 @@ TOOL_REQUIRED_CAPABILITIES = {
 TOOL_DECLARATIONS = [
     {"name": "repository_overview", "description": "Read repository identity, default branch, permissions, and visibility.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
     {"name": "list_repository_files", "description": "List safe repository files at a branch or commit. Requires repo.discover and repo.read. Secrets and generated paths are omitted.", "parameters": {"type": "OBJECT", "properties": {"ref": {"type": "STRING"}}, "required": ["ref"]}},
+    {"name": "list_branches", "description": "List repository branches and their current commit SHAs.", "parameters": {"type": "OBJECT", "properties": {"per_page": {"type": "INTEGER"}}, "required": []}},
     {"name": "read_repository_file", "description": "Read one safe text file from a branch or commit.", "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}, "ref": {"type": "STRING"}}, "required": ["path", "ref"]}},
     {"name": "create_task_branch", "description": "Create a new task branch from a base ref. Requires branch.create and repo.read. Never use main as a write target.", "parameters": {"type": "OBJECT", "properties": {"branch": {"type": "STRING"}, "base": {"type": "STRING"}}, "required": ["branch", "base"]}},
     {"name": "write_repository_file", "description": "Create or update a safe text file on a non-default task branch. Requires repo.write and repo.read; protected supervisor files additionally require supervisor.config.write.", "parameters": {"type": "OBJECT", "properties": {"path": {"type": "STRING"}, "branch": {"type": "STRING"}, "content": {"type": "STRING"}, "message": {"type": "STRING"}}, "required": ["path", "branch", "content", "message"]}},
@@ -128,12 +136,15 @@ TOOL_DECLARATIONS = [
     {"name": "read_pull_request", "description": "Read one pull request and its changed files.", "parameters": {"type": "OBJECT", "properties": {"number": {"type": "INTEGER"}}, "required": ["number"]}},
     {"name": "submit_pull_request_review", "description": "Submit an approve, request-changes, or comment review on a pull request.", "parameters": {"type": "OBJECT", "properties": {"number": {"type": "INTEGER"}, "event": {"type": "STRING", "enum": ["APPROVE", "REQUEST_CHANGES", "COMMENT"]}, "body": {"type": "STRING"}}, "required": ["number", "event", "body"]}},
     {"name": "create_pull_request_comment", "description": "Add a comment to a pull request conversation.", "parameters": {"type": "OBJECT", "properties": {"number": {"type": "INTEGER"}, "body": {"type": "STRING"}}, "required": ["number", "body"]}},
+    {"name": "update_pull_request", "description": "Update a pull request title, body, base branch, or open/closed state. Does not merge it.", "parameters": {"type": "OBJECT", "properties": {"number": {"type": "INTEGER"}, "fields": {"type": "OBJECT"}}, "required": ["number", "fields"]}},
     {"name": "create_pull_request", "description": "Create a pull request from a task branch. It is always created as a draft.", "parameters": {"type": "OBJECT", "properties": {"head": {"type": "STRING"}, "base": {"type": "STRING"}, "title": {"type": "STRING"}, "body": {"type": "STRING"}}, "required": ["head", "base", "title", "body"]}},
     {"name": "list_workflows", "description": "List repository GitHub Actions workflows.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
     {"name": "list_action_secrets", "description": "List repository Actions secret names and timestamps only; secret values are never returned.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
     {"name": "list_check_runs", "description": "List check runs for a commit, branch, or ref.", "parameters": {"type": "OBJECT", "properties": {"ref": {"type": "STRING"}}, "required": ["ref"]}},
     {"name": "list_workflow_runs", "description": "List recent GitHub Actions workflow runs.", "parameters": {"type": "OBJECT", "properties": {"branch": {"type": "STRING"}, "per_page": {"type": "INTEGER"}}, "required": ["branch"]}},
     {"name": "read_workflow_run", "description": "Read one workflow run and its job/check outcomes.", "parameters": {"type": "OBJECT", "properties": {"run_id": {"type": "INTEGER"}}, "required": ["run_id"]}},
+    {"name": "rerun_workflow", "description": "Re-run a completed GitHub Actions workflow run.", "parameters": {"type": "OBJECT", "properties": {"run_id": {"type": "INTEGER"}}, "required": ["run_id"]}},
+    {"name": "cancel_workflow_run", "description": "Cancel an in-progress GitHub Actions workflow run.", "parameters": {"type": "OBJECT", "properties": {"run_id": {"type": "INTEGER"}}, "required": ["run_id"]}},
     {"name": "dispatch_workflow", "description": "Dispatch an existing workflow on an explicitly named branch.", "parameters": {"type": "OBJECT", "properties": {"workflow_id": {"type": "STRING"}, "ref": {"type": "STRING"}, "inputs": {"type": "OBJECT"}}, "required": ["workflow_id", "ref"]}},
     {"name": "read_repository_settings", "description": "Read repository settings and effective App permissions.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
     {"name": "update_repository_settings", "description": "Update only explicitly allowed repository settings fields.", "parameters": {"type": "OBJECT", "properties": {"settings": {"type": "OBJECT"}}, "required": ["settings"]}},
@@ -145,6 +156,7 @@ TOOL_DECLARATIONS = [
     {"name": "update_repository_ruleset", "description": "Update an existing repository ruleset.", "parameters": {"type": "OBJECT", "properties": {"ruleset_id": {"type": "INTEGER"}, "ruleset": {"type": "OBJECT"}}, "required": ["ruleset_id", "ruleset"]}},
     {"name": "delete_repository_ruleset", "description": "Delete a repository ruleset by ID.", "parameters": {"type": "OBJECT", "properties": {"ruleset_id": {"type": "INTEGER"}}, "required": ["ruleset_id"]}},
     {"name": "read_pages_configuration", "description": "Read GitHub Pages configuration.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
+    {"name": "disable_pages", "description": "Disable GitHub Pages for this repository.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
     {"name": "update_pages_configuration", "description": "Update GitHub Pages build configuration.", "parameters": {"type": "OBJECT", "properties": {"configuration": {"type": "OBJECT"}}, "required": ["configuration"]}},
     {"name": "list_deployments", "description": "List repository deployments.", "parameters": {"type": "OBJECT", "properties": {"environment": {"type": "STRING"}}, "required": []}},
     {"name": "create_deployment", "description": "Create a deployment for an explicit ref and environment.", "parameters": {"type": "OBJECT", "properties": {"ref": {"type": "STRING"}, "environment": {"type": "STRING"}, "description": {"type": "STRING"}, "required_contexts": {"type": "ARRAY", "items": {"type": "STRING"}}}, "required": ["ref", "environment"]}},
@@ -152,11 +164,13 @@ TOOL_DECLARATIONS = [
     {"name": "list_commit_statuses", "description": "List commit status contexts for a ref.", "parameters": {"type": "OBJECT", "properties": {"ref": {"type": "STRING"}}, "required": ["ref"]}},
     {"name": "create_commit_status", "description": "Create a commit status context for a commit SHA.", "parameters": {"type": "OBJECT", "properties": {"sha": {"type": "STRING"}, "state": {"type": "STRING", "enum": ["error", "failure", "pending", "success"]}, "context": {"type": "STRING"}, "description": {"type": "STRING"}, "target_url": {"type": "STRING"}}, "required": ["sha", "state", "context"]}},
     {"name": "list_collaborators", "description": "List repository collaborators and their permission levels.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
+    {"name": "remove_collaborator", "description": "Remove a collaborator from the repository. The repository owner cannot be removed.", "parameters": {"type": "OBJECT", "properties": {"username": {"type": "STRING"}}, "required": ["username"]}},
     {"name": "update_collaborator_permission", "description": "Grant or change a collaborator's repository role. Never remove the repository owner.", "parameters": {"type": "OBJECT", "properties": {"username": {"type": "STRING"}, "permission": {"type": "STRING"}}, "required": ["username", "permission"]}},
     {"name": "list_issues", "description": "List repository issues (excluding pull requests).", "parameters": {"type": "OBJECT", "properties": {"state": {"type": "STRING"}}, "required": ["state"]}},
     {"name": "update_issue", "description": "Update an issue title, body, state, labels, or assignees.", "parameters": {"type": "OBJECT", "properties": {"number": {"type": "INTEGER"}, "fields": {"type": "OBJECT"}}, "required": ["number", "fields"]}},
     {"name": "list_releases", "description": "List repository releases.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
     {"name": "read_release", "description": "Read one release by ID.", "parameters": {"type": "OBJECT", "properties": {"release_id": {"type": "INTEGER"}}, "required": ["release_id"]}},
+    {"name": "update_release", "description": "Update release name, body, draft, prerelease, or latest status.", "parameters": {"type": "OBJECT", "properties": {"release_id": {"type": "INTEGER"}, "fields": {"type": "OBJECT"}}, "required": ["release_id", "fields"]}},
     {"name": "delete_release", "description": "Delete one release by ID. Does not delete its tag.", "parameters": {"type": "OBJECT", "properties": {"release_id": {"type": "INTEGER"}}, "required": ["release_id"]}},
     {"name": "list_repository_discussions", "description": "List repository discussions using the GitHub GraphQL API.", "parameters": {"type": "OBJECT", "properties": {"first": {"type": "INTEGER"}}, "required": []}},
     {"name": "list_discussion_categories", "description": "List discussion categories and their node IDs.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
@@ -294,6 +308,10 @@ class GitHubOperationBroker:
         if name == "repository_overview":
             result = self._call(capability, "GET", f"/repos/{self.repository}")
             return {key: result.get(key) for key in ("full_name", "private", "visibility", "default_branch", "archived", "disabled", "permissions")}
+        if name == "list_branches":
+            per_page = max(1, min(int(arguments.get("per_page", 100)), 100))
+            result = self._call(capability, "GET", f"/repos/{self.repository}/branches?per_page={per_page}")
+            return {"branches": [{k: b.get(k) for k in ("name", "protected", "commit")} for b in result]}
         if name == "list_repository_files":
             ref = str(arguments["ref"]).strip()
             if not ref or len(ref) > 200:
@@ -412,6 +430,16 @@ class GitHubOperationBroker:
             pr = self._call(capability, "GET", f"/repos/{self.repository}/pulls/{number}")
             files = self._call(capability, "GET", f"/repos/{self.repository}/pulls/{number}/files?per_page=100")
             return {"pull_request": pr, "files": files}
+        if name == "update_pull_request":
+            number = int(arguments["number"])
+            fields = arguments.get("fields")
+            allowed = {"title", "body", "state", "base", "maintainer_can_modify"}
+            if not isinstance(fields, dict) or not fields or set(fields) - allowed:
+                raise PermissionError("Only supported pull request fields may be updated.")
+            if "state" in fields and fields["state"] not in {"open", "closed"}:
+                raise ValueError("Pull request state must be open or closed; merge is not available.")
+            result = self._call(capability, "PATCH", f"/repos/{self.repository}/pulls/{number}", fields)
+            return {"number": result.get("number"), "state": result.get("state"), "draft": result.get("draft"), "html_url": result.get("html_url")}
         if name == "submit_pull_request_review":
             number = int(arguments["number"])
             event = str(arguments["event"])
@@ -460,6 +488,14 @@ class GitHubOperationBroker:
             run = self._call(capability, "GET", f"/repos/{self.repository}/actions/runs/{run_id}")
             jobs = self._call(capability, "GET", f"/repos/{self.repository}/actions/runs/{run_id}/jobs?per_page=100")
             return {"run": run, "jobs": jobs.get("jobs", [])}
+        if name == "rerun_workflow":
+            run_id = int(arguments["run_id"])
+            self._call(capability, "POST", f"/repos/{self.repository}/actions/runs/{run_id}/rerun")
+            return {"rerun_requested": True, "run_id": run_id}
+        if name == "cancel_workflow_run":
+            run_id = int(arguments["run_id"])
+            self._call(capability, "POST", f"/repos/{self.repository}/actions/runs/{run_id}/cancel")
+            return {"cancel_requested": True, "run_id": run_id}
         if name == "dispatch_workflow":
             workflow = str(arguments["workflow_id"]).strip()
             ref = str(arguments["ref"]).strip()
@@ -516,6 +552,9 @@ class GitHubOperationBroker:
             ruleset_id = int(arguments["ruleset_id"])
             self._call(capability, "DELETE", f"/repos/{self.repository}/rulesets/{ruleset_id}")
             return {"deleted_ruleset_id": ruleset_id}
+        if name == "disable_pages":
+            self._call(capability, "DELETE", f"/repos/{self.repository}/pages")
+            return {"pages_disabled": True}
         if name == "read_pages_configuration":
             return self._call(capability, "GET", f"/repos/{self.repository}/pages")
         if name == "update_pages_configuration":
@@ -571,6 +610,14 @@ class GitHubOperationBroker:
         if name == "list_collaborators":
             result = self._call(capability, "GET", f"/repos/{self.repository}/collaborators?per_page=100")
             return {"collaborators": [{k: c.get(k) for k in ("login", "permissions", "role_name")} for c in result]}
+        if name == "remove_collaborator":
+            username = str(arguments["username"]).strip()
+            if not re.fullmatch(r"[A-Za-z0-9-]{1,39}", username):
+                raise ValueError("A valid GitHub username is required.")
+            if username.lower() == self.owner.lower():
+                raise PermissionError("The repository owner cannot be removed.")
+            self._call(capability, "DELETE", f"/repos/{self.repository}/collaborators/{username}")
+            return {"removed": True, "username": username}
         if name == "update_collaborator_permission":
             username = str(arguments["username"]).strip()
             permission = str(arguments["permission"]).strip()
@@ -678,6 +725,14 @@ class GitHubOperationBroker:
         if name == "read_release":
             release_id = int(arguments["release_id"])
             return self._call(capability, "GET", f"/repos/{self.repository}/releases/{release_id}")
+        if name == "update_release":
+            release_id = int(arguments["release_id"])
+            fields = arguments.get("fields")
+            allowed = {"name", "body", "draft", "prerelease", "make_latest"}
+            if not isinstance(fields, dict) or not fields or set(fields) - allowed:
+                raise PermissionError("Only supported release fields may be updated.")
+            result = self._call(capability, "PATCH", f"/repos/{self.repository}/releases/{release_id}", fields)
+            return {"release_id": result.get("id"), "name": result.get("name"), "html_url": result.get("html_url")}
         if name == "delete_release":
             release_id = int(arguments["release_id"])
             self._call(capability, "DELETE", f"/repos/{self.repository}/releases/{release_id}")
