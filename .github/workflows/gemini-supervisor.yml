@@ -106,6 +106,21 @@ jobs:
               handle.write(f"token={token}\n")
           PY
 
+      - name: Commit local specialist changes and reconcile remote task-branch commits
+        if: env.SUPERVISOR_NO_CHANGES != 'true'
+        env:
+          SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
+        shell: bash
+        run: |
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "feat: implement Gemini Helium supervised task"
+          fi
+          git fetch origin "$SUPERVISOR_BRANCH"
+          if git show-ref --verify --quiet "refs/remotes/origin/$SUPERVISOR_BRANCH"; then
+            git rebase "origin/$SUPERVISOR_BRANCH"
+          fi
+
       - name: Publish the reviewed task branch
         if: env.SUPERVISOR_NO_CHANGES != 'true'
         env:
