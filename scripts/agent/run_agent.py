@@ -32,6 +32,18 @@ READABLE_ROOT_FILES = {"README.md", "AGENTS.md"} | ROOT_WRITABLE_FILES
 CHECKS = ("build", "lint", "typecheck", "test")
 USAGE: list[dict[str, Any]] = []
 ACTIVE_ROUTES: dict[str, ModelRoute] = {}
+READ_ONLY_TASK = False
+
+
+def plan_is_read_only(plan: str) -> bool:
+    """Recognize explicitly non-mutating task classes from the supervisor plan."""
+    try:
+        payload = json.loads(plan)
+    except (TypeError, json.JSONDecodeError):
+        return False
+    task_type = str(payload.get("task_type", "")).strip().lower().replace("-", "_")
+    markers = ("read_only", "readonly", "inspection", "proposal", "audit")
+    return any(marker in task_type for marker in markers)
 
 
 def record_usage(route: ModelRoute, response: Any) -> None:
@@ -337,6 +349,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
         "Follow AGENTS.md exactly. Use only the provided tools to inspect and edit files. "
         "Never request, search for, print, or infer API keys, secrets, credentials, deployment "
         "settings, database configuration, or GitHub workflow contents. Do not use shell commands. "
+        "You may read AGENTS.md and README.md; both are explicitly allowlisted. " 
         "Write only inside src/, tests/, public/, or approved root project files listed in AGENTS.md. Do not delete files. Make focused changes, "
         "add or update tests when appropriate, and run available checks. Do not claim a check passed "
         "unless run_check returned passed. If requirements are ambiguous, state the blocker rather "
@@ -355,7 +368,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
         response = client.chat.completions.create(
             model=route.model,
             messages=messages,
-            tools=TOOLS,
+            tools=[tool for tool in TOOLS if not (READ_ONLY_TASK and tool["function"]["name"] == "write_file")],
             tool_choice="auto",
             temperature=0.1,
             max_tokens=5000,
@@ -547,16 +560,31 @@ def main() -> int:
         )
         print(plan)
 
-    print("2/5 — Qwen3 Coder Plus: implementing through restricted file tools.")
+    global READ_ONLY_TASK
+    READ_ONLY_TASK = plan_is_read_only(plan)
+    if READ_ONLY_TASK:
+        print("2/5 — Read-only inspection mode: file-writing tools are disabled.")
+    else:
+        print("2/5 — Qwen3 Coder Plus: implementing through restricted file tools.")
     coder_summary = run_coder(task, plan)
     print(coder_summary)
 
     dependency_result = prepare_project_dependencies()
     checks = run_available_checks()
     checks.insert(0, {"check": "dependency installation", **dependency_result})
+    changed = changed_files()
+    if READ_ONLY_TASK:
+        if changed:
+            raise RuntimeError(
+                "Read-only task changed repository files: " + ", ".join(changed)
+            )
+        write_report(task, plan, coder_summary, checks, {}, [])
+        print("5/5 — Read-only inspection completed; no changes were expected or produced.")
+        return 0
+
     diff = get_diff()
     if not diff.strip():
-        raise RuntimeError("The agent produced no reviewable source changes.")
+        raise RuntimeError("The agent produced no reviewable source changes.");
 
     for repair_round in range(MAX_REPAIR_ROUNDS + 1):
         print("3/5 — Independent model reviews.")
