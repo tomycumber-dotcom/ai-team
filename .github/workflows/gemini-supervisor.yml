@@ -57,7 +57,6 @@ jobs:
       - name: Run Gemini Helium central orchestration
         env:
           TASK_TEXT: ${{ inputs.prompt }}
-          SUPERVISOR_MAINTENANCE_MODE: ${{ inputs.maintenance_mode }}
           GEMINI_MODEL: gemini-helium
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
