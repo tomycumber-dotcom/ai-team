@@ -1,0 +1,43 @@
+name: Supervisor Validation
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/scripts/supervisor.py"
+      - ".github/scripts/test_supervisor.py"
+      - ".github/workflows/gemini-supervisor.yml"
+      - ".github/workflows/supervisor-validation.yml"
+      - ".ai/SUPERVISOR_RULES.md"
+      - ".github/workflows/guard.yml"
+  push:
+    branches: [main]
+    paths:
+      - ".github/scripts/supervisor.py"
+      - ".github/scripts/test_supervisor.py"
+      - ".github/workflows/gemini-supervisor.yml"
+      - ".github/workflows/supervisor-validation.yml"
+      - ".ai/SUPERVISOR_RULES.md"
+      - ".github/workflows/guard.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compile supervisor
+        run: python -m py_compile .github/scripts/supervisor.py
+
+      - name: Run supervisor safety tests
+        run: python -m unittest discover -s .github/scripts -p "test_*.py" -v
