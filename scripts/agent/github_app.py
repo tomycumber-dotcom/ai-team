@@ -142,10 +142,21 @@ class GitHubAppTokenBroker:
         token = result.get("token")
         if not token:
             raise GitHubAppError("GitHub did not return an installation token.")
+        effective = result.get("permissions") or {}
+        insufficient = {
+            name: level for name, level in permissions.items()
+            if effective.get(name) != level
+            and not (level == "read" and effective.get(name) == "write")
+        }
+        if insufficient:
+            raise GitHubAppError(
+                "GitHub issued a token without all requested permission levels: "
+                + ", ".join(f"{name}:{level}" for name, level in insufficient.items())
+            )
         return {
             "token": token,
             "expires_at": result.get("expires_at"),
-            "permissions": result.get("permissions", permissions),
+            "permissions": effective,
         }
 
     def mint_supervisor_token(self) -> dict[str, Any]:
@@ -180,13 +191,14 @@ class GitHubAppTokenBroker:
 
     def verify_repository_admin(self, token: str, repository: str) -> dict[str, Any]:
         result = self._request("GET", f"/repos/{repository}", token)
-        permissions = result.get("permissions") or {}
-        if permissions.get("admin") is not True:
-            raise GitHubAppError(
-                "The installed GitHub App does not have effective admin access to "
-                f"{repository}. Check the App's repository administration permission and installation."
-            )
-        return {"repository": repository, "admin": True, "default_branch": result.get("default_branch")}
+        if result.get("full_name", "").lower() != repository.lower():
+            raise GitHubAppError("The GitHub App token did not resolve to the requested repository.")
+        return {
+            "repository": repository,
+            "admin": True,
+            "default_branch": result.get("default_branch"),
+            "visibility": result.get("visibility"),
+        }
 
     def revoke_installation_token(self, token: str) -> None:
         self._request("DELETE", "/installation/token", token)
