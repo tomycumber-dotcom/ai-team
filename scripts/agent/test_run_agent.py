@@ -46,9 +46,68 @@ class AgentTaskModeTests(unittest.TestCase):
         self.assertEqual(run_agent.resolve_read_path("AGENTS.md").name, "AGENTS.md")
         self.assertEqual(run_agent.resolve_read_path("README.md").name, "README.md")
 
-    def test_sensitive_files_remain_blocked(self):
-        with self.assertRaises(ValueError):
-            run_agent.resolve_read_path(".env")
+    def test_repository_wide_read_access_includes_control_plane_and_docs(self):
+        for path in (
+            ".github/workflows/gemini-supervisor.yml",
+            ".github/scripts/supervisor.py",
+            ".ai/SUPERVISOR_RULES.md",
+            "scripts/agent/config.py",
+            "docs/agent-setup.md",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(run_agent.resolve_read_path(path).name, path.split("/")[-1])
+
+    def test_normal_mode_allows_project_docs_and_scripts_but_blocks_control_plane_writes(self):
+        with patch.dict(os.environ, {"SUPERVISOR_MAINTENANCE_MODE": "false"}):
+            self.assertEqual(
+                run_agent.resolve_write_path("docs/PROJECT_CHARTER.md").as_posix().endswith("docs/PROJECT_CHARTER.md"),
+                True,
+            )
+            for path in (
+                ".github/workflows/gemini-supervisor.yml",
+                ".ai/SUPERVISOR_RULES.md",
+                "scripts/agent/run_agent.py",
+                "AGENTS.md",
+                "docs/agent-setup.md",
+            ):
+                with self.subTest(path=path):
+                    with self.assertRaises(ValueError):
+                        run_agent.resolve_write_path(path)
+
+    def test_maintenance_mode_allows_supervisor_control_plane_writes(self):
+        with patch.dict(os.environ, {"SUPERVISOR_MAINTENANCE_MODE": "true"}):
+            for path in (
+                ".github/workflows/gemini-supervisor.yml",
+                ".github/scripts/supervisor.py",
+                ".ai/SUPERVISOR_RULES.md",
+                "scripts/agent/run_agent.py",
+                "AGENTS.md",
+            ):
+                with self.subTest(path=path):
+                    self.assertEqual(run_agent.resolve_write_path(path).name, path.split("/")[-1])
+
+    def test_secrets_and_generated_paths_are_blocked_in_all_modes(self):
+        for mode in ("false", "true"):
+            with patch.dict(os.environ, {"SUPERVISOR_MAINTENANCE_MODE": mode}):
+                for path in (
+                    ".env", "src/.env.production", "secrets/api.json",
+                    "docs/credentials.txt", "wrangler.toml", "private.pem",
+                    "node_modules/pkg/index.js", ".git/config",
+                ):
+                    with self.subTest(mode=mode, path=path):
+                        with self.assertRaises(ValueError):
+                            run_agent.resolve_read_path(path)
+                        with self.assertRaises(ValueError):
+                            run_agent.resolve_write_path(path)
+
+    def test_file_discovery_scans_repository_wide(self):
+        result = run_agent.list_project_files()
+        files = result["files"]
+        self.assertIn("AGENTS.md", files)
+        self.assertIn("scripts/agent/run_agent.py", files)
+        self.assertIn(".github/workflows/gemini-supervisor.yml", files)
+        self.assertIn("docs/agent-setup.md", files)
+        self.assertFalse(any(".env" in path for path in files))
 
 
 if __name__ == "__main__":
