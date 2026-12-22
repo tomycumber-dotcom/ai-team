@@ -21,11 +21,14 @@ SUPERVISOR_CAPABILITIES = frozenset({
     "branch.create", "branch.update", "branch.delete",
     "pull_request.create", "pull_request.read", "pull_request.review",
     "checks.read", "checks.run",
-    "workflow.read", "workflow.dispatch",
+    "workflow.read", "workflow.dispatch", "actions.secrets.read",
     "repository.settings.read", "repository.settings.write", "supervisor.config.write",
     "collaborators.read", "collaborators.manage",
     "releases.read", "releases.write",
     "issues.read", "issues.write",
+    "deployments.read", "deployments.write",
+    "pages.read", "pages.write",
+    "statuses.read", "statuses.write",
 })
 
 # The supervisor can delegate any capability in its own installed permission ceiling.
