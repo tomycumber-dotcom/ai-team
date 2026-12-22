@@ -5,6 +5,8 @@ import unittest
 from unittest.mock import patch
 
 import supervisor_orchestrator as orchestrator
+from google.genai import types
+from github_tools import TOOL_DECLARATIONS
 
 
 class SupervisorAuthorityTests(unittest.TestCase):
@@ -37,6 +39,24 @@ class SupervisorAuthorityTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Gemini Helium is unavailable"):
                 orchestrator.build_plan("Inspect the repository.")
         gemini.assert_called_once()
+
+    def test_gemini_function_tool_catalogue_is_valid_google_genai_schema(self):
+        declarations = [*TOOL_DECLARATIONS, orchestrator.DELEGATE_DECLARATION]
+        tool = types.Tool(
+            function_declarations=[
+                types.FunctionDeclaration(
+                    name=item["name"],
+                    description=item["description"],
+                    parameters=item["parameters"],
+                )
+                for item in declarations
+            ]
+        )
+        self.assertGreater(len(tool.function_declarations), 20)
+        self.assertIn(
+            "delegate_specialist",
+            {item.name for item in tool.function_declarations},
+        )
 
     def test_transient_error_classifier(self):
         self.assertFalse(orchestrator.is_transient_provider_error(RuntimeError("invalid API key")))
