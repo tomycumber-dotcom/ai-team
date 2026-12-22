@@ -95,7 +95,7 @@ def parse_proposal(raw: str) -> dict[str, Any]:
     return {"summary": obj["summary"].strip(), "files": clean}
 
 def execution_report_path(task: str, run_id: str, attempt: str) -> str:
-    match = re.search(r"\\bTASK[_ -]?(\\d{3})\\b", task, re.IGNORECASE)
+    match = re.search(r"\bTASK[_ -]?(\d{3})\b", task, re.IGNORECASE)
     if match:
         return f"{REPORT_DIR}/TASK_{match.group(1)}_EXECUTION_REPORT.md"
     return f"{REPORT_DIR}/AUTO_TASK_{run_id}_ATTEMPT_{attempt}_EXECUTION_REPORT.md"
