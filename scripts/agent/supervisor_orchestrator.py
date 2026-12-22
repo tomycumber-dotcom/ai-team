@@ -92,6 +92,32 @@ TASK:
     return json.dumps(plan, ensure_ascii=False, indent=2)
 
 
+def write_failure_report(error: Exception) -> None:
+    report_path = os.environ.get("AGENT_REPORT_PATH", "").strip()
+    if not report_path:
+        return
+    task = os.environ.get("TASK_TEXT", "Unavailable")
+    report = (
+        "# Gemini Helium Central Supervisor — Failure Report\\n\\n"
+        "- Status: FAILED\\n"
+        "- Pull request: Not created\\n"
+        "- Merge: Not performed\\n\\n"
+        "## Task\\n\\n"
+        + task[:8000]
+        + "\\n\\n## Failure\\n\\n"
+        + f"{type(error).__name__}: {error}"[:4000]
+        + "\\n\\n## Recovery\\n\\n"
+        "Inspect the failed workflow logs, correct the reported blocker, and rerun the task.\\n"
+    )
+    target = Path(report_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(report, encoding="utf-8")
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as handle:
+            handle.write(report + "\\n")
+
+
 def main() -> int:
     task = required_env("TASK_TEXT")
     if len(task) > MAX_TASK_CHARS:
@@ -122,5 +148,9 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except Exception as exc:
+        try:
+            write_failure_report(exc)
+        except Exception as report_error:
+            print(f"Could not write failure report: {type(report_error).__name__}: {report_error}", file=sys.stderr)
         print(f"GEMINI HELIUM SUPERVISOR FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
         raise SystemExit(1)
