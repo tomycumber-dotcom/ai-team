@@ -29,12 +29,12 @@ class SupervisorSafetyTests(unittest.TestCase):
         first = '{"summary":"first","files":[{"path":"docs/a.md","content":"a"}]}'
         second = '{"summary":"second","files":[{"path":"docs/b.md","content":"b"}]}'
         with self.assertRaises(SupervisorError):
-            parse_proposal(first + "\\n" + second)
+            parse_proposal(first + "\n" + second)
 
     def test_rejects_trailing_non_json_content(self):
         payload = '{"summary":"valid","files":[{"path":"docs/a.md","content":"a"}]}'
         with self.assertRaises(SupervisorError):
-            parse_proposal(payload + "\\nAdditional commentary")
+            parse_proposal(payload + "\nAdditional commentary")
 
 
     def test_rejects_duplicate_paths(self):
