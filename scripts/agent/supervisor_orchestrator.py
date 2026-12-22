@@ -13,6 +13,7 @@ from pathlib import Path
 
 from control_plane import SupervisorControlPlane
 from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS
+from config import ROUTES
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -160,7 +161,7 @@ DELEGATE_DECLARATION = {
         "properties": {
             "agent_id": {"type": "STRING"},
             "role": {"type": "STRING", "enum": ["coder", "reviewer", "tester", "reader", "release_assistant"]},
-            "route": {"type": "STRING", "enum": ["coder", "architect", "code_reviewer", "ux_reviewer"]},
+            "route": {"type": "STRING", "enum": sorted(ROUTES.keys())},
             "task": {"type": "STRING"},
             "capabilities": {"type": "ARRAY", "items": {"type": "STRING"}},
             "ttl_seconds": {"type": "INTEGER"},
@@ -250,7 +251,7 @@ def run_delegated_specialist(
         raise ValueError("agent_id must be a short alphanumeric identifier.")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}", role):
         raise ValueError("Gemini must provide a short descriptive specialist role label.")
-    if route not in {"coder", "architect", "code_reviewer", "ux_reviewer"}:
+    if route not in ROUTES:
         raise PermissionError("Gemini selected a model route that is not configured.")
     if not subtask or len(subtask) > 6000:
         raise ValueError("A bounded specialist task of 1–6000 characters is required.")
