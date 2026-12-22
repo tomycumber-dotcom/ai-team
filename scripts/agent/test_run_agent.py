@@ -72,6 +72,9 @@ class AgentTaskModeTests(unittest.TestCase):
         self.assertEqual(result.get("requested_path"), "missing-file-for-read-contract-test.md")
         self.assertEqual(result.get("normalized_path"), "missing-file-for-read-contract-test.md")
 
+    def test_repository_read_preflight_passes_for_required_files(self):
+        run_agent.verify_repository_read_contract()
+
     def test_repository_wide_read_access_includes_control_plane_and_docs(self):
         for path in (
             ".github/workflows/gemini-supervisor.yml",
