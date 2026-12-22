@@ -19,6 +19,7 @@ MAX_TASK_CHARS = 8000
 MAX_PLAN_CHARS = 20000
 ORCHESTRATION_AUDIT: list[dict[str, object]] = []
 DELEGATION_COUNT = 0
+DELEGATED_ROLES: list[str] = []
 REMOTE_FILE_WRITES = 0
 
 
@@ -300,7 +301,6 @@ def run_delegated_specialist(
     ):
         env.pop(name, None)
     runner = ROOT / "scripts" / "agent" / "run_agent.py"
-    DELEGATION_COUNT += 1
     ORCHESTRATION_AUDIT.append({
         "event": "delegation_issued",
         "agent_id": agent_id,
@@ -331,9 +331,12 @@ def run_delegated_specialist(
             raise RuntimeError(f"Specialist {agent_id} failed with exit code {result.returncode}: {errors[-2000:]}")
         report = report_path.read_text(encoding="utf-8") if report_path.exists() else ""
         synchronize_task_branch(control_plane, agent_id)
+        DELEGATION_COUNT += 1
+        DELEGATED_ROLES.append(role)
         ORCHESTRATION_AUDIT.append({
             "event": "delegation_completed",
             "agent_id": agent_id,
+            "role": role,
             "grant_id": grant.grant_id,
             "changed_files": repository_changed_files(),
         })
@@ -456,12 +459,27 @@ Use tools until the work is actually complete. Then return a concise but detaile
             final_text = response.text or ""
             if not final_text.strip():
                 raise RuntimeError("Gemini Helium ended without a final execution report.")
+            code_changes = bool(repository_changed_files()) or REMOTE_FILE_WRITES > 0
+            missing_roles = []
+            if code_changes and "reviewer" not in DELEGATED_ROLES:
+                missing_roles.append(
+                    "delegate an independent reviewer (role=reviewer) with repo.discover, repo.read, and checks.read; have it call read_change_diff and inspect the actual branch changes"
+                )
+            if code_changes and "tester" not in DELEGATED_ROLES:
+                missing_roles.append(
+                    "delegate a tester (role=tester) with repo.discover, repo.read, checks.read, and checks.run; have it run the available checks and report skipped checks accurately"
+                )
             if DELEGATION_COUNT == 0:
+                missing_roles.append(
+                    "delegate at least one bounded specialist task; use a reader/reviewer for inspection-only tasks"
+                )
+            if missing_roles:
                 history.append(types.Content(
                     role="user",
                     parts=[types.Part.from_text(
-                        "You have not delegated any specialist work. Before finalizing, delegate at least one bounded task to a suitable specialist with the minimum capabilities. "
-                        "If this is a read-only task, use the reader or reviewer role. Then inspect the result and report."
+                        "Do not finalize yet. Required orchestration gates remain: "
+                        + "; ".join(missing_roles)
+                        + ". Select suitable configured specialist routes, grant only the required capabilities, inspect their reports, and then continue."
                     )],
                 ))
                 continue
