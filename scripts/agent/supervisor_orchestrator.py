@@ -255,6 +255,7 @@ def run_delegated_specialist(
     arguments: dict[str, object],
 ) -> dict[str, object]:
     """Launch one isolated specialist with only the supervisor-approved task grant."""
+    global DELEGATION_COUNT, LAST_REVIEWED_SHA, LAST_TESTED_SHA
     agent_id = str(arguments.get("agent_id", "")).strip()
     role = str(arguments.get("role", "")).strip()
     work_type = str(arguments.get("work_type", "")).strip()
@@ -282,7 +283,6 @@ def run_delegated_specialist(
     synchronize_task_branch(control_plane, agent_id + "-pre")
     before_agent_sha = current_head_sha()
     task_id = "TASK_" + os.environ.get("GITHUB_RUN_ID", "LOCAL") + "_" + uuid.uuid4().hex[:10]
-    global DELEGATION_COUNT
     grant = control_plane.delegate(
         task_id=task_id,
         agent_id=agent_id,
@@ -364,7 +364,6 @@ def run_delegated_specialist(
         report = report_path.read_text(encoding="utf-8") if report_path.exists() else ""
         synchronize_task_branch(control_plane, agent_id)
         after_agent_sha = current_head_sha()
-        global LAST_REVIEWED_SHA, LAST_TESTED_SHA
         if after_agent_sha != before_agent_sha:
             LAST_REVIEWED_SHA = None
             LAST_TESTED_SHA = None
