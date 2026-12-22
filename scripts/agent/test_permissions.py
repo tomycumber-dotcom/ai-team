@@ -189,7 +189,7 @@ class GitHubAppScopeTests(unittest.TestCase):
         ):
             result = broker.mint_supervisor_token()
         self.assertEqual(result["token"], "root")
-        self.assertIsNone(request.call_args.args[3])
+        self.assertEqual(request.call_args.args, ("POST", "/app/installations/456/access_tokens", "app-jwt"))
 
     def test_supervisor_token_reports_missing_installed_permission(self) -> None:
         broker = GitHubAppTokenBroker(
