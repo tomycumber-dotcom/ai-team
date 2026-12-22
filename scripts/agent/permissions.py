@@ -28,19 +28,28 @@ SUPERVISOR_CAPABILITIES = frozenset({
 
 DELEGABLE_CAPABILITIES = frozenset({
     "repo.discover", "repo.read", "repo.write",
-    "branch.create", "branch.update",
+    "branch.create", "branch.update", "pull_request.create",
     "pull_request.read", "pull_request.review",
-    "checks.read", "checks.run",
-    "workflow.read",
-    "issues.read", "issues.write",
+    "checks.read", "checks.run", "workflow.read",
+    "issues.read", "issues.write", "releases.read",
 })
 
 ROLE_CAPABILITIES = {
     "reader": frozenset({"repo.discover", "repo.read"}),
-    "coder": frozenset({"repo.discover", "repo.read", "repo.write", "checks.read", "checks.run"}),
-    "reviewer": frozenset({"repo.discover", "repo.read", "pull_request.read", "pull_request.review", "checks.read"}),
-    "tester": frozenset({"repo.discover", "repo.read", "checks.read", "checks.run"}),
-    "release_assistant": frozenset({"repo.discover", "repo.read", "branch.create", "pull_request.read", "releases.read"}),
+    "coder": frozenset({
+        "repo.discover", "repo.read", "repo.write", "branch.create", "branch.update",
+        "pull_request.create", "pull_request.read", "checks.read", "checks.run", "workflow.read",
+        "issues.read", "issues.write",
+    }),
+    "reviewer": frozenset({
+        "repo.discover", "repo.read", "pull_request.read", "pull_request.review",
+        "checks.read", "workflow.read", "issues.read",
+    }),
+    "tester": frozenset({"repo.discover", "repo.read", "checks.read", "checks.run", "workflow.read"}),
+    "release_assistant": frozenset({
+        "repo.discover", "repo.read", "branch.create", "pull_request.read",
+        "pull_request.create", "releases.read",
+    }),
 }
 
 
