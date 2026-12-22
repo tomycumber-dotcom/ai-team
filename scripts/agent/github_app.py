@@ -160,7 +160,6 @@ class GitHubAppTokenBroker:
         insufficient = {
             name: level for name, level in permissions.items()
             if effective.get(name) != level
-            and not (level == "read" and effective.get(name) == "write")
         }
         if insufficient:
             try:
