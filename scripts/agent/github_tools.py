@@ -224,6 +224,7 @@ class GitHubOperationBroker:
         repository: str | None = None,
         token: str | None = None,
         granted_capabilities: set[str] | frozenset[str] | None = None,
+        allowed_branch: str | None = None,
     ) -> None:
         self.control_plane = control_plane
         self.repository = repository or (control_plane.repository if control_plane else "")
@@ -232,8 +233,9 @@ class GitHubOperationBroker:
         self.owner, self.name = self.repository.split("/", 1)
         self.token = token
         self.granted_capabilities = frozenset(granted_capabilities or ())
-        if control_plane is None and (not token or not self.granted_capabilities):
-            raise ValueError("A delegated GitHub token and capability grant are required.")
+        self.allowed_branch = allowed_branch
+        if control_plane is None and (not token or not self.granted_capabilities or not allowed_branch):
+            raise ValueError("A delegated GitHub token, capability grant, and task branch are required.")
 
     def _call(self, capability: str, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         if capability not in SUPERVISOR_CAPABILITIES:
@@ -349,6 +351,8 @@ class GitHubOperationBroker:
             base = str(arguments["base"]).strip()
             if branch == "main" or branch.startswith("main/") or not re.fullmatch(r"[A-Za-z0-9._/-]{1,180}", branch):
                 raise PermissionError("A unique non-main task branch name is required.")
+            if self.allowed_branch and branch != self.allowed_branch:
+                raise PermissionError("This workflow may create or use only its assigned task branch.")
             if base == "main" and branch == "main":
                 raise PermissionError("Direct main writes are forbidden.")
             if not re.fullmatch(r"[A-Za-z0-9._/-]{1,180}", base):
@@ -373,6 +377,8 @@ class GitHubOperationBroker:
             repo_info = self._call("repo.read", "GET", f"/repos/{self.repository}")
             if branch == repo_info.get("default_branch"):
                 raise PermissionError("Direct writes to the repository default branch are forbidden.")
+            if self.allowed_branch and branch != self.allowed_branch:
+                raise PermissionError("Specialists may write files only on the supervisor-assigned task branch.")
             content = str(arguments["content"])
             if len(content.encode("utf-8")) > MAX_WRITE_BYTES:
                 raise ValueError("File exceeds the supervisor write limit.")
@@ -397,6 +403,8 @@ class GitHubOperationBroker:
             repo_info = self._call("repo.read", "GET", f"/repos/{self.repository}")
             if branch == repo_info.get("default_branch"):
                 raise PermissionError("Deleting files from the repository default branch is forbidden.")
+            if self.allowed_branch and branch != self.allowed_branch:
+                raise PermissionError("Specialists may delete files only on the supervisor-assigned task branch.")
             protected = (
                 path in {"AGENTS.md", "docs/agent-setup.md"}
                 or any(path == prefix or path.startswith(prefix + "/") for prefix in (".github", ".ai", "scripts/agent"))
@@ -414,6 +422,8 @@ class GitHubOperationBroker:
             branch = str(arguments["branch"]).strip()
             if not re.fullmatch(r"[A-Za-z0-9._/-]{1,180}", branch) or branch in {"main", "master"}:
                 raise PermissionError("The default branch cannot be deleted.")
+            if self.allowed_branch and branch == self.allowed_branch:
+                raise PermissionError("The active task branch cannot be deleted before publication.")
             repo_info = self._call("repo.read", "GET", f"/repos/{self.repository}")
             if branch == repo_info.get("default_branch"):
                 raise PermissionError("The repository default branch cannot be deleted.")
@@ -460,6 +470,8 @@ class GitHubOperationBroker:
             head, base = str(arguments["head"]), str(arguments["base"])
             if not head or not base or base == head:
                 raise ValueError("Distinct head and base branches are required.")
+            if self.allowed_branch and head == self.allowed_branch:
+                raise PermissionError("The workflow creates the draft PR for its assigned task branch after checks.")
             result = self._call(capability, "POST", f"/repos/{self.repository}/pulls", {"head": head, "base": base, "title": str(arguments["title"])[:240], "body": str(arguments["body"])[:60000], "draft": True})
             return {"number": result.get("number"), "url": result.get("html_url"), "draft": result.get("draft")}
         if name == "list_workflows":
