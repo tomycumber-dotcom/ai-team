@@ -208,7 +208,7 @@ class GitHubOperationBroker:
             ref = str(arguments["ref"]).strip()
             if not ref or len(ref) > 200:
                 raise ValueError("A valid ref is required.")
-            result = self._call(capability, "GET", f"/repos/{self.repository}/git/trees/{ref}?recursive=1")
+            result = self._call(capability, "GET", f"/repos/{self.repository}/git/trees/{quote(ref, safe='')}?recursive=1")
             files = [
                 item["path"] for item in result.get("tree", [])
                 if item.get("type") == "blob"
@@ -247,8 +247,11 @@ class GitHubOperationBroker:
             if protected and self.control_plane is None and "supervisor.config.write" not in self.granted_capabilities:
                 raise PermissionError("Protected supervisor files require the separately delegated supervisor.config.write capability.")
             branch = str(arguments["branch"]).strip()
-            if branch == "main" or branch.startswith("main/"):
-                raise PermissionError("Direct writes to main are forbidden.")
+            if not re.fullmatch(r"[A-Za-z0-9._/-]{1,180}", branch):
+                raise ValueError("A valid task branch name is required.")
+            repo_info = self._call("repo.read", "GET", f"/repos/{self.repository}")
+            if branch == repo_info.get("default_branch"):
+                raise PermissionError("Direct writes to the repository default branch are forbidden.")
             content = str(arguments["content"])
             if len(content.encode("utf-8")) > MAX_WRITE_BYTES:
                 raise ValueError("File exceeds the supervisor write limit.")
@@ -266,8 +269,17 @@ class GitHubOperationBroker:
         if name == "delete_repository_file":
             path = safe_repo_path(str(arguments["path"]))
             branch = str(arguments["branch"]).strip()
-            if branch in {"main", "master"}:
-                raise PermissionError("Deleting files from a protected default branch is forbidden.")
+            if not re.fullmatch(r"[A-Za-z0-9._/-]{1,180}", branch):
+                raise ValueError("A valid task branch name is required.")
+            repo_info = self._call("repo.read", "GET", f"/repos/{self.repository}")
+            if branch == repo_info.get("default_branch"):
+                raise PermissionError("Deleting files from the repository default branch is forbidden.")
+            protected = (
+                path in {"AGENTS.md", "docs/agent-setup.md"}
+                or any(path == prefix or path.startswith(prefix + "/") for prefix in (".github", ".ai", "scripts/agent"))
+            )
+            if protected and self.control_plane is None and "supervisor.config.write" not in self.granted_capabilities:
+                raise PermissionError("Protected supervisor files require supervisor.config.write.")
             current = self._call("repo.read", "GET", f"/repos/{self.repository}/contents/{quote(path, safe='/')}?ref={quote(branch, safe='')}")
             result = self._call(capability, "DELETE", f"/repos/{self.repository}/contents/{quote(path, safe='/')}", {
                 "message": str(arguments["message"])[:200],
@@ -304,7 +316,7 @@ class GitHubOperationBroker:
         if name == "list_workflow_runs":
             branch = str(arguments["branch"]).strip()
             per_page = max(1, min(int(arguments.get("per_page", 20)), 100))
-            result = self._call(capability, "GET", f"/repos/{self.repository}/actions/runs?branch={branch}&per_page={per_page}")
+            result = self._call(capability, "GET", f"/repos/{self.repository}/actions/runs?branch={quote(branch, safe='')}&per_page={per_page}")
             return {"workflow_runs": [{k: r.get(k) for k in ("id", "name", "event", "status", "conclusion", "head_branch", "head_sha", "html_url", "created_at", "updated_at")} for r in result.get("workflow_runs", [])]}
         if name == "read_workflow_run":
             run_id = int(arguments["run_id"])
