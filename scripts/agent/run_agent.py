@@ -664,26 +664,48 @@ def git_output(*args: str) -> str:
 
 
 def changed_files() -> list[str]:
+    paths: set[str] = set()
+    for args in (
+        ("diff", "--name-only", "origin/main...HEAD"),
+        ("diff", "--cached", "--name-only"),
+        ("diff", "--name-only"),
+    ):
+        try:
+            paths.update(name for name in git_output(*args).splitlines() if name)
+        except RuntimeError:
+            pass
     output = git_output("status", "--porcelain", "--untracked-files=all")
-    paths = []
     for line in output.splitlines():
-        path = line[3:].strip()
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        paths.append(path)
-    return sorted(set(paths))
+        name = line[3:].strip()
+        if " -> " in name:
+            name = name.split(" -> ", 1)[1]
+        if name:
+            paths.add(name)
+    return sorted(paths)
 
 
 def get_diff() -> str:
-    diff = git_output("diff", "--no-ext-diff")
+    parts = []
+    for args in (
+        ("diff", "--no-ext-diff", "origin/main...HEAD"),
+        ("diff", "--cached", "--no-ext-diff"),
+        ("diff", "--no-ext-diff"),
+    ):
+        try:
+            value = git_output(*args)
+            if value:
+                parts.append(value)
+        except RuntimeError:
+            pass
+    diff = "\\n\\n".join(parts)
     untracked = git_output("ls-files", "--others", "--exclude-standard").splitlines()
     blocks = []
     for name in untracked:
         target = resolve_read_path(name)
         if target.is_file() and target.stat().st_size <= MAX_FILE_BYTES:
-            blocks.append(f"NEW FILE: {name}\n" + target.read_text(encoding="utf-8"))
+            blocks.append(f"NEW FILE: {name}\\n" + target.read_text(encoding="utf-8"))
     if blocks:
-        diff = (diff + "\n\n" + "\n\n".join(blocks)).strip()
+        diff = (diff + "\\n\\n" + "\\n\\n".join(blocks)).strip()
     return diff[:MAX_REVIEW_DIFF_CHARS]
 
 
