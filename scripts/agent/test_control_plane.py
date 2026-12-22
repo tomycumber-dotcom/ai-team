@@ -14,7 +14,14 @@ class FakeGitHubBroker:
         self.revoked = []
 
     def mint_supervisor_token(self):
-        return {"token": "root-token", "expires_at": "later", "permissions": {"administration": "write"}}
+        return {
+            "token": "root-token",
+            "expires_at": "later",
+            "permissions": {
+                "administration": "write", "contents": "write",
+                "pull_requests": "write", "actions": "write", "workflows": "write",
+            },
+        }
 
     def verify_repository_admin(self, token, repository):
         if token != "root-token":
