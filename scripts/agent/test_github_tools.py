@@ -1,0 +1,57 @@
+"""Safety and capability-filtering tests for delegated GitHub operations."""
+from __future__ import annotations
+
+import unittest
+from unittest.mock import Mock
+
+from github_tools import GitHubOperationBroker, openai_tool_declarations, safe_repo_path
+
+
+class GitHubToolSafetyTests(unittest.TestCase):
+    def test_safe_paths_accept_repository_relative_source(self):
+        self.assertEqual(safe_repo_path("src/app/main.ts"), "src/app/main.ts")
+
+    def test_safe_paths_reject_traversal_and_absolute_paths(self):
+        for value in ("../secrets.txt", "/etc/passwd", "src/../../secret", "src//file.ts"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                safe_repo_path(value)
+
+    def test_safe_paths_reject_secret_and_generated_paths(self):
+        for value in (".env", ".env.production", "keys/app.pem", "node_modules/pkg/a.js", ".git/config"):
+            with self.subTest(value=value), self.assertRaises(PermissionError):
+                safe_repo_path(value)
+
+    def test_delegated_catalogue_contains_only_granted_capabilities(self):
+        tools = openai_tool_declarations({"repo.read", "pull_request.read"})
+        names = {item["function"]["name"] for item in tools}
+        self.assertIn("read_repository_file", names)
+        self.assertIn("list_pull_requests", names)
+        self.assertNotIn("write_repository_file", names)
+        self.assertNotIn("update_repository_settings", names)
+        self.assertNotIn("update_branch_protection", names)
+
+    def test_delegated_broker_rejects_ungranted_operation(self):
+        broker = GitHubOperationBroker(
+            repository="owner/repo",
+            token="scoped-token",
+            granted_capabilities={"repo.read"},
+        )
+        with self.assertRaises(PermissionError):
+            broker.execute("write_repository_file", {
+                "path": "src/a.py", "branch": "task/x", "content": "x", "message": "x"
+            })
+
+    def test_delegated_broker_rejects_direct_main_write(self):
+        broker = GitHubOperationBroker(
+            repository="owner/repo",
+            token="scoped-token",
+            granted_capabilities={"repo.write"},
+        )
+        with self.assertRaises(PermissionError):
+            broker.execute("write_repository_file", {
+                "path": "src/a.py", "branch": "main", "content": "x", "message": "x"
+            })
+
+
+if __name__ == "__main__":
+    unittest.main()
