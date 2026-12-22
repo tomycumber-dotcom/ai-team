@@ -131,15 +131,29 @@ def main() -> int:
     env["TASK_TEXT"] = task
     runner = ROOT / "scripts" / "agent" / "run_agent.py"
     print("STAGE 2/2 — Dispatching to specialist coding and review pipeline.")
-    result = subprocess.run(
-        [sys.executable, str(runner)],
-        cwd=ROOT,
-        env=env,
-        check=False,
-        timeout=40 * 60,
-    )
+    try:
+        result = subprocess.run(
+            [sys.executable, str(runner)],
+            cwd=ROOT,
+            env=env,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=40 * 60,
+        )
+    except subprocess.TimeoutExpired as exc:
+        output = (exc.stdout or "") + "\\n" + (exc.stderr or "")
+        raise RuntimeError("Specialist pipeline timed out after 40 minutes.\\n" + output[-6000:]) from exc
+    if result.stdout:
+        print(result.stdout, end="" if result.stdout.endswith("\\n") else "\\n")
+    if result.stderr:
+        print(result.stderr, file=sys.stderr, end="" if result.stderr.endswith("\\n") else "\\n")
     if result.returncode:
-        raise RuntimeError(f"Specialist pipeline failed with exit code {result.returncode}.")
+        details = ((result.stdout or "") + "\\n" + (result.stderr or "")).strip()
+        raise RuntimeError(
+            f"Specialist pipeline failed with exit code {result.returncode}.\\n"
+            + details[-6000:]
+        )
     print("ORCHESTRATION COMPLETE — specialist pipeline finished; inspect its report and PR checks.")
     return 0
 
