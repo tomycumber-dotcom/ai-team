@@ -5,7 +5,8 @@ import unittest
 from unittest.mock import patch
 
 from permissions import PermissionBroker
-from github_app import GitHubAppTokenBroker
+from github_app import GitHubAppTokenBroker, CAPABILITY_TO_APP_PERMISSION, LOCAL_ONLY_CAPABILITIES
+from permissions import SUPERVISOR_CAPABILITIES
 
 
 class PermissionBrokerTests(unittest.TestCase):
@@ -121,6 +122,12 @@ class PermissionBrokerTests(unittest.TestCase):
 
 
 class GitHubAppScopeTests(unittest.TestCase):
+    def test_every_supervisor_capability_has_a_github_permission_mapping_or_local_executor(self) -> None:
+        self.assertEqual(
+            SUPERVISOR_CAPABILITIES - set(CAPABILITY_TO_APP_PERMISSION) - LOCAL_ONLY_CAPABILITIES,
+            frozenset(),
+        )
+
     def test_capability_scope_is_minimal_and_merged(self) -> None:
         broker = GitHubAppTokenBroker(
             app_id="123",
