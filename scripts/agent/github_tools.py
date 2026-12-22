@@ -374,11 +374,11 @@ class GitHubOperationBroker:
                 raise ValueError("A valid task branch name is required.")
             if branch in {"main", "master"}:
                 raise PermissionError("Direct writes to the default branch are forbidden.")
+            if self.allowed_branch and branch != self.allowed_branch:
+                raise PermissionError("Specialists may write files only on the supervisor-assigned task branch.")
             repo_info = self._call("repo.read", "GET", f"/repos/{self.repository}")
             if branch == repo_info.get("default_branch"):
                 raise PermissionError("Direct writes to the repository default branch are forbidden.")
-            if self.allowed_branch and branch != self.allowed_branch:
-                raise PermissionError("Specialists may write files only on the supervisor-assigned task branch.")
             content = str(arguments["content"])
             if len(content.encode("utf-8")) > MAX_WRITE_BYTES:
                 raise ValueError("File exceeds the supervisor write limit.")
@@ -400,11 +400,11 @@ class GitHubOperationBroker:
                 raise ValueError("A valid task branch name is required.")
             if branch in {"main", "master"}:
                 raise PermissionError("Deleting files from the default branch is forbidden.")
+            if self.allowed_branch and branch != self.allowed_branch:
+                raise PermissionError("Specialists may delete files only on the supervisor-assigned task branch.")
             repo_info = self._call("repo.read", "GET", f"/repos/{self.repository}")
             if branch == repo_info.get("default_branch"):
                 raise PermissionError("Deleting files from the repository default branch is forbidden.")
-            if self.allowed_branch and branch != self.allowed_branch:
-                raise PermissionError("Specialists may delete files only on the supervisor-assigned task branch.")
             protected = (
                 path in {"AGENTS.md", "docs/agent-setup.md"}
                 or any(path == prefix or path.startswith(prefix + "/") for prefix in (".github", ".ai", "scripts/agent"))
