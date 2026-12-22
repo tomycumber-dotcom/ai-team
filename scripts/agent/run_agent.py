@@ -48,6 +48,14 @@ def plan_is_read_only(plan: str) -> bool:
     return any(marker in task_type for marker in markers)
 
 
+def mark_read_only_completion() -> None:
+    """Tell later workflow steps that a successful read-only run has no PR to publish."""
+    env_path = os.environ.get("GITHUB_ENV", "").strip()
+    if env_path:
+        with open(env_path, "a", encoding="utf-8") as handle:
+            handle.write("SUPERVISOR_NO_CHANGES=true\n")
+
+
 def record_usage(route: ModelRoute, response: Any) -> None:
     usage = getattr(response, "usage", None)
     if usage is None:
