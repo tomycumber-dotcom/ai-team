@@ -97,7 +97,7 @@ class PermissionBrokerTests(unittest.TestCase):
                 task_id="TASK_105",
                 agent_id="reader",
                 role="reader",
-                capabilities={"repository.settings.write"},
+                capabilities={"repository.destroy_everything"},
             )
 
     def test_audit_records_grant_and_revocation(self) -> None:
