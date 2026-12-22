@@ -31,8 +31,11 @@ MAX_WRITE_BYTES = 120_000
 
 
 def safe_repo_path(value: str) -> str:
-    path = value.strip().replace("\\", "/").strip("/")
-    if not path or path.startswith("/") or any(part in {"", ".", ".."} for part in path.split("/")):
+    raw = value.strip().replace("\\", "/")
+    if raw.startswith("/") or re.match(r"^[A-Za-z]:/", raw):
+        raise ValueError("Absolute paths are not allowed.")
+    path = raw
+    if not path or any(part in {"", ".", ".."} for part in path.split("/")):
         raise ValueError("A normalized repository-relative path is required.")
     parts = path.split("/")
     name = parts[-1].lower()
@@ -171,6 +174,8 @@ class GitHubOperationBroker:
         capability = TOOL_CAPABILITIES.get(name)
         if capability is None:
             raise PermissionError("Unknown GitHub operation.")
+        if self.control_plane is None and capability not in self.granted_capabilities:
+            raise PermissionError(f"Delegated task grant does not authorize {capability}.")
         if name == "repository_overview":
             result = self._call(capability, "GET", f"/repos/{self.repository}")
             return {key: result.get(key) for key in ("full_name", "private", "visibility", "default_branch", "archived", "disabled", "permissions")}
