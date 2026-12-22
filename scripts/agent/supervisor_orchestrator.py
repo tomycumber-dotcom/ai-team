@@ -142,16 +142,16 @@ def main() -> int:
             timeout=40 * 60,
         )
     except subprocess.TimeoutExpired as exc:
-        output = (exc.stdout or "") + "\\n" + (exc.stderr or "")
-        raise RuntimeError("Specialist pipeline timed out after 40 minutes.\\n" + output[-6000:]) from exc
+        output = (exc.stdout or "") + "\n" + (exc.stderr or "")
+        raise RuntimeError("Specialist pipeline timed out after 40 minutes.\n" + output[-6000:]) from exc
     if result.stdout:
-        print(result.stdout, end="" if result.stdout.endswith("\\n") else "\\n")
+        print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
     if result.stderr:
-        print(result.stderr, file=sys.stderr, end="" if result.stderr.endswith("\\n") else "\\n")
+        print(result.stderr, file=sys.stderr, end="" if result.stderr.endswith("\n") else "\n")
     if result.returncode:
-        details = ((result.stdout or "") + "\\n" + (result.stderr or "")).strip()
+        details = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
         raise RuntimeError(
-            f"Specialist pipeline failed with exit code {result.returncode}.\\n"
+            f"Specialist pipeline failed with exit code {result.returncode}.\n"
             + details[-6000:]
         )
     print("ORCHESTRATION COMPLETE — specialist pipeline finished; inspect its report and PR checks.")
