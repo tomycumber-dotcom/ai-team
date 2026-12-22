@@ -1,6 +1,6 @@
 import unittest
 
-from supervisor import SupervisorError, parse_proposal, safe_path
+from supervisor import SupervisorError, execution_report_path, parse_proposal, safe_path
 
 
 class SupervisorSafetyTests(unittest.TestCase):
@@ -51,6 +51,19 @@ class SupervisorSafetyTests(unittest.TestCase):
         }
         with self.assertRaises(SupervisorError):
             parse_proposal(__import__("json").dumps(payload))
+
+
+    def test_task_id_uses_stable_execution_report_name(self):
+        self.assertEqual(
+            execution_report_path("Execute TASK_001: project charter", "123", "1"),
+            "docs/reports/TASK_001_EXECUTION_REPORT.md",
+        )
+
+    def test_non_task_run_uses_unique_execution_report_name(self):
+        self.assertEqual(
+            execution_report_path("Run a general smoke test", "123", "2"),
+            "docs/reports/AUTO_TASK_123_ATTEMPT_2_EXECUTION_REPORT.md",
+        )
 
 
 if __name__ == "__main__":
