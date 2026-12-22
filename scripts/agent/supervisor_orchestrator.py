@@ -240,8 +240,6 @@ def run_delegated_specialist(
     arguments: dict[str, object],
 ) -> dict[str, object]:
     """Launch one isolated specialist with only the supervisor-approved task grant."""
-    from permissions import ROLE_CAPABILITIES
-
     agent_id = str(arguments.get("agent_id", "")).strip()
     role = str(arguments.get("role", "")).strip()
     route = str(arguments.get("route", "")).strip()
@@ -249,8 +247,8 @@ def run_delegated_specialist(
     raw_capabilities = arguments.get("capabilities", [])
     if not agent_id or len(agent_id) > 80 or not agent_id.replace("-", "").replace("_", "").isalnum():
         raise ValueError("agent_id must be a short alphanumeric identifier.")
-    if role not in ROLE_CAPABILITIES:
-        raise PermissionError("Gemini selected an unsupported specialist role.")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}", role):
+        raise ValueError("Gemini must provide a short descriptive specialist role label.")
     if route not in {"coder", "architect", "code_reviewer", "ux_reviewer"}:
         raise PermissionError("Gemini selected a model route that is not configured.")
     if not subtask or len(subtask) > 6000:
@@ -284,7 +282,11 @@ def run_delegated_specialist(
         "DELEGATED_SPECIALIST_MODE": "true",
         "SUPERVISOR_PLAN": json.dumps({
             "objective": subtask[:500],
-            "task_type": "inspection" if role in {"reader", "reviewer"} else "testing" if role == "tester" else "implementation",
+            "task_type": (
+                "inspection" if not ({"repo.write", "repo.delete_file", "supervisor.config.write", "branch.create", "branch.update", "branch.delete"} & capabilities)
+                else "testing" if "checks.run" in capabilities and not ({"repo.write", "repo.delete_file"} & capabilities)
+                else "implementation"
+            ),
             "implementation_plan": ["Execute only the assigned subtask."],
             "acceptance_criteria": ["Report actual results and changed files."],
             "likely_files": [],
