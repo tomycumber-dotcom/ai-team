@@ -158,7 +158,7 @@ def ask_gemini(task: str, rules: str, paths: list[str], context: list[dict[str, 
 {json.dumps(context, ensure_ascii=False)}
 
 أخرج استجابة واحدة فقط مطابقة تمامًا لمخطط JSON البنيوي المحدد في إعدادات الطلب. لا تضف Markdown أو شروحًا أو نصًا خارج كائن JSON.
-أعد الملفات كاملة. لا تقترح حذف ملفات أو أوامر shell أو Git. لا تعدّل .github أو .ai أو docs/reports. لا تضع أسرارًا أو مفاتيح. لا تدّعِ تنفيذ اختبارات. لا تقترح إلا الملفات الضرورية. عند صيانة المشرف نفسه، يسمح فقط بتعديل .github/scripts/supervisor.py و.github/scripts/test_supervisor.py؛ ملف .ai/SUPERVISOR_RULES.md وملفات workflow سياق للقراءة فقط. لا تعدّل أي ملف آخر داخل .github أو .ai.
+أعد الملفات كاملة. لا تقترح حذف ملفات أو أوامر shell أو Git. لا تعدّل docs/reports أو تضع أسرارًا أو مفاتيح أو تدّعي تنفيذ اختبارات. لا تقترح إلا الملفات الضرورية. تبقى جميع ملفات .github و.ai محمية، والاستثناء الوحيد في مهام صيانة المشرف هو السماح بتعديل .github/scripts/supervisor.py و.github/scripts/test_supervisor.py فقط؛ ملف .ai/SUPERVISOR_RULES.md وملفات workflow للقراءة فقط.
 """
     # Enforce the output contract at the API boundary instead of relying on
     # prompt wording alone. This prevents multiple top-level JSON documents
