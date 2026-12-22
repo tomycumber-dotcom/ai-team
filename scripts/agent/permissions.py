@@ -5,13 +5,15 @@ performed by the supervisor's broker after validating one of these short-lived g
 """
 from __future__ import annotations
 
+import base64
 import hashlib
-import hmac
 import json
 import secrets
 import time
 from dataclasses import dataclass
 from typing import Iterable
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 
 SUPERVISOR_CAPABILITIES = frozenset({
@@ -80,14 +82,37 @@ class PermissionBroker:
     def __init__(self, signing_key: str, *, supervisor_id: str = "gemini-helium") -> None:
         if len(signing_key) < 32:
             raise ValueError("PERMISSION_SIGNING_KEY must contain at least 32 characters.")
-        self._key = signing_key.encode("utf-8")
+        seed = hashlib.sha256(signing_key.encode("utf-8")).digest()
+        self._private_key = Ed25519PrivateKey.from_private_bytes(seed)
+        self._public_key = self._private_key.public_key()
         self.supervisor_id = supervisor_id
         self._revoked: set[str] = set()
         self.audit: list[dict[str, object]] = []
 
+    @property
+    def public_key(self) -> str:
+        raw = self._public_key.public_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PublicFormat.Raw,
+        )
+        return base64.urlsafe_b64encode(raw).decode("ascii")
+
     def _signature(self, payload: dict[str, object]) -> str:
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        return hmac.new(self._key, encoded, hashlib.sha256).hexdigest()
+        signature = self._private_key.sign(encoded)
+        return base64.urlsafe_b64encode(signature).decode("ascii")
+
+    @staticmethod
+    def verify_signature(grant: TaskGrant, public_key: str) -> bool:
+        payload = grant.public_record()
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        try:
+            key_bytes = base64.urlsafe_b64decode(public_key.encode("ascii"))
+            signature = base64.urlsafe_b64decode(grant.signature.encode("ascii"))
+            Ed25519PublicKey.from_public_bytes(key_bytes).verify(signature, encoded)
+            return True
+        except Exception:
+            return False
 
     def issue(
         self,
@@ -142,7 +167,7 @@ class PermissionBroker:
         }
         valid = (
             grant.grant_id not in self._revoked
-            and hmac.compare_digest(grant.signature, self._signature(payload))
+            and self.verify_signature(grant, self.public_key)
             and grant.agent_id == agent_id
             and int(time.time()) < grant.expires_at
             and capability in grant.capabilities
