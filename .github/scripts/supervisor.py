@@ -71,8 +71,8 @@ def parse_proposal(raw: str) -> dict[str, Any]:
     if not isinstance(obj, dict) or not isinstance(obj.get("summary"), str) or not obj["summary"].strip():
         raise SupervisorError("Gemini JSON requires a non-empty summary string.")
     files = obj.get("files")
-    if not isinstance(files, list) or not 1 <= len(files) <= MAX_FILES:
-        raise SupervisorError(f"Gemini must return between 1 and {MAX_FILES} files.")
+    if not isinstance(files, list) or len(files) > MAX_FILES:
+        raise SupervisorError(f"Gemini must return a file list containing at most {MAX_FILES} files.")
     seen, total, clean = set(), 0, []
     for item in files:
         if not isinstance(item, dict):
@@ -217,6 +217,19 @@ def main() -> int:
 
     print("Requesting a structured proposal from Gemini...")
     proposal = ask_gemini(task, rules, paths, context)
+
+    # A valid no-change decision is not an execution failure.
+    if not proposal["files"]:
+        message = (
+            "## Gemini supervisor completed without proposed file changes\n\n"
+            f"- Summary: {proposal['summary']}\n"
+            "- No branch or pull request was created.\n"
+            "- No repository files were modified.\n"
+            "- If implementation is expected, provide a concrete file-level task.\n"
+        )
+        print(message)
+        step_summary(message)
+        return 0
 
     print("Creating isolated task branch...")
     gh(token, "POST", f"/repos/{repo}/git/refs", {

@@ -56,6 +56,11 @@ class SupervisorSafetyTests(unittest.TestCase):
         result = parse_proposal(__import__("json").dumps(payload))
         self.assertEqual(result["files"][0]["path"], "docs/example.md")
 
+    def test_accepts_valid_no_change_proposal(self):
+        payload = {"summary": "No repository changes are required.", "files": []}
+        result = parse_proposal(__import__("json").dumps(payload))
+        self.assertEqual(result["files"], [])
+
     def test_rejects_credential_patterns(self):
         payload = {
             "summary": "bad",
