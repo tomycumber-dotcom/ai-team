@@ -106,6 +106,7 @@ TOOL_CAPABILITIES = {
 }
 
 TOOL_REQUIRED_CAPABILITIES = {
+    "list_repository_files": frozenset({"repo.discover", "repo.read"}),
     "create_task_branch": frozenset({"branch.create", "repo.read"}),
     "write_repository_file": frozenset({"repo.write", "repo.read"}),
     "delete_repository_file": frozenset({"repo.delete_file", "repo.read"}),
@@ -297,7 +298,18 @@ class GitHubOperationBroker:
             ref = str(arguments["ref"]).strip()
             if not ref or len(ref) > 200:
                 raise ValueError("A valid ref is required.")
-            result = self._call(capability, "GET", f"/repos/{self.repository}/git/trees/{quote(ref, safe='')}?recursive=1")
+            if re.fullmatch(r"[0-9a-fA-F]{7,40}", ref):
+                commit_sha = ref
+            else:
+                reference = self._call("repo.read", "GET", f"/repos/{self.repository}/git/ref/heads/{quote(ref, safe='/')}")
+                commit_sha = reference.get("object", {}).get("sha")
+                if not commit_sha:
+                    raise RuntimeError("GitHub did not resolve the requested branch to a commit.")
+            commit = self._call("repo.read", "GET", f"/repos/{self.repository}/git/commits/{commit_sha}")
+            tree_sha = commit.get("tree", {}).get("sha")
+            if not tree_sha:
+                raise RuntimeError("GitHub did not return the commit tree SHA.")
+            result = self._call(capability, "GET", f"/repos/{self.repository}/git/trees/{tree_sha}?recursive=1")
             files = [
                 item["path"] for item in result.get("tree", [])
                 if item.get("type") == "blob"
