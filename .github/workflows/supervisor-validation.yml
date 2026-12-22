@@ -11,6 +11,8 @@ on:
       - ".github/workflows/supervisor-validation.yml"
       - ".ai/SUPERVISOR_RULES.md"
       - ".github/workflows/guard.yml"
+      - "scripts/agent/**"
+      - "docs/agent-setup.md"
   push:
     branches: [main]
     paths:
@@ -37,8 +39,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Compile supervisor
-        run: python -m py_compile .github/scripts/supervisor.py
+      - name: Compile supervisor and multi-model orchestration modules
+        run: |
+          python -m py_compile .github/scripts/supervisor.py
+          python -m py_compile scripts/agent/config.py scripts/agent/run_agent.py scripts/agent/supervisor_orchestrator.py scripts/agent/smoke_test.py
 
       - name: Run supervisor safety tests
         run: python -m unittest discover -s .github/scripts -p "test_*.py" -v
