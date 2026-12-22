@@ -48,7 +48,7 @@ CHECKS = ("build", "lint", "typecheck", "test")
 USAGE: list[dict[str, Any]] = []
 ACTIVE_ROUTES: dict[str, ModelRoute] = {}
 READ_ONLY_TASK = False
-PERMISSION_BROKER: PermissionBroker | None = None
+PERMISSION_PUBLIC_KEY = ""
 ACTIVE_GRANT: TaskGrant | None = None
 TASK_AGENT_ID = ""
 PERMISSION_AUDIT: list[dict[str, Any]] = []
@@ -152,24 +152,25 @@ def ask_role(role: str, messages: list[dict[str, Any]], max_tokens: int = 2500) 
 
 
 def load_task_grant() -> None:
-    """Load the supervisor-signed grant passed to this trusted worker process."""
-    global PERMISSION_BROKER, ACTIVE_GRANT, TASK_AGENT_ID, PERMISSION_AUDIT, GITHUB_OPERATION_BROKER
+    """Verify a supervisor-signed grant using a public key; workers cannot mint grants."""
+    global ACTIVE_GRANT, TASK_AGENT_ID, PERMISSION_AUDIT, PERMISSION_PUBLIC_KEY, GITHUB_OPERATION_BROKER
     raw = os.environ.get("TASK_GRANT_JSON", "").strip()
-    signing_key = os.environ.get("PERMISSION_SIGNING_KEY", "")
+    PERMISSION_PUBLIC_KEY = os.environ.get("PERMISSION_VERIFY_KEY", "").strip()
     TASK_AGENT_ID = os.environ.get("TASK_AGENT_ID", "").strip()
-    if not raw or not signing_key or not TASK_AGENT_ID:
-        raise RuntimeError("The supervisor did not provide a signed task grant.")
+    if not raw or not PERMISSION_PUBLIC_KEY or not TASK_AGENT_ID:
+        raise RuntimeError("The supervisor did not provide a signed task grant and verification key.")
     payload = json.loads(raw)
     if not isinstance(payload, dict):
         raise RuntimeError("The supervisor task grant is malformed.")
-    PERMISSION_BROKER = PermissionBroker(signing_key)
     ACTIVE_GRANT = TaskGrant.from_wire(payload)
     if ACTIVE_GRANT.agent_id != TASK_AGENT_ID:
         raise RuntimeError("The task grant identity does not match this worker.")
-    if not PERMISSION_BROKER.authorize(
-        ACTIVE_GRANT, agent_id=TASK_AGENT_ID, capability="repo.discover"
-    ):
-        raise RuntimeError("The task grant is invalid, expired, or revoked.")
+    if not PermissionBroker.verify_signature(ACTIVE_GRANT, PERMISSION_PUBLIC_KEY):
+        raise RuntimeError("The supervisor task grant signature is invalid.")
+    if int(__import__("time").time()) >= ACTIVE_GRANT.expires_at:
+        raise RuntimeError("The supervisor task grant has expired.")
+    if "repo.discover" not in ACTIVE_GRANT.capabilities:
+        raise RuntimeError("The task grant does not authorize repository discovery.")
     PERMISSION_AUDIT.append({"event": "worker_grant_accepted", **ACTIVE_GRANT.public_record()})
     delegated_token = os.environ.get("DELEGATED_GITHUB_TOKEN", "").strip()
     repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
@@ -183,12 +184,21 @@ def load_task_grant() -> None:
 
 
 def has_capability(name: str) -> bool:
-    if PERMISSION_BROKER is None or ACTIVE_GRANT is None:
+    if ACTIVE_GRANT is None or not PERMISSION_PUBLIC_KEY:
         return False
-    allowed = PERMISSION_BROKER.authorize(
-        ACTIVE_GRANT, agent_id=TASK_AGENT_ID, capability=name
+    allowed = (
+        ACTIVE_GRANT.agent_id == TASK_AGENT_ID
+        and int(__import__("time").time()) < ACTIVE_GRANT.expires_at
+        and name in ACTIVE_GRANT.capabilities
+        and PermissionBroker.verify_signature(ACTIVE_GRANT, PERMISSION_PUBLIC_KEY)
     )
-    PERMISSION_AUDIT.extend(PERMISSION_BROKER.audit[-1:])
+    PERMISSION_AUDIT.append({
+        "event": "capability_check",
+        "grant_id": ACTIVE_GRANT.grant_id,
+        "agent_id": TASK_AGENT_ID,
+        "capability": name,
+        "allowed": allowed,
+    })
     return allowed
 
 
