@@ -38,6 +38,7 @@ class GitHubToolSafetyTests(unittest.TestCase):
             repository="owner/repo",
             token="scoped-token",
             granted_capabilities={"repo.read"},
+            allowed_branch="supervisor/test",
         )
         with self.assertRaises(PermissionError):
             broker.execute("write_repository_file", {
@@ -49,6 +50,7 @@ class GitHubToolSafetyTests(unittest.TestCase):
             repository="owner/repo",
             token="scoped-token",
             granted_capabilities={"collaborators.manage"},
+            allowed_branch="supervisor/test",
         )
         with self.assertRaises(PermissionError):
             broker.execute("remove_collaborator", {"username": "owner"})
@@ -58,6 +60,7 @@ class GitHubToolSafetyTests(unittest.TestCase):
             repository="owner/repo",
             token="scoped-token",
             granted_capabilities={"repo.write", "repo.read"},
+            allowed_branch="supervisor/test",
         )
         with self.assertRaises(PermissionError):
             broker.execute("write_repository_file", {
