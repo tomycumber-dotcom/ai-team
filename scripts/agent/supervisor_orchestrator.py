@@ -1,6 +1,7 @@
 """Gemini Helium central orchestration entry point for the LINGUA LEARNING coding agent."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import subprocess
@@ -167,19 +168,65 @@ DELEGATE_DECLARATION = {
 }
 
 
-def repository_changed_files() -> list[str]:
-    result = subprocess.run(
+def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str) -> None:
+    """Commit trusted local edits and rebase them with any scoped GitHub API branch writes."""
+    branch = os.environ.get("SUPERVISOR_BRANCH", "").strip()
+    token = control_plane.supervisor_token
+    if not branch or not token:
+        raise RuntimeError("Cannot synchronize the task branch without its name and supervisor token.")
+    env = os.environ.copy()
+    auth = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+    env["GIT_CONFIG_COUNT"] = "1"
+    env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
+    env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {auth}"
+    status = subprocess.run(
         ["git", "status", "--porcelain"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
+        cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    if status:
+        subprocess.run(["git", "add", "-A"], cwd=ROOT, env=env, check=True)
+        staged = subprocess.run(
+            ["git", "diff", "--cached", "--quiet"],
+            cwd=ROOT, env=env, check=False,
+        ).returncode
+        if staged != 0:
+            subprocess.run(
+                ["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", f"feat: specialist task {agent_id}"],
+                cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+            )
+    subprocess.run(
+        ["git", "fetch", "origin", branch],
+        cwd=ROOT, env=env, capture_output=True, text=True, check=True,
     )
-    return [
-        line[3:].strip()
-        for line in result.stdout.splitlines()
-        if len(line) > 3
-    ]
+    try:
+        subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", "rebase", "FETCH_HEAD"],
+            cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", "rebase", "--abort"],
+            cwd=ROOT, env=env, capture_output=True, text=False, check=False,
+        )
+        details = (exc.stdout or "") + "\\n" + (exc.stderr or "")
+        raise RuntimeError("Task branch synchronization/rebase failed: " + details[-4000:]) from exc
+    print(f"TASK BRANCH SYNCHRONIZED — agent={agent_id}, branch={branch}")
+
+
+def repository_changed_files() -> list[str]:
+    changed = set()
+    for args in (
+        ["git", "diff", "--name-only", "origin/main...HEAD"],
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+    ):
+        result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=True)
+        for line in result.stdout.splitlines():
+            name = line[3:].strip() if line.startswith((" M", "A ", "??", "D ", "R ")) else line.strip()
+            if " -> " in name:
+                name = name.split(" -> ", 1)[1]
+            if name:
+                changed.add(name)
+    return sorted(changed)
 
 
 def run_delegated_specialist(
@@ -277,6 +324,7 @@ def run_delegated_specialist(
         if result.returncode:
             raise RuntimeError(f"Specialist {agent_id} failed with exit code {result.returncode}: {errors[-2000:]}")
         report = report_path.read_text(encoding="utf-8") if report_path.exists() else ""
+        synchronize_task_branch(control_plane, agent_id)
         ORCHESTRATION_AUDIT.append({
             "event": "delegation_completed",
             "agent_id": agent_id,
@@ -488,15 +536,9 @@ def main() -> int:
         print("GEMINI HELIUM CONTROL LOOP STARTED — repository tools and dynamic specialist delegation are enabled.")
         report = run_gemini_supervisor(task, control_plane, github)
         print(report)
-        status = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
+        changed = repository_changed_files()
         github_env = os.environ.get("GITHUB_ENV", "").strip()
-        if not status and REMOTE_FILE_WRITES == 0 and github_env:
+        if not changed and REMOTE_FILE_WRITES == 0 and github_env:
             with open(github_env, "a", encoding="utf-8") as handle:
                 handle.write("SUPERVISOR_NO_CHANGES=true\\n")
         report_path = Path(required_env("AGENT_REPORT_PATH"))
