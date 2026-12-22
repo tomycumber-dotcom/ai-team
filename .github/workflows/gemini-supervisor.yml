@@ -68,6 +68,15 @@ jobs:
           AGENT_REPORT_PATH: ${{ runner.temp }}/agent-report.md
         run: python scripts/agent/supervisor_orchestrator.py
 
+      - name: Preserve the execution report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-helium-execution-report-${{ github.run_id }}
+          path: ${{ runner.temp }}/agent-report.md
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Publish the reviewed task branch
         env:
           GH_TOKEN: ${{ github.token }}
