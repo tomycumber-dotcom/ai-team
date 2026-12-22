@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from control_plane import SupervisorControlPlane
 from permissions import PermissionBroker
+from github_app import SUPERVISOR_APP_PERMISSIONS
 
 
 class FakeGitHubBroker:
@@ -17,10 +18,7 @@ class FakeGitHubBroker:
         return {
             "token": "root-token",
             "expires_at": "later",
-            "permissions": {
-                "administration": "write", "contents": "write",
-                "pull_requests": "write", "actions": "write", "workflows": "write",
-            },
+            "permissions": dict(SUPERVISOR_APP_PERMISSIONS),
         }
 
     def verify_repository_admin(self, token, repository):
