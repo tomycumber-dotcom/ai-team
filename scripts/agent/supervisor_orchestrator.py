@@ -21,6 +21,7 @@ MAX_TASK_CHARS = 8000
 MAX_PLAN_CHARS = 20000
 ORCHESTRATION_AUDIT: list[dict[str, object]] = []
 DELEGATION_COUNT = 0
+REMOTE_FILE_WRITES = 0
 
 
 def required_env(name: str) -> str:
@@ -432,6 +433,7 @@ Use tools until the work is actually complete. Then return a concise but detaile
     history: list[Any] = [
         types.Content(role="user", parts=[types.Part.from_text(text=system)])
     ]
+    global REMOTE_FILE_WRITES
     tool_calls = 0
     max_tool_calls = 45
     while tool_calls < max_tool_calls:
@@ -478,6 +480,8 @@ Use tools until the work is actually complete. Then return a concise but detaile
                     result: object = run_delegated_specialist(control_plane, task, arguments)
                 else:
                     result = github.execute(name, arguments)
+                    if name == "write_repository_file":
+                        REMOTE_FILE_WRITES += 1
                     ORCHESTRATION_AUDIT.append({
                         "event": "github_operation",
                         "operation": name,
@@ -549,7 +553,7 @@ def main() -> int:
             check=True,
         ).stdout.strip()
         github_env = os.environ.get("GITHUB_ENV", "").strip()
-        if not status and github_env:
+        if not status and REMOTE_FILE_WRITES == 0 and github_env:
             with open(github_env, "a", encoding="utf-8") as handle:
                 handle.write("SUPERVISOR_NO_CHANGES=true\\n")
         report_path = Path(required_env("AGENT_REPORT_PATH"))
