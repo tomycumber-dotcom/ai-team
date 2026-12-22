@@ -21,7 +21,6 @@ MAX_TASK_CHARS = 8000
 MAX_PLAN_CHARS = 20000
 ORCHESTRATION_AUDIT: list[dict[str, object]] = []
 DELEGATION_COUNT = 0
-DELEGATED_ROLES: list[str] = []
 DELEGATED_WORK_TYPES: list[str] = []
 REMOTE_FILE_WRITES = 0
 
@@ -351,7 +350,6 @@ def run_delegated_specialist(
         report = report_path.read_text(encoding="utf-8") if report_path.exists() else ""
         synchronize_task_branch(control_plane, agent_id)
         DELEGATION_COUNT += 1
-        DELEGATED_ROLES.append(role)
         DELEGATED_WORK_TYPES.append(work_type)
         ORCHESTRATION_AUDIT.append({
             "event": "delegation_completed",
