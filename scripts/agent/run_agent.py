@@ -227,7 +227,7 @@ def list_project_files() -> dict[str, Any]:
 
 def read_file(path: str) -> dict[str, Any]:
     normalized = normalize_read_path(path)
-    target, relative = _relative_safe_path(normalized, purpose="read")
+    target, relative = _relative_safe_path(normalized)
     if not target.is_file():
         return {
             "error": "File does not exist.",
