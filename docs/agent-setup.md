@@ -1,28 +1,58 @@
-# LINGUA LEARNING — Coding Agent Environment
+# LINGUA LEARNING — Gemini Helium Engineering Control Plane
 
-## Purpose
+## Intended operating model
 
-This repository's coding automation is separate from the future AI language teacher inside the LINGUA LEARNING product. Coding tasks are started manually from GitHub Actions on `main`.
+Gemini Helium is the lead engineer and central supervisor, not a passive planner or one reviewer among several. It owns task decomposition, repository inspection, model selection, capability assignment, specialist dispatch, monitoring, review, repair decisions, and the final execution report.
 
-Gemini Helium is intended to be the lead engineer and central orchestrator: it plans the engineering lifecycle, delegates work to specialist models, assigns task-scoped capabilities, supervises results, coordinates review and validation, and reports every action. Specialist models never receive the supervisor's root GitHub credentials.
+Specialist models work only on tasks Gemini Helium assigns. The role label (coder, reviewer, tester, reader, release assistant) describes the work; it does not impose a fixed permission ceiling. Gemini chooses the exact capabilities for each grant, bounded by the permissions installed by the repository owner on the GitHub App.
 
-## Current control-plane architecture
+This coding control plane is separate from the future AI language teacher inside the LINGUA LEARNING product.
 
-- `supervisor_orchestrator.py`: central Gemini Helium entry point.
-- `permissions.py`: signed, expiring task grants, capability checks, revocation, and audit events.
-- `github_app.py`: GitHub App JWT and installation-token minting/revocation.
-- `control_plane.py`: supervisor root session and task-scoped delegation broker.
-- `run_agent.py`: specialist execution and review pipeline.
+## Runtime components
 
-The permission broker is a capability boundary inside the trusted runner. It is not a GitHub account permission change for each model identity. Model providers do not receive GitHub tokens; only the trusted broker holds them and authorizes individual operations. Per-task GitHub installation tokens are minted with a permission subset and revoked when the delegation ends.
+| Component | Responsibility |
+|---|---|
+| `supervisor_orchestrator.py` | Gemini Helium tool-calling loop, decomposition, model routing, delegation, audit, report |
+| `github_tools.py` | Capability-gated GitHub repository, branch, file, PR, workflow, settings, ruleset, collaborator, issue, and release operations |
+| `control_plane.py` | Root supervisor session, task grants, scoped installation tokens, revocation |
+| `permissions.py` | Ed25519-signed task grants, expiry, capability validation, revocation, audit |
+| `github_app.py` | GitHub App JWT authentication and short-lived installation-token lifecycle |
+| `run_agent.py` | Specialist model execution, local file tools, delegated GitHub tools, checks, specialist report |
 
-## GitHub App setup — required for full repository control
+## Authority and delegation
 
-The default `GITHUB_TOKEN` in GitHub Actions cannot grant repository-administration permissions or mint narrower installation tokens for delegated agents. Full supervisor authority therefore requires a GitHub App installed on this repository.
+1. The trusted workflow starts on `main` and creates an isolated local task branch.
+2. Gemini Helium initializes a GitHub App installation token and verifies that the token has the required effective repository permission ceiling.
+3. The supervisor creates/reuses the corresponding remote task branch, inspects the repository, and runs its tool-calling loop.
+4. Gemini Helium chooses a configured specialist route and task role, then issues a task-specific grant containing the exact requested capabilities and expiry.
+5. The trusted launcher mints a short-lived GitHub installation token scoped to those capabilities.
+6. The specialist receives only its signed grant, a public signature-verification key, its scoped token, its selected model route, and the tools allowed by the grant. It never receives the App private key, supervisor token, or grant-signing private key.
+7. Every local or GitHub tool operation checks the task grant. The GitHub operation broker also checks the exact capability before sending the request.
+8. On success, failure, or timeout, the supervisor revokes the grant and GitHub installation token. The execution report records issuance, checks, completion/failure, and revocation.
+9. Gemini Helium reviews specialist results and can delegate additional reviewer, tester, or repair tasks. The workflow reconciles local specialist commits with any GitHub API branch commits, pushes the task branch, and opens a draft PR when there are reviewable changes.
 
-Create a GitHub App owned by the repository owner and install it on `tomycumber-dotcom/Lingua-learning`. Grant these **repository permissions**:
+The supervisor may delegate any capability within the GitHub App's installed permission ceiling. Role names are descriptive rather than hard-coded permission ceilings. Gemini should grant the minimum exact set required for each task.
 
-| Permission | Access |
+## Current GitHub operation catalogue
+
+The supervisor operation catalogue currently covers:
+- repository identity, visibility, settings, and safe repository-wide file discovery/read;
+- isolated branch creation, branch deletion (never the default branch), safe file creation/update/deletion on task branches;
+- pull-request listing, inspection, and draft creation;
+- Actions workflow run listing/inspection and workflow dispatch;
+- repository settings and branch-protection/ruleset inspection and updates;
+- collaborator listing and permission updates;
+- issue listing/creation and release creation.
+
+Specialist tool lists are filtered by the exact capabilities in their task grant. The catalogue is intentionally explicit rather than exposing arbitrary HTTP requests or shell commands. Additional GitHub API areas can be added as typed operations when required.
+
+## GitHub App setup — required from the repository owner
+
+The default GitHub Actions `GITHUB_TOKEN` cannot provide repository-administration authority or mint independently scoped tokens for each specialist. A GitHub App is therefore required.
+
+Create a GitHub App owned by the repository owner and install it on `tomycumber-dotcom/Lingua-learning`. Grant these repository permissions:
+
+| GitHub App permission | Access |
 |---|---|
 | Administration | Read and write |
 | Actions | Read and write |
@@ -38,80 +68,56 @@ Create a GitHub App owned by the repository owner and install it on `tomycumber-
 | Commit statuses | Read and write |
 | Workflows | Read and write |
 
-The App installation must include this repository. Do not enable organization-wide access unless it is independently required.
+Install the App on this repository. Repository selection must include `Lingua-learning`. The App's installation permissions are the hard maximum; Gemini Helium can delegate narrower subsets but cannot expand beyond the owner's configuration.
 
-Add these repository Actions secrets:
+Add these **repository Actions secrets**:
 
-- `GITHUB_APP_ID`: the App ID.
-- `GITHUB_APP_PRIVATE_KEY`: the App's private key PEM.
-- `GITHUB_APP_INSTALLATION_ID`: the installation ID for this repository owner.
-- `PERMISSION_SIGNING_KEY`: a randomly generated secret of at least 32 characters, used only to sign in-process task grants.
+- `GITHUB_APP_ID` — the GitHub App ID.
+- `GITHUB_APP_PRIVATE_KEY` — the App private key PEM.
+- `GITHUB_APP_INSTALLATION_ID` — the installation ID for this repository.
+- `PERMISSION_SIGNING_KEY` — a random secret of at least 32 characters. This stays in the supervisor process and is never passed to specialist processes.
 
-Keep all private keys and signing values in GitHub Actions secrets. Never place them in repository files, task descriptions, or logs.
+The existing provider secrets must also be configured for the selected routes:
+- `GEMINI_API_KEY` — Gemini Helium supervisor and Gemini specialist routes.
+- `XKIRO_API_KEY` — xKiro coding route.
+- `NVIDIA_API_KEY` — NVIDIA specialist routes.
+- `OPENROUTER_API_KEY` — configured free fallback routes where used.
 
-The workflow must verify that the App installation has effective repository-admin access before the supervisor can claim full-control mode. If the App is missing, under-permissioned, or not installed on the repository, initialization must fail closed. The App's configured permissions are the maximum ceiling: Gemini Helium can issue narrower task tokens, but cannot expand beyond the permissions the App owner granted.
+Never place any secret value in repository files, prompts, issue text, PR bodies, or logs. Repository secrets are not readable through this system. GitHub does not return stored Actions secret values through its API.
 
-## The single coding entry point
-
-Use **Actions → Gemini Helium Central Supervisor → Run workflow** for all coding tasks. Enter one task with expected behavior, acceptance criteria, and constraints.
-
-The **LINGUA Model Provider Connectivity** workflow is diagnostic only. It tests configured model routes and cannot execute coding tasks.
-
-## Model providers
-
-The configured provider routes are in `scripts/agent/config.py`. Provider availability and quotas can change. The central supervisor should choose specialists according to the current task plan and the routes actually configured. Never claim a provider was called unless the execution report records that call.
-
-## Task execution and outcomes
+## Running a task
 
 1. Open **Actions → Gemini Helium Central Supervisor**.
 2. Select **Run workflow** on `main`.
-3. Inspect the workflow summary and download the execution-report artifact.
-4. Inspect every proposed change and all CI checks.
-5. Merge manually only after review and explicit approval.
+3. Enter the task with the expected behavior, acceptance criteria, and constraints.
+4. Inspect the workflow summary and download the execution-report artifact.
+5. Inspect the generated draft PR, its changed files, independent reviews, and required checks.
+6. Merge manually only after review and explicit approval.
 
-The workflow must not write directly to `main`, force-push, or auto-merge. These are release gates, not restrictions on Gemini Helium's ability to read, plan, delegate, or prepare repository changes.
+Do not run the coding workflow from an unapproved branch. The workflow does not write directly to `main`, force-push, or auto-merge. Human merge approval remains a release gate.
 
-## Permission model
+## Security boundaries
 
-Gemini Helium's supervisor session receives the maximum repository permissions configured on the installed GitHub App, including repository administration. The supervisor remains responsible for choosing the minimum capabilities required by each delegated task.
-
-Delegated grants are:
-- bound to one task and one agent identity;
-- restricted by role and capability allowlists;
-- signed and time-limited;
-- checked before each privileged operation;
-- revoked when the task ends;
-- recorded in the audit trail.
-
-A model must never receive the supervisor's App private key, installation token, signing key, or unrestricted GitHub credential. It receives only the task tools exposed to it; the trusted broker performs the corresponding operation after authorization.
-
-## Security and operational boundaries
-
-Full repository administration does not mean unrestricted access to secrets, private keys, deployment credentials, or arbitrary shell execution. These remain outside the model context and are not readable through repository tools. GitHub's own owner, organization, billing, and App-installation controls remain authoritative and cannot be bypassed by workflow code.
-
-No model-generated shell commands are executed. File changes are validated and isolated on a task branch. The supervisor may prepare branches and pull requests; merge remains a human approval gate.
+- The supervisor's root token and App private key stay in the trusted supervisor process.
+- Specialists receive task-scoped installation tokens, not the supervisor token.
+- Specialists receive only the public key needed to verify the signed grant; they cannot mint or expand grants.
+- Grants expire and are revoked on task completion, failure, or timeout.
+- Every privileged tool operation checks the exact granted capability.
+- Secrets, deployment credentials, private keys, billing, organization ownership, App ownership, and account recovery controls are not exposed to model tools.
+- No arbitrary model-generated shell command execution is available.
+- Destructive repository operations remain explicit typed tools; deleting the repository, transferring ownership, billing changes, and automatic PR merging are not exposed.
 
 ## Verification status
 
-A code change is not considered complete merely because it has been committed or a workflow has been edited. Full-control readiness requires all of the following:
-- the GitHub App is installed with the permission ceiling above;
-- supervisor initialization confirms effective repository-admin access;
-- task grants are issued, checked, expired, and revoked in tests;
-- delegated models receive only their assigned capabilities;
-- GitHub operations are routed through the broker;
-- end-to-end workflow tests prove that Gemini Helium can read, write on a task branch, review, and open a PR without exposing credentials to specialist models.
+The branch has unit and workflow validation, but the live end-to-end control loop is not yet proven until the repository owner completes GitHub App installation and Actions secrets configuration, then runs a controlled test task.
 
-## Implementation status — do not treat scaffolding as completion
+Full readiness requires a successful live run proving:
+- Gemini Helium itself uses the repository tool catalogue and completes the orchestration loop;
+- it selects different specialist routes based on the task;
+- it grants different capability sets to different specialists;
+- a specialist cannot call an ungranted tool or access the supervisor token/private signing key;
+- scoped GitHub tokens actually work for the granted operations and are revoked afterward;
+- task branch writes, review, checks, report, and draft PR all complete successfully;
+- the execution report accurately records each delegation and permission lifecycle.
 
-The GitHub App authentication layer and signed task-grant primitives are being introduced in the control-plane branch. The current supervisor workflow verifies the App's effective repository-admin access and uses an installation token for publishing. This is a prerequisite, not proof that the full architecture is complete.
-
-The following end-to-end pieces remain required before the requested design is considered operational:
-- connect Gemini Helium's live tool-calling loop to the full repository operation catalogue;
-- route every privileged GitHub operation through the control-plane broker;
-- let Gemini Helium produce structured delegated task manifests with model selection, dependencies, and requested capabilities;
-- issue one task-specific grant/token to each delegated worker, enforce it at every tool call, and revoke it on completion, cancellation, timeout, or failure;
-- make the specialist pipeline execute Gemini's task graph rather than always invoking one fixed coder followed by fixed reviewers;
-- test real read, branch-write, PR, workflow, and repository-settings operations against the installed App;
-- verify that no App token, private key, or signing key enters any model prompt or specialist process.
-
-Until those items pass, report the system as **partially wired / not end-to-end ready**. Do not claim that Gemini Helium already has unrestricted operational control merely because the App token can be minted.
+Until that live test passes, the system must be described as **implemented in code and awaiting live credential-backed verification**, not as fully operational.
