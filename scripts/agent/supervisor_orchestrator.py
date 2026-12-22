@@ -11,6 +11,7 @@ from pathlib import Path
 from openai import OpenAI
 
 from config import FALLBACKS, ROUTES
+from control_plane import SupervisorControlPlane
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -225,40 +226,61 @@ def main() -> int:
     task = required_env("TASK_TEXT")
     if len(task) > MAX_TASK_CHARS:
         raise RuntimeError(f"Task input exceeds {MAX_TASK_CHARS} characters.")
-    print("STAGE 1/2 — Gemini Helium: classify, plan, and dispatch.")
-    plan = build_plan(task)
-    print(plan)
 
-    env = os.environ.copy()
-    env["SUPERVISOR_PLAN"] = plan
-    env["TASK_TEXT"] = task
-    runner = ROOT / "scripts" / "agent" / "run_agent.py"
-    print("STAGE 2/2 — Dispatching to specialist coding and review pipeline.")
+    repository = required_env("GITHUB_REPOSITORY")
+    control_plane = SupervisorControlPlane(repository)
+    access = control_plane.initialize()
+    print(
+        "GITHUB CONTROL PLANE READY — "
+        f"{access['repository']} verified with repository-admin access; "
+        "GitHub App credentials remain inside the supervisor process."
+    )
+
     try:
-        result = subprocess.run(
-            [sys.executable, str(runner)],
-            cwd=ROOT,
-            env=env,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=40 * 60,
-        )
-    except subprocess.TimeoutExpired as exc:
-        output = (exc.stdout or "") + "\n" + (exc.stderr or "")
-        raise RuntimeError("Specialist pipeline timed out after 40 minutes.\n" + output[-6000:]) from exc
-    if result.stdout:
-        print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
-    if result.stderr:
-        print(result.stderr, file=sys.stderr, end="" if result.stderr.endswith("\n") else "\n")
-    if result.returncode:
-        details = ((result.stdout or "") + "\n" + (result.stderr or "")).strip()
-        raise RuntimeError(
-            f"Specialist pipeline failed with exit code {result.returncode}.\n"
-            + details[-6000:]
-        )
-    print("ORCHESTRATION COMPLETE — specialist pipeline finished; inspect the report and any PR (created only when changes exist).")
-    return 0
+        print("STAGE 1/2 — Gemini Helium: classify, plan, and dispatch.")
+        plan = build_plan(task)
+        print(plan)
+
+        env = os.environ.copy()
+        env["SUPERVISOR_PLAN"] = plan
+        env["TASK_TEXT"] = task
+        # Never pass the App private key or root installation token to specialist processes.
+        for name in (
+            "GITHUB_APP_ID",
+            "GITHUB_APP_PRIVATE_KEY",
+            "GITHUB_APP_INSTALLATION_ID",
+            "GITHUB_APP_TOKEN",
+        ):
+            env.pop(name, None)
+        runner = ROOT / "scripts" / "agent" / "run_agent.py"
+        print("STAGE 2/2 — Dispatching to specialist coding and review pipeline.")
+        try:
+            result = subprocess.run(
+                [sys.executable, str(runner)],
+                cwd=ROOT,
+                env=env,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=40 * 60,
+            )
+        except subprocess.TimeoutExpired as exc:
+            output = (exc.stdout or "") + "\\n" + (exc.stderr or "")
+            raise RuntimeError("Specialist pipeline timed out after 40 minutes.\\n" + output[-6000:]) from exc
+        if result.stdout:
+            print(result.stdout, end="" if result.stdout.endswith("\\n") else "\\n")
+        if result.stderr:
+            print(result.stderr, file=sys.stderr, end="" if result.stderr.endswith("\\n") else "\\n")
+        if result.returncode:
+            details = ((result.stdout or "") + "\\n" + (result.stderr or "")).strip()
+            raise RuntimeError(
+                f"Specialist pipeline failed with exit code {result.returncode}.\\n"
+                + details[-6000:]
+            )
+        print("ORCHESTRATION COMPLETE — specialist pipeline finished; inspect the report and any PR (created only when changes exist).")
+        return 0
+    finally:
+        control_plane.close()
 
 
 if __name__ == "__main__":
