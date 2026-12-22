@@ -1,5 +1,8 @@
 """Tests for safe task-mode behavior in the multi-model agent."""
+import os
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import run_agent
 
@@ -37,7 +40,7 @@ class AgentTaskModeTests(unittest.TestCase):
             with patch.dict(os.environ, {"GITHUB_ENV": env_file.name}):
                 run_agent.mark_read_only_completion()
             env_file.seek(0)
-            self.assertEqual(env_file.read(), "SUPERVISOR_NO_CHANGES=true\\n")
+            self.assertEqual(env_file.read(), "SUPERVISOR_NO_CHANGES=true\n")
 
     def test_repository_guidance_files_are_readable(self):
         self.assertEqual(run_agent.resolve_read_path("AGENTS.md").name, "AGENTS.md")
