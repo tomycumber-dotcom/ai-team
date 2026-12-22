@@ -87,6 +87,15 @@ TOOL_CAPABILITIES = {
     "list_deployments": "deployments.read",
     "create_deployment": "deployments.write",
     "create_deployment_status": "deployments.write",
+    "list_environments": "environments.read",
+    "update_environment": "environments.write",
+    "delete_environment": "environments.write",
+    "list_secret_scanning_alerts": "secret_scanning.read",
+    "update_secret_scanning_alert": "secret_scanning.write",
+    "list_code_scanning_alerts": "code_scanning.read",
+    "update_code_scanning_alert": "code_scanning.write",
+    "list_dependabot_alerts": "dependabot.read",
+    "update_dependabot_alert": "dependabot.write",
     "list_commit_statuses": "statuses.read",
     "create_commit_status": "statuses.write",
     "list_collaborators": "collaborators.read",
@@ -160,6 +169,15 @@ TOOL_DECLARATIONS = [
     {"name": "update_pages_configuration", "description": "Update GitHub Pages build configuration.", "parameters": {"type": "OBJECT", "properties": {"configuration": {"type": "OBJECT"}}, "required": ["configuration"]}},
     {"name": "list_deployments", "description": "List repository deployments.", "parameters": {"type": "OBJECT", "properties": {"environment": {"type": "STRING"}}, "required": []}},
     {"name": "create_deployment", "description": "Create a deployment for an explicit ref and environment.", "parameters": {"type": "OBJECT", "properties": {"ref": {"type": "STRING"}, "environment": {"type": "STRING"}, "description": {"type": "STRING"}, "required_contexts": {"type": "ARRAY", "items": {"type": "STRING"}}}, "required": ["ref", "environment"]}},
+    {"name": "list_environments", "description": "List deployment environments and protection settings.", "parameters": {"type": "OBJECT", "properties": {"per_page": {"type": "INTEGER"}}, "required": []}},
+    {"name": "update_environment", "description": "Create or update a deployment environment and its protection rules.", "parameters": {"type": "OBJECT", "properties": {"environment": {"type": "STRING"}, "configuration": {"type": "OBJECT"}}, "required": ["environment", "configuration"]}},
+    {"name": "delete_environment", "description": "Delete a deployment environment.", "parameters": {"type": "OBJECT", "properties": {"environment": {"type": "STRING"}}, "required": ["environment"]}},
+    {"name": "list_secret_scanning_alerts", "description": "List secret-scanning alert metadata and locations; secret values are never returned.", "parameters": {"type": "OBJECT", "properties": {"state": {"type": "STRING", "enum": ["open", "resolved"]}, "per_page": {"type": "INTEGER"}}, "required": []}},
+    {"name": "update_secret_scanning_alert", "description": "Resolve or reopen a secret-scanning alert without exposing its secret value.", "parameters": {"type": "OBJECT", "properties": {"number": {"type": "INTEGER"}, "state": {"type": "STRING", "enum": ["open", "resolved"]}, "resolution": {"type": "STRING", "enum": ["false_positive", "wont_fix", "revoked", "used_in_tests", "pattern_edited"]}}, "required": ["number", "state"]}},
+    {"name": "list_code_scanning_alerts", "description": "List code-scanning alert metadata and locations.", "parameters": {"type": "OBJECT", "properties": {"state": {"type": "STRING", "enum": ["open", "dismissed", "fixed"]}, "per_page": {"type": "INTEGER"}}, "required": []}},
+    {"name": "update_code_scanning_alert", "description": "Dismiss or reopen a code-scanning alert with a reason.", "parameters": {"type": "OBJECT", "properties": {"number": {"type": "INTEGER"}, "state": {"type": "STRING", "enum": ["open", "dismissed"]}, "dismissed_reason": {"type": "STRING", "enum": ["false positive", "won't fix", "used in tests", "not applicable"]}, "dismissed_comment": {"type": "STRING"}}, "required": ["number", "state"]}},
+    {"name": "list_dependabot_alerts", "description": "List Dependabot vulnerability alert metadata.", "parameters": {"type": "OBJECT", "properties": {"state": {"type": "STRING", "enum": ["open", "dismissed", "fixed"]}, "per_page": {"type": "INTEGER"}}, "required": []}},
+    {"name": "update_dependabot_alert", "description": "Dismiss or reopen a Dependabot alert with a reason.", "parameters": {"type": "OBJECT", "properties": {"number": {"type": "INTEGER"}, "state": {"type": "STRING", "enum": ["open", "dismissed"]}, "dismissed_reason": {"type": "STRING", "enum": ["fix_started", "inaccurate", "no_bandwidth", "not_used", "tolerable_risk"]}, "dismissed_comment": {"type": "STRING"}}, "required": ["number", "state"]}},
     {"name": "create_deployment_status", "description": "Set a status on an existing deployment.", "parameters": {"type": "OBJECT", "properties": {"deployment_id": {"type": "INTEGER"}, "state": {"type": "STRING", "enum": ["error", "failure", "inactive", "in_progress", "queued", "pending", "success"]}, "description": {"type": "STRING"}, "environment_url": {"type": "STRING"}}, "required": ["deployment_id", "state"]}},
     {"name": "list_commit_statuses", "description": "List commit status contexts for a ref.", "parameters": {"type": "OBJECT", "properties": {"ref": {"type": "STRING"}}, "required": ["ref"]}},
     {"name": "create_commit_status", "description": "Create a commit status context for a commit SHA.", "parameters": {"type": "OBJECT", "properties": {"sha": {"type": "STRING"}, "state": {"type": "STRING", "enum": ["error", "failure", "pending", "success"]}, "context": {"type": "STRING"}, "description": {"type": "STRING"}, "target_url": {"type": "STRING"}}, "required": ["sha", "state", "context"]}},
@@ -605,6 +623,88 @@ class GitHubOperationBroker:
                 payload["environment_url"] = str(arguments["environment_url"])
             result = self._call(capability, "POST", f"/repos/{self.repository}/deployments/{deployment_id}/statuses", payload)
             return {"status_id": result.get("id"), "state": result.get("state"), "environment_url": result.get("environment_url")}
+        if name == "list_environments":
+            per_page = max(1, min(int(arguments.get("per_page", 100)), 100))
+            result = self._call(capability, "GET", f"/repos/{self.repository}/environments?per_page={per_page}")
+            return {"total_count": result.get("total_count"), "environments": result.get("environments", [])}
+        if name == "update_environment":
+            environment = str(arguments["environment"]).strip()
+            configuration = arguments.get("configuration")
+            allowed = {"wait_timer", "prevent_self_review", "reviewers", "deployment_branch_policy"}
+            if not environment or not isinstance(configuration, dict) or set(configuration) - allowed:
+                raise PermissionError("Only supported deployment-environment settings may be changed.")
+            result = self._call(capability, "PUT", f"/repos/{self.repository}/environments/{quote(environment, safe='')}", configuration)
+            return {"environment": result.get("name"), "protection_rules": result.get("protection_rules"), "deployment_branch_policy": result.get("deployment_branch_policy")}
+        if name == "delete_environment":
+            environment = str(arguments["environment"]).strip()
+            if not environment:
+                raise ValueError("An environment name is required.")
+            self._call(capability, "DELETE", f"/repos/{self.repository}/environments/{quote(environment, safe='')}")
+            return {"deleted_environment": environment}
+        if name == "list_secret_scanning_alerts":
+            state = str(arguments.get("state", "open")).strip()
+            if state not in {"open", "resolved"}:
+                raise ValueError("Unsupported secret-scanning alert state.")
+            per_page = max(1, min(int(arguments.get("per_page", 100)), 100))
+            result = self._call(capability, "GET", f"/repos/{self.repository}/secret-scanning/alerts?state={state}&per_page={per_page}")
+            return {"alerts": [{k: item.get(k) for k in ("number", "state", "secret_type", "resolution", "created_at", "updated_at", "html_url", "locations_url")} for item in result], "secret_values_exposed": False}
+        if name == "update_secret_scanning_alert":
+            number = int(arguments["number"])
+            state = str(arguments["state"])
+            if state not in {"open", "resolved"}:
+                raise ValueError("Unsupported secret-scanning alert state.")
+            payload = {"state": state}
+            if state == "resolved":
+                resolution = str(arguments.get("resolution", ""))
+                if resolution not in {"false_positive", "wont_fix", "revoked", "used_in_tests", "pattern_edited"}:
+                    raise ValueError("A valid resolution is required when resolving a secret-scanning alert.")
+                payload["resolution"] = resolution
+            result = self._call(capability, "PATCH", f"/repos/{self.repository}/secret-scanning/alerts/{number}", payload)
+            return {"number": result.get("number"), "state": result.get("state"), "resolution": result.get("resolution"), "secret_values_exposed": False}
+        if name == "list_code_scanning_alerts":
+            state = str(arguments.get("state", "open")).strip()
+            if state not in {"open", "dismissed", "fixed"}:
+                raise ValueError("Unsupported code-scanning alert state.")
+            per_page = max(1, min(int(arguments.get("per_page", 100)), 100))
+            result = self._call(capability, "GET", f"/repos/{self.repository}/code-scanning/alerts?state={state}&per_page={per_page}")
+            return {"alerts": [{k: item.get(k) for k in ("number", "state", "rule", "tool", "created_at", "updated_at", "html_url", "most_recent_instance")} for item in result]}
+        if name == "update_code_scanning_alert":
+            number = int(arguments["number"])
+            state = str(arguments["state"])
+            if state not in {"open", "dismissed"}:
+                raise ValueError("Unsupported code-scanning alert state.")
+            payload = {"state": state}
+            if state == "dismissed":
+                reason = str(arguments.get("dismissed_reason", ""))
+                if reason not in {"false positive", "won't fix", "used in tests", "not applicable"}:
+                    raise ValueError("A valid dismissal reason is required.")
+                payload["dismissed_reason"] = reason
+                if arguments.get("dismissed_comment"):
+                    payload["dismissed_comment"] = str(arguments["dismissed_comment"])[:280]
+            result = self._call(capability, "PATCH", f"/repos/{self.repository}/code-scanning/alerts/{number}", payload)
+            return {"number": result.get("number"), "state": result.get("state"), "dismissed_reason": result.get("dismissed_reason")}
+        if name == "list_dependabot_alerts":
+            state = str(arguments.get("state", "open")).strip()
+            if state not in {"open", "dismissed", "fixed"}:
+                raise ValueError("Unsupported Dependabot alert state.")
+            per_page = max(1, min(int(arguments.get("per_page", 100)), 100))
+            result = self._call(capability, "GET", f"/repos/{self.repository}/dependabot/alerts?state={state}&per_page={per_page}")
+            return {"alerts": [{k: item.get(k) for k in ("number", "state", "dependency", "security_advisory", "security_vulnerability", "created_at", "updated_at", "html_url")} for item in result]}
+        if name == "update_dependabot_alert":
+            number = int(arguments["number"])
+            state = str(arguments["state"])
+            if state not in {"open", "dismissed"}:
+                raise ValueError("Unsupported Dependabot alert state.")
+            payload = {"state": state}
+            if state == "dismissed":
+                reason = str(arguments.get("dismissed_reason", ""))
+                if reason not in {"fix_started", "inaccurate", "no_bandwidth", "not_used", "tolerable_risk"}:
+                    raise ValueError("A valid dismissal reason is required.")
+                payload["dismissed_reason"] = reason
+                if arguments.get("dismissed_comment"):
+                    payload["dismissed_comment"] = str(arguments["dismissed_comment"])[:280]
+            result = self._call(capability, "PATCH", f"/repos/{self.repository}/dependabot/alerts/{number}", payload)
+            return {"number": result.get("number"), "state": result.get("state"), "dismissed_reason": result.get("dismissed_reason")}
         if name == "list_commit_statuses":
             ref = str(arguments["ref"]).strip()
             result = self._call(capability, "GET", f"/repos/{self.repository}/commits/{quote(ref, safe='')}/statuses?per_page=100")
