@@ -80,21 +80,31 @@ can change, so rerun this check before important work.
    a report artifact and does not attempt to push an empty branch or create an empty PR.
 6. If a provider, check, or review gate fails, the workflow fails and records the failure report.
 
-## Safety boundaries
+## Repository access and safety boundaries
 
-The coding agent can list and read approved project text files and write only inside
-`src/`, `tests/`, `public/`, plus explicitly allowlisted root application manifest/configuration
-files. It has no arbitrary shell-command tool. The check runner accepts only predefined npm
-script names and strips API keys and GitHub credentials from test subprocesses.
+The agent discovers and reads text files across the repository, including `.github/`, `.ai/`,
+`scripts/`, and `docs/`. This avoids the earlier failure where discovery searched only
+`src/`, `tests/`, and `public/` even though those folders do not exist in the current repository.
 
-The agent cannot read or modify secret files, deployment settings, database credentials,
-workflow files, or supervisor scripts during ordinary application tasks. It cannot push
-directly to `main`, force-push, or merge pull requests. Read-only tasks have the write tool
-removed from the model's available tool list and a second dispatch-level write guard.
+In ordinary mode, it can modify project files broadly, but supervisor control-plane paths
+(`.github/`, `.ai/`, `scripts/agent/`, `AGENTS.md`, and `docs/agent-setup.md`) remain
+write-protected. To modify those paths, a human must explicitly enable **maintenance_mode**
+in the manual workflow form and submit a task specifically scoped to supervisor maintenance.
+
+Even in maintenance mode, the agent cannot read or write environment files, secrets,
+credentials, private keys, deployment credentials, Git metadata, or generated dependency/build
+directories. There is no arbitrary shell-command tool and no delete-file tool. File changes
+are committed only on the isolated task branch, checked, independently reviewed, and submitted
+as a draft PR. The supervisor never merges; a human must inspect and merge.
+
+Read-only tasks have the write tool removed from the model's available tool list and a second
+dispatch-level write guard. Test subprocesses receive no API keys or GitHub credentials.
 
 ## Repository protection
 
-The current GitHub repository configuration reports that `main` branch protection is disabled.
-Before treating the repository as fully production-safe, enable a branch ruleset or branch
-protection rule for `main`, require pull requests, and require the relevant successful status
-checks. This is a repository Settings action and is not changed by these workflow files.
+The GitHub connector used for this inspection could not read the repository rulesets or
+branch-protection endpoint (GitHub returned 403 for those administrative endpoints).
+Therefore the current state of the ruleset and required status checks is **not independently
+verified here**. Confirm in Settings → Rules → Rulesets that `main` has an active rule
+requiring pull requests and the intended successful checks. Do not treat the branch API's
+`protected: false` field alone as proof that no ruleset applies.
