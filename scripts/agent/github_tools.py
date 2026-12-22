@@ -39,8 +39,11 @@ def safe_repo_path(value: str) -> str:
         raise ValueError("A normalized repository-relative path is required.")
     parts = path.split("/")
     name = parts[-1].lower()
-    if any(part.lower() in SENSITIVE_PARTS for part in parts):
+    lowered = tuple(part.lower() for part in parts)
+    if any(part in SENSITIVE_PARTS for part in lowered):
         raise PermissionError("Generated and private repository paths are not accessible.")
+    if any("secret" in part or "credential" in part for part in lowered):
+        raise PermissionError("Secret and credential-like repository paths are not accessible.")
     if name in SENSITIVE_NAMES or name.startswith(".env.") or name.endswith(SENSITIVE_SUFFIXES):
         raise PermissionError("Credential and secret files are not accessible.")
     return path
