@@ -526,7 +526,8 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
     route = ROUTES[route_key]
     if READ_ONLY_TASK:
         access_instructions = (
-            "This is a strictly read-only task: inspect files but do not write, create, or delete anything. "
+            "You do not have repository file-write capability. Do not create, modify, or delete repository files. "
+            "Other GitHub operations may be used only if their tools are explicitly present in your task grant. "
         )
     else:
         access_instructions = (
@@ -536,15 +537,15 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
             "credentials, Git metadata, and generated dependency/build folders remain inaccessible. "
         )
     specialist_role = os.environ.get("AGENT_ROLE", "coder").strip()
-    if READ_ONLY_TASK:
+    if specialist_role.lower().find("test") >= 0:
         role_instructions = (
-            "You are a read-only repository specialist. Do not attempt file modifications. "
-            "Inspect the repository and produce evidence-based findings with exact paths. "
+            "You are a test specialist. Prioritize the authorized checks and test evidence. "
+            "Do not modify files unless repo.write is explicitly granted and the task requires it. "
         )
-    elif specialist_role == "tester":
+    elif READ_ONLY_TASK:
         role_instructions = (
-            "You are a test specialist. Do not modify source files. Inspect the test setup and run only checks "
-            "authorized by your tools. Report exact commands, outcomes, and failures. "
+            f"You are a {specialist_role} specialist without repository file-write capability. "
+            "Inspect the relevant material and perform only the non-file GitHub operations explicitly granted. "
         )
     else:
         role_instructions = (
@@ -815,11 +816,7 @@ def main() -> int:
     specialist_mode = os.environ.get("DELEGATED_SPECIALIST_MODE", "").strip().lower() == "true"
     specialist_role = os.environ.get("AGENT_ROLE", "coder").strip()
     if specialist_mode:
-        granted = ACTIVE_GRANT.capabilities if ACTIVE_GRANT else frozenset()
-        READ_ONLY_TASK = (
-            plan_is_read_only(plan)
-            and not bool({"repo.write", "repo.delete_file", "supervisor.config.write", "branch.create", "branch.update", "branch.delete"} & set(granted))
-        )
+        READ_ONLY_TASK = not has_capability("repo.write")
 
     if specialist_mode:
         print(
