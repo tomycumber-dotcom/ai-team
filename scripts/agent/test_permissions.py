@@ -60,12 +60,21 @@ class PermissionBrokerTests(unittest.TestCase):
         )
         self.assertFalse(PermissionBroker.verify_signature(tampered, self.broker.public_key))
 
-    def test_unknown_specialist_role_is_rejected(self) -> None:
-        with self.assertRaises(PermissionError):
+    def test_gemini_can_define_custom_specialist_role_labels(self) -> None:
+        grant = self.broker.issue(
+            task_id="TASK_CUSTOM_ROLE",
+            agent_id="schema-architect",
+            role="database schema architect",
+            capabilities={"repo.discover", "repo.read", "repository.settings.read"},
+        )
+        self.assertEqual(grant.role, "database schema architect")
+
+    def test_malformed_specialist_role_label_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
             self.broker.issue(
                 task_id="TASK_102",
                 agent_id="unknown-model",
-                role="unregistered-role",
+                role="invalid/role",
                 capabilities={"repo.read"},
             )
 
