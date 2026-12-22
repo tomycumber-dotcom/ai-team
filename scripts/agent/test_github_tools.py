@@ -22,12 +22,14 @@ class GitHubToolSafetyTests(unittest.TestCase):
                 safe_repo_path(value)
 
     def test_delegated_catalogue_contains_only_granted_capabilities(self):
-        tools = openai_tool_declarations({"repo.read", "pull_request.read", "branch.create"})
+        tools = openai_tool_declarations({"repo.read", "pull_request.read"})
         names = {item["function"]["name"] for item in tools}
         self.assertIn("read_repository_file", names)
         self.assertIn("list_pull_requests", names)
         self.assertNotIn("write_repository_file", names)
         self.assertNotIn("create_task_branch", names)
+        branch_tools = openai_tool_declarations({"repo.read", "branch.create"})
+        self.assertIn("create_task_branch", {item["function"]["name"] for item in branch_tools})
         self.assertNotIn("update_repository_settings", names)
         self.assertNotIn("update_branch_protection", names)
 
