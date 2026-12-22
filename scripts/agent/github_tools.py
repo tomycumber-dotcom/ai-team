@@ -91,6 +91,11 @@ TOOL_CAPABILITIES = {
     "read_discussion": "discussions.read",
     "create_discussion": "discussions.write",
     "comment_on_discussion": "discussions.write",
+    "list_repository_projects": "projects.read",
+    "create_repository_project": "projects.write",
+    "update_repository_project": "projects.write",
+    "delete_repository_project": "projects.write",
+    "add_item_to_repository_project": "projects.write",
     "list_releases": "releases.read",
     "read_release": "releases.read",
     "create_release": "releases.write",
@@ -102,6 +107,7 @@ TOOL_REQUIRED_CAPABILITIES = {
     "write_repository_file": frozenset({"repo.write", "repo.read"}),
     "delete_repository_file": frozenset({"repo.delete_file", "repo.read"}),
     "delete_task_branch": frozenset({"branch.delete", "repo.read"}),
+    "create_discussion": frozenset({"discussions.write", "discussions.read"}),
 }
 
 
@@ -150,6 +156,11 @@ TOOL_DECLARATIONS = [
     {"name": "list_repository_discussions", "description": "List repository discussions using the GitHub GraphQL API.", "parameters": {"type": "OBJECT", "properties": {"first": {"type": "INTEGER"}}, "required": []}},
     {"name": "list_discussion_categories", "description": "List discussion categories and their node IDs.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
     {"name": "read_discussion", "description": "Read one discussion by its number.", "parameters": {"type": "OBJECT", "properties": {"number": {"type": "INTEGER"}}, "required": ["number"]}},
+    {"name": "list_repository_projects", "description": "List repository Projects v2 boards.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
+    {"name": "create_repository_project", "description": "Create a repository Projects v2 board.", "parameters": {"type": "OBJECT", "properties": {"title": {"type": "STRING"}}, "required": ["title"]}},
+    {"name": "update_repository_project", "description": "Update a Projects v2 board title, description, or closed state.", "parameters": {"type": "OBJECT", "properties": {"project_id": {"type": "STRING"}, "title": {"type": "STRING"}, "short_description": {"type": "STRING"}, "closed": {"type": "BOOLEAN"}}, "required": ["project_id"]}},
+    {"name": "delete_repository_project", "description": "Delete a repository Projects v2 board.", "parameters": {"type": "OBJECT", "properties": {"project_id": {"type": "STRING"}}, "required": ["project_id"]}},
+    {"name": "add_item_to_repository_project", "description": "Add an issue or pull request node to a Projects v2 board.", "parameters": {"type": "OBJECT", "properties": {"project_id": {"type": "STRING"}, "content_id": {"type": "STRING"}}, "required": ["project_id", "content_id"]}},
     {"name": "create_discussion", "description": "Create a repository discussion in an existing category.", "parameters": {"type": "OBJECT", "properties": {"category_id": {"type": "STRING"}, "title": {"type": "STRING"}, "body": {"type": "STRING"}}, "required": ["category_id", "title", "body"]}},
     {"name": "comment_on_discussion", "description": "Add a comment to a discussion by its node ID.", "parameters": {"type": "OBJECT", "properties": {"discussion_id": {"type": "STRING"}, "body": {"type": "STRING"}}, "required": ["discussion_id", "body"]}},
     {"name": "create_issue", "description": "Create a repository issue.", "parameters": {"type": "OBJECT", "properties": {"title": {"type": "STRING"}, "body": {"type": "STRING"}}, "required": ["title", "body"]}},
@@ -547,6 +558,46 @@ class GitHubOperationBroker:
                 raise ValueError("A valid username and permission are required.")
             result = self._call(capability, "PUT", f"/repos/{self.repository}/collaborators/{username}", {"permission": permission})
             return {"invitation_sent": True, "username": username, "permission": permission, "result": result}
+        if name == "list_repository_projects":
+            query = """query($owner:String!,$name:String!){repository(owner:$owner,name:$name){projectsV2(first:100){nodes{id title number url closed updatedAt}}}}"""
+            data = self._graphql(capability, query, {"owner": self.owner, "name": self.name})
+            projects = ((data.get("repository") or {}).get("projectsV2") or {}).get("nodes") or []
+            return {"projects": projects}
+        if name == "create_repository_project":
+            title = str(arguments["title"]).strip()
+            if not title:
+                raise ValueError("A project title is required.")
+            query = """mutation($input:CreateProjectV2Input!){createProjectV2(input:$input){projectV2{id title number url}}}"""
+            data = self._graphql(capability, query, {"input": {
+                "ownerId": self._graphql("projects.read", "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){owner{id}}}", {"owner": self.owner, "name": self.name}).get("repository", {}).get("owner", {}).get("id"),
+                "title": title[:240],
+            }})
+            return {"project": (data.get("createProjectV2") or {}).get("projectV2")}
+        if name == "update_repository_project":
+            project_id = str(arguments["project_id"]).strip()
+            fields = {key: arguments[key] for key in ("title", "short_description", "closed") if key in arguments}
+            if not project_id or not fields:
+                raise ValueError("A project ID and at least one update field are required.")
+            mapping = {"short_description": "shortDescription"}
+            fields = {mapping.get(key, key): value for key, value in fields.items()}
+            query = """mutation($input:UpdateProjectV2Input!){updateProjectV2(input:$input){projectV2{id title shortDescription closed url}}}"""
+            data = self._graphql(capability, query, {"input": {"projectId": project_id, **fields}})
+            return {"project": (data.get("updateProjectV2") or {}).get("projectV2")}
+        if name == "delete_repository_project":
+            project_id = str(arguments["project_id"]).strip()
+            if not project_id:
+                raise ValueError("A project ID is required.")
+            query = """mutation($input:DeleteProjectV2Input!){deleteProjectV2(input:$input){deletedProjectId}}"""
+            data = self._graphql(capability, query, {"input": {"projectId": project_id}})
+            return {"deleted_project_id": (data.get("deleteProjectV2") or {}).get("deletedProjectId")}
+        if name == "add_item_to_repository_project":
+            project_id = str(arguments["project_id"]).strip()
+            content_id = str(arguments["content_id"]).strip()
+            if not project_id or not content_id:
+                raise ValueError("Project and issue/PR node IDs are required.")
+            query = """mutation($input:AddProjectV2ItemByIdInput!){addProjectV2ItemById(input:$input){item{id}}}"""
+            data = self._graphql(capability, query, {"input": {"projectId": project_id, "contentId": content_id}})
+            return {"item": (data.get("addProjectV2ItemById") or {}).get("item")}
         if name == "list_repository_discussions":
             first = max(1, min(int(arguments.get("first", 30)), 100))
             query = """query($owner:String!,$name:String!,$first:Int!){repository(owner:$owner,name:$name){discussions(first:$first,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{ id number title body url createdAt updatedAt category{name} }}}}"""
