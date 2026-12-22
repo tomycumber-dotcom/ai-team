@@ -51,6 +51,15 @@ jobs:
           python -m unittest discover -s .github/scripts -p "test_*.py" -v
           python -m unittest discover -s scripts/agent -p "test_*.py" -v
 
+      - name: Create an isolated supervisor task branch
+        shell: bash
+        run: |
+          BRANCH="supervisor/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git switch -c "$BRANCH"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          echo "SUPERVISOR_BRANCH=$BRANCH" >> "$GITHUB_ENV"
+
       - name: Run Gemini Helium central orchestration
         env:
           TASK_TEXT: ${{ inputs.prompt }}
@@ -78,10 +87,29 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+      - name: Mint a short-lived supervisor installation token
+        id: supervisor-token
+        if: env.SUPERVISOR_NO_CHANGES != 'true'
+        env:
+          GITHUB_APP_ID: ${{ secrets.GITHUB_APP_ID }}
+          GITHUB_APP_PRIVATE_KEY: ${{ secrets.GITHUB_APP_PRIVATE_KEY }}
+          GITHUB_APP_INSTALLATION_ID: ${{ secrets.GITHUB_APP_INSTALLATION_ID }}
+        run: |
+          python - <<'PY'
+          import os
+          from scripts.agent.github_app import GitHubAppTokenBroker
+          broker = GitHubAppTokenBroker.from_environment()
+          issued = broker.mint_supervisor_token()
+          token = issued["token"]
+          print(f"::add-mask::{token}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write(f"token={token}\\n")
+          PY
+
       - name: Publish the reviewed task branch
         if: env.SUPERVISOR_NO_CHANGES != 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.supervisor-token.outputs.token }}
           SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
         run: |
           gh auth setup-git
@@ -90,7 +118,7 @@ jobs:
       - name: Open a draft pull request with the execution report
         if: env.SUPERVISOR_NO_CHANGES != 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.supervisor-token.outputs.token }}
           SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
           TASK_TEXT: ${{ inputs.prompt }}
           AGENT_REPORT_PATH: ${{ runner.temp }}/agent-report.md
