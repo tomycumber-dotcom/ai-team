@@ -11,6 +11,8 @@ from typing import Any
 
 from openai import OpenAI
 
+from permissions import PermissionBroker, TaskGrant
+
 from config import (
     MAX_CODER_TURNS,
     MAX_FILE_BYTES,
@@ -45,6 +47,10 @@ CHECKS = ("build", "lint", "typecheck", "test")
 USAGE: list[dict[str, Any]] = []
 ACTIVE_ROUTES: dict[str, ModelRoute] = {}
 READ_ONLY_TASK = False
+PERMISSION_BROKER: PermissionBroker | None = None
+ACTIVE_GRANT: TaskGrant | None = None
+TASK_AGENT_ID = ""
+PERMISSION_AUDIT: list[dict[str, Any]] = []
 
 
 def plan_is_read_only(plan: str) -> bool:
@@ -141,6 +147,38 @@ def ask_role(role: str, messages: list[dict[str, Any]], max_tokens: int = 2500) 
             failures.append(f"{route.provider}/{route.model}: {type(exc).__name__}: {safe_error(exc)[:300]}")
             print(f"{role}: {route.provider}/{route.model} unavailable; trying the next free route.")
     raise RuntimeError(f"No free model route is available for {role}. " + " | ".join(failures))
+
+
+def load_task_grant() -> None:
+    """Load the supervisor-signed grant passed to this trusted worker process."""
+    global PERMISSION_BROKER, ACTIVE_GRANT, TASK_AGENT_ID, PERMISSION_AUDIT
+    raw = os.environ.get("TASK_GRANT_JSON", "").strip()
+    signing_key = os.environ.get("PERMISSION_SIGNING_KEY", "")
+    TASK_AGENT_ID = os.environ.get("TASK_AGENT_ID", "").strip()
+    if not raw or not signing_key or not TASK_AGENT_ID:
+        raise RuntimeError("The supervisor did not provide a signed task grant.")
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise RuntimeError("The supervisor task grant is malformed.")
+    PERMISSION_BROKER = PermissionBroker(signing_key)
+    ACTIVE_GRANT = TaskGrant.from_wire(payload)
+    if ACTIVE_GRANT.agent_id != TASK_AGENT_ID:
+        raise RuntimeError("The task grant identity does not match this worker.")
+    if not PERMISSION_BROKER.authorize(
+        ACTIVE_GRANT, agent_id=TASK_AGENT_ID, capability="repo.discover"
+    ):
+        raise RuntimeError("The task grant is invalid, expired, or revoked.")
+    PERMISSION_AUDIT.append({"event": "worker_grant_accepted", **ACTIVE_GRANT.public_record()})
+
+
+def has_capability(name: str) -> bool:
+    if PERMISSION_BROKER is None or ACTIVE_GRANT is None:
+        return False
+    allowed = PERMISSION_BROKER.authorize(
+        ACTIVE_GRANT, agent_id=TASK_AGENT_ID, capability=name
+    )
+    PERMISSION_AUDIT.extend(PERMISSION_BROKER.audit[-1:])
+    return allowed
 
 
 def maintenance_mode_enabled() -> bool:
@@ -400,6 +438,16 @@ TOOLS = [
 
 def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     try:
+        required_capability = {
+            "list_project_files": "repo.discover",
+            "read_file": "repo.read",
+            "write_file": "repo.write",
+            "run_check": "checks.run",
+        }.get(name)
+        if required_capability is None:
+            return {"error": "Unknown tool."}
+        if not has_capability(required_capability):
+            return {"error": f"Task grant does not authorize {required_capability}."}
         if READ_ONLY_TASK and name == "write_file":
             return {"error": "Write operations are disabled for this read-only task."}
         if name == "list_project_files":
@@ -478,7 +526,16 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
         response = client.chat.completions.create(
             model=route.model,
             messages=messages,
-            tools=[tool for tool in TOOLS if not (READ_ONLY_TASK and tool["function"]["name"] == "write_file")],
+            tools=[
+                tool for tool in TOOLS
+                if has_capability({
+                    "list_project_files": "repo.discover",
+                    "read_file": "repo.read",
+                    "write_file": "repo.write",
+                    "run_check": "checks.run",
+                }[tool["function"]["name"]])
+                and not (READ_ONLY_TASK and tool["function"]["name"] == "write_file")
+            ],
             tool_choice="auto",
             temperature=0.1,
             max_tokens=5000,
@@ -629,6 +686,14 @@ def write_report(task: str, plan: str, coder_summary: str, checks: list[dict[str
             )
     else:
         sections.append("- Provider usage metadata was not returned.")
+    sections.append("## Delegated capability audit")
+    if PERMISSION_AUDIT:
+        sections.extend(
+            "- " + json.dumps(item, ensure_ascii=False, sort_keys=True)
+            for item in PERMISSION_AUDIT
+        )
+    else:
+        sections.append("- No delegated capability events were recorded.")
     sections.extend(["## Changed files", *[f"- {name}" for name in changed]])
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text("\n\n".join(sections) + "\n", encoding="utf-8")
@@ -641,6 +706,7 @@ def main() -> int:
     if len(task) > 8000:
         raise RuntimeError("Task input is too long (maximum 8,000 characters).")
 
+    load_task_grant()
     verify_repository_read_contract()
 
     supervisor_plan = os.environ.get("SUPERVISOR_PLAN", "").strip()
