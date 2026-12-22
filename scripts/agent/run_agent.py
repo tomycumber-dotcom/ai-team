@@ -175,9 +175,24 @@ def _relative_safe_path(raw: str) -> tuple[Path, str]:
     return candidate, relative.as_posix()
 
 
+def normalize_read_path(raw: Any) -> str:
+    """Normalize common model-produced repository-relative path forms safely."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("A non-empty repository-relative path is required.")
+    path = raw.strip().replace("\\", "/")
+    if len(path) >= 2 and path[0] == path[-1] and path[0] in {"'", '"', "`"}:
+        path = path[1:-1].strip()
+    while path.startswith("./"):
+        path = path[2:]
+    repo_prefix = ROOT.name + "/"
+    if path.casefold().startswith(repo_prefix.casefold()):
+        path = path[len(repo_prefix):]
+    return path
+
+
 def resolve_read_path(raw: str) -> Path:
     """Read any repository text file while excluding secrets and generated data."""
-    candidate, _ = _relative_safe_path(raw)
+    candidate, _ = _relative_safe_path(normalize_read_path(raw))
     return candidate
 
 
@@ -211,15 +226,20 @@ def list_project_files() -> dict[str, Any]:
 
 
 def read_file(path: str) -> dict[str, Any]:
-    target = resolve_read_path(path)
+    normalized = normalize_read_path(path)
+    target, relative = _relative_safe_path(normalized, purpose="read")
     if not target.is_file():
-        return {"error": "File does not exist."}
+        return {
+            "error": "File does not exist.",
+            "requested_path": path[:300],
+            "normalized_path": relative,
+        }
     if target.stat().st_size > MAX_FILE_BYTES:
-        return {"error": f"File exceeds the {MAX_FILE_BYTES}-byte read limit."}
+        return {"error": f"File exceeds the {MAX_FILE_BYTES}-byte read limit.", "path": relative}
     try:
-        return {"path": path, "content": target.read_text(encoding="utf-8")}
+        return {"path": relative, "content": target.read_text(encoding="utf-8")}
     except UnicodeDecodeError:
-        return {"error": "Binary or non-UTF-8 files cannot be read."}
+        return {"error": "Binary or non-UTF-8 files cannot be read.", "path": relative}
 
 
 def write_file(path: str, content: str) -> dict[str, Any]:
@@ -360,7 +380,20 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == "list_project_files":
             return list_project_files()
         if name == "read_file":
-            return read_file(str(arguments.get("path", "")))
+            requested = arguments.get("path", "")
+            result = read_file(requested)
+            # Record the exact requested path and normalized result in Actions logs.
+            # This makes future discovery/read mismatches diagnosable without exposing file contents.
+            requested_log = repr(requested)[:300]
+            if "content" in result:
+                print(f"TOOL read_file status=success requested={requested_log} resolved={result.get('path', '')!r}")
+            else:
+                print(
+                    f"TOOL read_file status=error requested={requested_log} "
+                    f"normalized={result.get('normalized_path', '')!r} "
+                    f"reason={result.get('error', 'unknown')!r}"
+                )
+            return result
         if name == "write_file":
             return write_file(str(arguments.get("path", "")), str(arguments.get("content", "")))
         if name == "run_check":
