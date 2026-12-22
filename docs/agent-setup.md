@@ -100,3 +100,18 @@ A code change is not considered complete merely because it has been committed or
 - delegated models receive only their assigned capabilities;
 - GitHub operations are routed through the broker;
 - end-to-end workflow tests prove that Gemini Helium can read, write on a task branch, review, and open a PR without exposing credentials to specialist models.
+
+## Implementation status — do not treat scaffolding as completion
+
+The GitHub App authentication layer and signed task-grant primitives are being introduced in the control-plane branch. The current supervisor workflow verifies the App's effective repository-admin access and uses an installation token for publishing. This is a prerequisite, not proof that the full architecture is complete.
+
+The following end-to-end pieces remain required before the requested design is considered operational:
+- connect Gemini Helium's live tool-calling loop to the full repository operation catalogue;
+- route every privileged GitHub operation through the control-plane broker;
+- let Gemini Helium produce structured delegated task manifests with model selection, dependencies, and requested capabilities;
+- issue one task-specific grant/token to each delegated worker, enforce it at every tool call, and revoke it on completion, cancellation, timeout, or failure;
+- make the specialist pipeline execute Gemini's task graph rather than always invoking one fixed coder followed by fixed reviewers;
+- test real read, branch-write, PR, workflow, and repository-settings operations against the installed App;
+- verify that no App token, private key, or signing key enters any model prompt or specialist process.
+
+Until those items pass, report the system as **partially wired / not end-to-end ready**. Do not claim that Gemini Helium already has unrestricted operational control merely because the App token can be minted.
