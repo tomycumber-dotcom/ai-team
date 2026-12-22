@@ -278,6 +278,7 @@ def run_delegated_specialist(
         "TASK_TEXT": subtask,
         "TASK_AGENT_ID": agent_id,
         "TASK_GRANT_JSON": json.dumps(grant.to_wire()),
+        "PERMISSION_VERIFY_KEY": control_plane.permissions.public_key,
         "DELEGATED_GITHUB_TOKEN": control_plane.delegated_token(grant.grant_id),
         "AGENT_ROUTE": route,
         "AGENT_ROLE": role,
@@ -296,7 +297,7 @@ def run_delegated_specialist(
     })
     for name in (
         "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY",
-        "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_TOKEN",
+        "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_TOKEN", "PERMISSION_SIGNING_KEY",
     ):
         env.pop(name, None)
     runner = ROOT / "scripts" / "agent" / "run_agent.py"
