@@ -59,6 +59,30 @@ class AgentTaskModeTests(unittest.TestCase):
         run_agent.TASK_AGENT_ID = ""
         run_agent.GITHUB_OPERATION_BROKER = None
 
+    def test_worker_accepts_non_file_task_without_repository_discovery(self):
+        issuer = PermissionBroker("public-verifier-test-signing-key-123456")
+        grant = issuer.issue(
+            task_id="TASK_SETTINGS_ONLY",
+            agent_id="settings-specialist",
+            role="repository settings operator",
+            capabilities={"repository.settings.read", "repository.settings.write"},
+        )
+        with patch.dict(os.environ, {
+            "TASK_GRANT_JSON": json.dumps(grant.to_wire()),
+            "PERMISSION_VERIFY_KEY": issuer.public_key,
+            "TASK_AGENT_ID": "settings-specialist",
+            "DELEGATED_GITHUB_TOKEN": "scoped-settings-token",
+            "GITHUB_REPOSITORY": "owner/repo",
+            "SUPERVISOR_BRANCH": "supervisor/test",
+        }, clear=False):
+            run_agent.load_task_grant()
+            self.assertTrue(run_agent.has_capability("repository.settings.write"))
+            self.assertFalse(run_agent.has_capability("repo.discover"))
+        run_agent.ACTIVE_GRANT = None
+        run_agent.PERMISSION_PUBLIC_KEY = ""
+        run_agent.TASK_AGENT_ID = ""
+        run_agent.GITHUB_OPERATION_BROKER = None
+
     def test_read_change_diff_returns_branch_changes(self):
         with patch.object(run_agent, "get_diff", return_value="diff --git a/a b/a"):
             self.assertIn("diff --git", run_agent.read_change_diff()["diff"])
