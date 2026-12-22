@@ -338,6 +338,8 @@ class GitHubOperationBroker:
             branch = str(arguments["branch"]).strip()
             if not re.fullmatch(r"[A-Za-z0-9._/-]{1,180}", branch):
                 raise ValueError("A valid task branch name is required.")
+            if branch in {"main", "master"}:
+                raise PermissionError("Direct writes to the default branch are forbidden.")
             repo_info = self._call("repo.read", "GET", f"/repos/{self.repository}")
             if branch == repo_info.get("default_branch"):
                 raise PermissionError("Direct writes to the repository default branch are forbidden.")
@@ -360,6 +362,8 @@ class GitHubOperationBroker:
             branch = str(arguments["branch"]).strip()
             if not re.fullmatch(r"[A-Za-z0-9._/-]{1,180}", branch):
                 raise ValueError("A valid task branch name is required.")
+            if branch in {"main", "master"}:
+                raise PermissionError("Deleting files from the default branch is forbidden.")
             repo_info = self._call("repo.read", "GET", f"/repos/{self.repository}")
             if branch == repo_info.get("default_branch"):
                 raise PermissionError("Deleting files from the repository default branch is forbidden.")
