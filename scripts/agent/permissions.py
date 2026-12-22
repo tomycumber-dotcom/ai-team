@@ -15,8 +15,8 @@ from typing import Iterable
 
 
 SUPERVISOR_CAPABILITIES = frozenset({
-    "repo.discover", "repo.read", "repo.write",
-    "branch.create", "branch.update",
+    "repo.discover", "repo.read", "repo.write", "repo.delete_file",
+    "branch.create", "branch.update", "branch.delete",
     "pull_request.create", "pull_request.read", "pull_request.review",
     "checks.read", "checks.run",
     "workflow.read", "workflow.dispatch",
@@ -26,30 +26,14 @@ SUPERVISOR_CAPABILITIES = frozenset({
     "issues.read", "issues.write",
 })
 
-DELEGABLE_CAPABILITIES = frozenset({
-    "repo.discover", "repo.read", "repo.write",
-    "branch.create", "branch.update", "pull_request.create",
-    "pull_request.read", "pull_request.review",
-    "checks.read", "checks.run", "workflow.read",
-    "issues.read", "issues.write", "releases.read",
-})
+# The supervisor can delegate any capability in its own installed permission ceiling.
+DELEGABLE_CAPABILITIES = SUPERVISOR_CAPABILITIES
 
+# Roles describe work type, not a static permission ceiling. Gemini Helium chooses
+# the exact minimum capabilities for each individual task grant.
 ROLE_CAPABILITIES = {
-    "reader": frozenset({"repo.discover", "repo.read"}),
-    "coder": frozenset({
-        "repo.discover", "repo.read", "repo.write", "branch.create", "branch.update",
-        "pull_request.create", "pull_request.read", "checks.read", "checks.run", "workflow.read",
-        "issues.read", "issues.write",
-    }),
-    "reviewer": frozenset({
-        "repo.discover", "repo.read", "pull_request.read", "pull_request.review",
-        "checks.read", "workflow.read", "issues.read",
-    }),
-    "tester": frozenset({"repo.discover", "repo.read", "checks.read", "checks.run", "workflow.read"}),
-    "release_assistant": frozenset({
-        "repo.discover", "repo.read", "branch.create", "pull_request.read",
-        "pull_request.create", "releases.read",
-    }),
+    role: SUPERVISOR_CAPABILITIES
+    for role in ("reader", "coder", "reviewer", "tester", "release_assistant")
 }
 
 
