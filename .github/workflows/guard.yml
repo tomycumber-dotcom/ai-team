@@ -49,7 +49,7 @@ jobs:
             [[ -z "$file" ]] && continue
             lower_file="${file,,}"
             case "$lower_file" in
-              .env|.env.*|*/.env|*/.env.*|*.pem|*.key|*.p12|*.pfx|*.keystore|*secret*|*credential*|wrangler.toml|*lingua-db*|.git/*|*/.git/*)
+              .env|.env.*|*/.env|*/.env.*|.dev.vars|*/.dev.vars|.netrc|*/.netrc|.npmrc|*/.npmrc|.pypirc|*/.pypirc|credentials.json|*/credentials.json|secrets.json|*/secrets.json|id_rsa|*/id_rsa|id_ed25519|*/id_ed25519|authorized_keys|*/authorized_keys|known_hosts|*/known_hosts|*.pem|*.key|*.p12|*.pfx|*.keystore|*.tfstate|*.tfvars|*.asc|*.gpg|*.p8|*secret*|*credential*|wrangler.toml|*lingua-db*|.git/*|*/.git/*)
                 echo "Blocked sensitive path: $file"
                 echo "Secrets, credentials, private keys, deployment credentials, and Git metadata must never enter a PR."
                 exit 1
