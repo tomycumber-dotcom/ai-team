@@ -46,7 +46,7 @@ The supervisor operation catalogue currently covers:
 - discussion listing, creation, reading, and comments through GraphQL;
 - Projects v2 listing and management;
 - Actions secret-name metadata (never secret values), workflow and check-run inspection;
-- GitHub Pages configuration/disable, deployments, commit statuses, and release create/update/delete management.
+- GitHub Pages configuration/disable, deployment environments, deployments, commit statuses, security alert inspection/resolution (secret scanning, code scanning, Dependabot), and release create/update/delete management.
 
 Specialist tool lists are filtered by the exact capabilities in their task grant. The catalogue is intentionally explicit rather than exposing arbitrary HTTP requests or shell commands. Additional GitHub API areas can be added as typed operations when required.
 
@@ -63,6 +63,7 @@ Create a GitHub App owned by the repository owner and install it on `tomycumber-
 | Checks | Read and write |
 | Contents | Read and write |
 | Deployments | Read and write |
+| Environments | Read and write |
 | Discussions | Read and write |
 | Issues | Read and write |
 | Metadata | Read-only |
@@ -70,6 +71,9 @@ Create a GitHub App owned by the repository owner and install it on `tomycumber-
 | Pull requests | Read and write |
 | Repository projects | Read and write |
 | Commit statuses | Read and write |
+| Secret scanning alerts | Read and write |
+| Code scanning alerts (Security events) | Read and write |
+| Dependabot alerts (Vulnerability alerts) | Read and write |
 | Workflows | Read and write |
 
 Install the App on this repository. Repository selection must include `Lingua-learning`. The App's installation permissions are the hard maximum; Gemini Helium can delegate narrower subsets but cannot expand beyond the owner's configuration.
