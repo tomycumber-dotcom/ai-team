@@ -94,6 +94,12 @@ def parse_proposal(raw: str) -> dict[str, Any]:
         raise SupervisorError("Total proposed content exceeds the configured limit.")
     return {"summary": obj["summary"].strip(), "files": clean}
 
+def execution_report_path(task: str, run_id: str, attempt: str) -> str:
+    match = re.search(r"\\bTASK[_ -]?(\\d{3})\\b", task, re.IGNORECASE)
+    if match:
+        return f"{REPORT_DIR}/TASK_{match.group(1)}_EXECUTION_REPORT.md"
+    return f"{REPORT_DIR}/AUTO_TASK_{run_id}_ATTEMPT_{attempt}_EXECUTION_REPORT.md"
+
 def read_context(token: str, repo: str, base: str, raw_paths: str) -> list[dict[str, str]]:
     paths = [line.strip() for line in raw_paths.splitlines() if line.strip()]
     if len(paths) > MAX_CONTEXT_FILES:
@@ -196,7 +202,7 @@ def main() -> int:
             write_file(token, repo, branch, item["path"], item["content"])
             changed.append(item["path"])
 
-        report_path = f"{REPORT_DIR}/AUTO_TASK_{run_id}_ATTEMPT_{attempt}_EXECUTION_REPORT.md"
+        report_path = execution_report_path(task, run_id, attempt)
         date = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         report = f"""# Automated Task Execution Report
 
