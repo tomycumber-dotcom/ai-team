@@ -20,7 +20,7 @@ SUPERVISOR_CAPABILITIES = frozenset({
     "pull_request.create", "pull_request.read", "pull_request.review",
     "checks.read", "checks.run",
     "workflow.read", "workflow.dispatch",
-    "repository.settings.read", "repository.settings.write",
+    "repository.settings.read", "repository.settings.write", "supervisor.config.write",
     "collaborators.read", "collaborators.manage",
     "releases.read", "releases.write",
     "issues.read", "issues.write",
