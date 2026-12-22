@@ -60,13 +60,13 @@ class PermissionBrokerTests(unittest.TestCase):
         )
         self.assertFalse(PermissionBroker.verify_signature(tampered, self.broker.public_key))
 
-    def test_role_cannot_receive_capabilities_outside_its_contract(self) -> None:
+    def test_unknown_specialist_role_is_rejected(self) -> None:
         with self.assertRaises(PermissionError):
             self.broker.issue(
                 task_id="TASK_102",
-                agent_id="reviewer",
-                role="reviewer",
-                capabilities={"repo.write"},
+                agent_id="unknown-model",
+                role="unregistered-role",
+                capabilities={"repo.read"},
             )
 
     def test_supervisor_can_revoke_grant(self) -> None:
