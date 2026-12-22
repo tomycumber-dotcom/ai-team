@@ -35,7 +35,6 @@ class SupervisorControlPlane:
         missing = [
             f"{name}:{level}" for name, level in required.items()
             if effective.get(name) != level
-            and not (level == "read" and effective.get(name) == "write")
         ]
         if missing:
             self.github.revoke_installation_token(self.supervisor_token)
