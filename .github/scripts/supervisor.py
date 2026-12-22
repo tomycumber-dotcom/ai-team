@@ -139,16 +139,42 @@ def ask_gemini(task: str, rules: str, paths: list[str], context: list[dict[str, 
 محتويات الملفات المطلوبة:
 {json.dumps(context, ensure_ascii=False)}
 
-أخرج JSON فقط بهذا الشكل:
-{{"summary":"ملخص موجز","files":[{{"path":"مسار نسبي","content":"المحتوى الكامل للملف"}}]}}
+أخرج استجابة واحدة فقط مطابقة تمامًا لمخطط JSON البنيوي المحدد في إعدادات الطلب. لا تضف Markdown أو شروحًا أو نصًا خارج كائن JSON.
 أعد الملفات كاملة. لا تقترح حذف ملفات أو أوامر shell أو Git. لا تعدّل .github أو .ai أو docs/reports. لا تضع أسرارًا أو مفاتيح. لا تدّعِ تنفيذ اختبارات. لا تقترح إلا الملفات الضرورية.
 """
+    # Enforce the output contract at the API boundary instead of relying on
+    # prompt wording alone. This prevents multiple top-level JSON documents
+    # and prose from being accepted as a proposal.
+    response_schema = {
+        "type": "OBJECT",
+        "properties": {
+            "summary": {"type": "STRING"},
+            "files": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "path": {"type": "STRING"},
+                        "content": {"type": "STRING"},
+                    },
+                    "required": ["path", "content"],
+                },
+            },
+        },
+        "required": ["summary", "files"],
+    }
     response = client.models.generate_content(
         model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
         contents=prompt,
-        config={"response_mime_type": "application/json"},
+        config={
+            "response_mime_type": "application/json",
+            "response_schema": response_schema,
+        },
     )
-    return parse_proposal(response.text or "")
+    response_text = response.text or ""
+    if not response_text.strip():
+        raise SupervisorError("Gemini returned an empty structured response; no changes applied.")
+    return parse_proposal(response_text)
 
 def write_file(token: str, repo: str, branch: str, path: str, content: str) -> None:
     encoded = urllib.parse.quote(path, safe="/")
