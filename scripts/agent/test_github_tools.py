@@ -33,6 +33,17 @@ class GitHubToolSafetyTests(unittest.TestCase):
         self.assertNotIn("update_repository_settings", names)
         self.assertNotIn("update_branch_protection", names)
 
+    def test_zero_capability_specialist_gets_no_github_tools(self):
+        broker = GitHubOperationBroker(
+            repository="owner/repo",
+            token="metadata-only-token",
+            granted_capabilities=set(),
+            allowed_branch="supervisor/test",
+        )
+        self.assertEqual(openai_tool_declarations(set()), [])
+        with self.assertRaises(PermissionError):
+            broker.execute("repository_overview", {})
+
     def test_delegated_broker_rejects_ungranted_operation(self):
         broker = GitHubOperationBroker(
             repository="owner/repo",
