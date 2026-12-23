@@ -275,10 +275,16 @@ class SupervisorAuthorityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate Gemini tool"):
             orchestrator.validate_gemini_tool_declarations([declaration, declaration])
 
-    def test_transient_error_classifier(self):
+    def test_transient_error_classifier_matches_preflight_markers(self):
         self.assertFalse(orchestrator.is_transient_provider_error(RuntimeError("invalid API key")))
-        self.assertTrue(orchestrator.is_transient_provider_error(RuntimeError("503 UNAVAILABLE")))
-        self.assertTrue(orchestrator.is_transient_provider_error(RuntimeError("429 RESOURCE_EXHAUSTED")))
+        for marker in (
+            "408", "429", "500", "502", "503", "504", "529",
+            "RESOURCE_EXHAUSTED", "UNAVAILABLE", "DEADLINE_EXCEEDED",
+            "TOO MANY REQUESTS", "RATE_LIMIT", "RATE-LIMITED",
+            "TIMED OUT", "TIMEOUT", "CONNECTION RESET", "TEMPORARILY UNAVAILABLE",
+        ):
+            with self.subTest(marker=marker):
+                self.assertTrue(orchestrator.is_transient_provider_error(RuntimeError(marker)))
 
 
     def test_reviewer_verdict_must_match_exact_head_sha(self):
