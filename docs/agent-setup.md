@@ -31,7 +31,7 @@ This coding control plane is separate from the future AI language teacher inside
 8. On success, failure, or timeout, the supervisor revokes the grant and GitHub installation token. The execution report records issuance, checks, completion/failure, and revocation.
 9. Gemini Helium reviews specialist results and can delegate additional reviewer, tester, or repair tasks. The workflow reconciles local specialist commits with any GitHub API branch commits, pushes the task branch, and opens a draft PR when there are reviewable changes.
 
-The supervisor may delegate any capability within the GitHub App's installed permission ceiling. Role names are descriptive rather than hard-coded permission ceilings. Gemini should grant the minimum exact set required for each task.
+The supervisor receives the complete permission scope granted to the installed GitHub App. Specialist grants are task-specific and are validated against the typed GitHub operations implemented by the broker; role names are descriptive and do not restrict permissions. The broker verifies each requested GitHub permission against the actual installation manifest before minting a scoped token.
 
 ## Current GitHub operation catalogue
 
@@ -94,8 +94,24 @@ The existing provider secrets must also be configured for the selected routes:
 - `GEMINI_API_KEY` — Gemini Helium supervisor and Gemini specialist routes.
 - `XKIRO_API_KEY` — xKiro coding route.
 - `NVIDIA_API_KEY` — NVIDIA specialist routes.
-- `OPENROUTER_API_KEY` — configured free fallback routes where used.
+- `OPENROUTER_API_KEY` — OpenRouter discovery and fallback routes.
+- `MODEL_PROVIDER_KEYS_JSON` — optional JSON object mapping additional provider secret names to their values. Values remain in the trusted workflow/supervisor process and only the selected provider key is passed to its worker.
 
+To add providers without editing Python code, add a repository Actions **variable** named `MODEL_ROUTES_JSON`. Its value is a JSON object keyed by route ID. Each route defines `provider`, `base_url`, `model`, and `secret_name`, with optional `role`. Example:
+
+```json
+{
+  "mistral-coder": {
+    "provider": "Mistral",
+    "base_url": "https://api.mistral.ai/v1",
+    "model": "codestral-latest",
+    "secret_name": "MISTRAL_API_KEY",
+    "role": "Code implementation"
+  }
+}
+```
+
+Add the corresponding key to `MODEL_PROVIDER_KEYS_JSON` as a secret. Do not put credentials in `MODEL_ROUTES_JSON`. When `OPENROUTER_API_KEY` is present, the supervisor also discovers currently available free models that advertise tool/function calling support. Gemini Helium receives the live route catalogue, chooses a primary model and ordered fallbacks, and records which route actually completed the task. A fallback is attempted only when the failed attempt leaves the repository unchanged; partial work is never handed to another model.
 Never place any secret value in repository files, prompts, issue text, PR bodies, or logs. Repository secrets are not readable through this system. GitHub does not return stored Actions secret values through its API.
 
 ## Running a task

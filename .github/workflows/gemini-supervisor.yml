@@ -68,6 +68,8 @@ jobs:
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
+          MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           SUPERVISOR_APP_ID: ${{ secrets.SUPERVISOR_APP_ID }}
           SUPERVISOR_APP_PRIVATE_KEY: ${{ secrets.SUPERVISOR_APP_PRIVATE_KEY }}

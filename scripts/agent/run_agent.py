@@ -123,6 +123,29 @@ def safe_error(exc: Exception) -> str:
     return message[:2000]
 
 
+def selected_agent_route() -> ModelRoute:
+    """Resolve the route chosen by Gemini, including user-configured providers."""
+    raw = os.environ.get("AGENT_ROUTE_JSON", "").strip()
+    if raw:
+        try:
+            payload = json.loads(raw)
+            if not isinstance(payload, dict):
+                raise ValueError("route definition must be an object")
+            return ModelRoute(
+                role=str(payload["role"]),
+                provider=str(payload["provider"]),
+                base_url=str(payload["base_url"]),
+                model=str(payload["model"]),
+                secret_name=str(payload["secret_name"]),
+            )
+        except (KeyError, TypeError, json.JSONDecodeError, ValueError) as exc:
+            raise RuntimeError("Gemini supplied an invalid specialist model route.") from exc
+    route_key = os.environ.get("AGENT_ROUTE", "coder").strip()
+    if route_key not in ROUTES:
+        raise RuntimeError(f"Supervisor selected an unsupported specialist route: {route_key}")
+    return ROUTES[route_key]
+
+
 def model_client(route: ModelRoute) -> OpenAI:
     key = os.environ.get(route.secret_name)
     if not key:
@@ -528,9 +551,7 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
 def run_coder(task: str, plan: str, review_notes: str = "") -> str:
     route_key = os.environ.get("AGENT_ROUTE", "coder").strip()
-    if route_key not in ROUTES:
-        raise RuntimeError(f"Supervisor selected an unsupported specialist route: {route_key}")
-    route = ROUTES[route_key]
+    route = selected_agent_route()
     if READ_ONLY_TASK:
         access_instructions = (
             "You do not have repository file-write capability. Do not create, modify, or delete repository files. "

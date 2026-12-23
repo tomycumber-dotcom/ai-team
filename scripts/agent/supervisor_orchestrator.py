@@ -13,7 +13,7 @@ from pathlib import Path
 
 from control_plane import SupervisorControlPlane
 from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS
-from config import ROUTES, validate_task_length
+from config import ROUTES, available_model_routes, provider_secret_value, validate_task_length
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -161,8 +161,9 @@ DELEGATE_DECLARATION = {
         "type": "OBJECT",
         "properties": {
             "agent_id": {"type": "STRING"},
-            "role": {"type": "STRING", "enum": ["coder", "reviewer", "tester", "reader", "release_assistant"]},
-            "route": {"type": "STRING", "enum": sorted(ROUTES.keys())},
+            "role": {"type": "STRING"},
+            "route": {"type": "STRING", "description": "Any currently available route ID from the dynamic model registry."},
+            "fallback_routes": {"type": "ARRAY", "items": {"type": "STRING"}},
             "task": {"type": "STRING"},
             "capabilities": {"type": "ARRAY", "items": {"type": "STRING"}},
             "ttl_seconds": {"type": "INTEGER"},
@@ -268,12 +269,17 @@ def run_delegated_specialist(
         raise ValueError("Gemini must provide a short descriptive specialist role label.")
     if work_type not in {"implementation", "review", "testing", "inspection", "operations", "release"}:
         raise ValueError("Gemini must select a valid work_type for orchestration gates.")
-    if route not in ROUTES:
-        raise PermissionError("Gemini selected a model route that is not configured.")
-    route_secret = ROUTES[route].secret_name
-    route_secret_value = os.environ.get(route_secret, "").strip()
-    if not route_secret_value:
-        raise RuntimeError(f"Provider secret {route_secret} is not configured for route {route}.")
+    available_routes = available_model_routes()
+    if route not in available_routes:
+        raise PermissionError("Gemini selected a model route that is not currently available.")
+    selected_route = available_routes[route]
+    fallback_ids = arguments.get("fallback_routes", [])
+    if not isinstance(fallback_ids, list) or not all(isinstance(item, str) for item in fallback_ids):
+        raise ValueError("fallback_routes must be a list of route IDs.")
+    candidate_ids = list(dict.fromkeys([route, *fallback_ids]))[:4]
+    for candidate_id in candidate_ids:
+        if candidate_id not in available_routes:
+            raise PermissionError(f"Gemini selected an unavailable fallback route: {candidate_id}")
     if not subtask or len(subtask) > 6000:
         raise ValueError("A bounded specialist task of 1–6000 characters is required.")
     if not isinstance(raw_capabilities, list) or not all(isinstance(item, str) for item in raw_capabilities):
@@ -293,16 +299,14 @@ def run_delegated_specialist(
     report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
     env = os.environ.copy()
     for key in list(env):
-        if key.endswith("_API_KEY"):
+        if key.endswith("_API_KEY") or key == "MODEL_PROVIDER_KEYS_JSON":
             env.pop(key, None)
-    env[route_secret] = route_secret_value
     env.update({
         "TASK_TEXT": subtask,
         "TASK_AGENT_ID": agent_id,
         "TASK_GRANT_JSON": json.dumps(grant.to_wire()),
         "PERMISSION_VERIFY_KEY": control_plane.permissions.public_key,
         "DELEGATED_GITHUB_TOKEN": control_plane.delegated_token(grant.grant_id),
-        "AGENT_ROUTE": route,
         "AGENT_ROLE": role,
         "AGENT_WORK_TYPE": work_type,
         "DELEGATED_SPECIALIST_MODE": "true",
@@ -336,31 +340,73 @@ def run_delegated_specialist(
         "role": role,
         "work_type": work_type,
         "route": route,
-        "provider": ROUTES[route].provider,
-        "model": ROUTES[route].model,
+        "provider": selected_route.provider,
+        "model": selected_route.model,
         "capabilities": sorted(capabilities),
         "grant_id": grant.grant_id,
         "expires_at": grant.expires_at,
     })
-    print(f"DELEGATION STARTED — agent={agent_id}, role={role}, work_type={work_type}, provider={ROUTES[route].provider}, model={ROUTES[route].model}, capabilities={sorted(capabilities)}")
+    print(f"DELEGATION STARTED — agent={agent_id}, role={role}, work_type={work_type}, primary={selected_route.provider}/{selected_route.model}, capabilities={sorted(capabilities)}")
     try:
-        result = subprocess.run(
-            [sys.executable, str(runner)],
-            cwd=ROOT,
-            env=env,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=ttl,
-        )
+        result = None
+        route_failures: list[str] = []
+        for attempt_index, candidate_id in enumerate(candidate_ids):
+            attempt_route = available_routes[candidate_id]
+            route_key_value = provider_secret_value(attempt_route.secret_name)
+            if not route_key_value:
+                route_failures.append(f"{candidate_id}: missing credential {attempt_route.secret_name}")
+                print(f"MODEL FALLBACK — {candidate_id} skipped because its credential is unavailable.")
+                continue
+            attempt_env = env.copy()
+            attempt_env[attempt_route.secret_name] = route_key_value
+            attempt_env["AGENT_ROUTE"] = candidate_id
+            attempt_env["AGENT_ROUTE_JSON"] = json.dumps({
+                "role": attempt_route.role,
+                "provider": attempt_route.provider,
+                "base_url": attempt_route.base_url,
+                "model": attempt_route.model,
+                "secret_name": attempt_route.secret_name,
+            })
+            try:
+                attempt = subprocess.run(
+                    [sys.executable, str(runner)],
+                    cwd=ROOT,
+                    env=attempt_env,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=ttl,
+                )
+                output = (attempt.stdout or "")[-12000:]
+                errors = (attempt.stderr or "")[-6000:]
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                output = ""
+                errors = f"{type(exc).__name__}: {exc}"
+                attempt = None
+            if attempt is not None and attempt.returncode == 0:
+                result = attempt
+                selected_route = attempt_route
+                route = candidate_id
+                break
+            route_failures.append(
+                f"{candidate_id}: exit={attempt.returncode if attempt is not None else -1}; {(errors or output)[-1200:]}"
+            )
+            # Never let a second model inherit partial edits from a failed first attempt.
+            if current_head_sha() != before_agent_sha or repository_changed_files():
+                raise RuntimeError(
+                    f"Specialist {candidate_id} failed after changing the working tree; "
+                    "fallback was stopped to protect partial work. "
+                    + route_failures[-1]
+                )
+            print(f"MODEL FALLBACK — {candidate_id} failed without repository changes; trying the next candidate.")
+        if result is None:
+            raise RuntimeError("All selected model routes failed: " + " | ".join(route_failures))
         output = (result.stdout or "")[-12000:]
         errors = (result.stderr or "")[-6000:]
         if output:
             print(output)
         if errors:
             print(errors, file=sys.stderr)
-        if result.returncode:
-            raise RuntimeError(f"Specialist {agent_id} failed with exit code {result.returncode}: {errors[-2000:]}")
         report = report_path.read_text(encoding="utf-8") if report_path.exists() else ""
         synchronize_task_branch(control_plane, agent_id)
         after_agent_sha = current_head_sha()
@@ -386,8 +432,8 @@ def run_delegated_specialist(
             "role": role,
             "work_type": work_type,
             "route": route,
-            "provider": ROUTES[route].provider,
-            "model": ROUTES[route].model,
+            "provider": selected_route.provider,
+            "model": selected_route.model,
             "capabilities": sorted(capabilities),
             "status": "completed",
             "report": report[-12000:],
@@ -461,6 +507,7 @@ def run_gemini_supervisor(
     from google.genai import types
 
     declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
+    route_catalog = available_model_routes()
     validate_gemini_tool_declarations(declarations)
     tool = types.Tool(
         function_declarations=[
@@ -486,8 +533,8 @@ Human task:
 Operating contract:
 1. Start by inspecting repository_overview and list_repository_files on main. Read AGENTS.md, README.md, relevant source, tests, and repository policy before making changes.
 2. Create or use the isolated task branch named {branch}; never write directly to main.
-3. Decompose the task into bounded subtasks. Delegate coding, review, testing, reading, and release work to specialist models using delegate_specialist. Choose only routes currently present in scripts/agent/config.py; route choices are supplied dynamically to your tool. Assign the minimum exact capabilities required by each role and task. Do not grant repository administration or settings privileges to specialists.
-4. You are responsible for selecting which model handles each subtask. Use the model route that best fits the work, not a fixed one-model-for-everything rule. Delegated tools are automatically filtered to the signed grant. Never tell a model it has capabilities it was not granted.
+3. Decompose the task into bounded subtasks. Delegate coding, review, testing, reading, and release work to specialist models using delegate_specialist. Choose routes from the runtime registry: built-in routes, MODEL_ROUTES_JSON entries, and discovered free OpenRouter models. Route IDs are not hard-coded. Assign the minimum exact capabilities required by each role and task. You may grant any supported GitHub operation capability needed for the assigned task; the broker still enforces the owner-installed GitHub App ceiling. Never expose credentials or the supervisor token.
+4. You are responsible for selecting which model handles each subtask from the dynamically available model registry. Prefer the best fit, then nominate the next-best available route(s) as fallbacks. The route field accepts any available route ID, not only built-in names. Delegated tools are automatically filtered to the signed grant. Never tell a model it has capabilities it was not granted.
 5. Monitor every delegation result. If a specialist fails, diagnose it, adjust the task or assign another configured specialist, and retry within a reasonable bounded number of attempts. Do not silently omit failed subtasks.
 6. Independently inspect the changed files and diffs. Delegate at least one read-only reviewer for non-trivial code changes. Run tests through a tester delegation where useful. Resolve actionable findings and re-review.
 7. Use repository settings, branch protection, collaborator, workflow, issue, release, and pull-request tools only when they materially relate to the human task. You have the supervisor's full installed App permission ceiling; do not use powerful operations gratuitously.
@@ -529,6 +576,8 @@ Use tools until the work is actually complete. Then return a concise but detaile
         "For implementation, delegate an implementation specialist and then independent review and testing work_types as appropriate. "
         "Do not use the direct file-writing GitHub API tool if the local specialist can make the same change; "
         "the workflow will publish the isolated branch and open the draft PR after review."
+        "\\n\\nAVAILABLE MODEL ROUTES (use these exact route IDs):\\n"
+        + json.dumps({key: {"provider": value.provider, "model": value.model, "role": value.role} for key, value in route_catalog.items()}, ensure_ascii=False)[:18000]
     )
     history: list[Any] = [
         types.Content(role="user", parts=[types.Part.from_text(text=system)])

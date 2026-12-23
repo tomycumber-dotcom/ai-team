@@ -5,7 +5,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-from github_app import GitHubAppTokenBroker, SUPERVISOR_APP_PERMISSIONS
+from github_app import GitHubAppTokenBroker
 from permissions import PermissionBroker, TaskGrant
 
 
@@ -30,19 +30,11 @@ class SupervisorControlPlane:
         """Mint the supervisor's maximum configured App token and verify repository access and the effective App permission scope."""
         issued = self.github.mint_supervisor_token()
         self.supervisor_token = issued["token"]
-        required = dict(SUPERVISOR_APP_PERMISSIONS)
         effective = issued.get("permissions") or {}
-        missing = [
-            f"{name}:{level}" for name, level in required.items()
-            if effective.get(name) != level
-        ]
-        if missing:
+        if not effective:
             self.github.revoke_installation_token(self.supervisor_token)
             self.supervisor_token = None
-            raise PermissionError(
-                "GitHub App installation is missing required supervisor permissions: "
-                + ", ".join(missing)
-            )
+            raise PermissionError("GitHub App returned no effective installation permissions.")
         try:
             self.repository_access = self.github.verify_repository_access(
                 self.supervisor_token, self.repository

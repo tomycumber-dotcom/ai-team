@@ -1,0 +1,114 @@
+"""Regression tests for dynamic model discovery and provider credential resolution."""
+from __future__ import annotations
+
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from config import (
+    ModelRoute,
+    available_model_routes,
+    configured_model_routes,
+    discover_openrouter_free_routes,
+    provider_secret_value,
+)
+
+
+class _FakeResponse:
+    def __init__(self, payload: dict[str, object]) -> None:
+        self.payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def read(self) -> bytes:
+        return json.dumps(self.payload).encode("utf-8")
+
+
+class DynamicModelRegistryTests(unittest.TestCase):
+    def test_custom_openai_compatible_route_is_loaded(self) -> None:
+        registry = {
+            "custom-coder": {
+                "provider": "Custom Provider",
+                "base_url": "https://models.example/v1",
+                "model": "coder-v2",
+                "secret_name": "CUSTOM_PROVIDER_KEY",
+                "role": "Code specialist",
+            }
+        }
+        with patch.dict(os.environ, {"MODEL_ROUTES_JSON": json.dumps(registry)}, clear=False):
+            routes = configured_model_routes()
+        self.assertIn("custom-coder", routes)
+        self.assertEqual(routes["custom-coder"].provider, "Custom Provider")
+        self.assertEqual(routes["custom-coder"].model, "coder-v2")
+
+    def test_provider_secret_can_be_resolved_from_shared_secret_map(self) -> None:
+        with patch.dict(
+            os.environ,
+            {"MODEL_PROVIDER_KEYS_JSON": json.dumps({"CUSTOM_PROVIDER_KEY": "private-value"})},
+            clear=True,
+        ):
+            self.assertEqual(provider_secret_value("CUSTOM_PROVIDER_KEY"), "private-value")
+
+    def test_direct_provider_secret_takes_precedence(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "CUSTOM_PROVIDER_KEY": "direct-value",
+                "MODEL_PROVIDER_KEYS_JSON": json.dumps({"CUSTOM_PROVIDER_KEY": "mapped-value"}),
+            },
+            clear=True,
+        ):
+            self.assertEqual(provider_secret_value("CUSTOM_PROVIDER_KEY"), "direct-value")
+
+    def test_openrouter_discovery_keeps_free_tool_capable_models(self) -> None:
+        payload = {
+            "data": [
+                {
+                    "id": "vendor/free-coder:free",
+                    "name": "Free Coder",
+                    "pricing": {"prompt": "0", "completion": "0"},
+                    "supported_parameters": ["tools", "tool_choice"],
+                },
+                {
+                    "id": "vendor/free-chat:free",
+                    "name": "Free Chat",
+                    "pricing": {"prompt": "0", "completion": "0"},
+                    "supported_parameters": ["temperature"],
+                },
+                {
+                    "id": "vendor/paid-coder",
+                    "name": "Paid Coder",
+                    "pricing": {"prompt": "0.01", "completion": "0.02"},
+                    "supported_parameters": ["tools"],
+                },
+            ]
+        }
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True):
+            with patch("config.urllib.request.urlopen", return_value=_FakeResponse(payload)):
+                routes = discover_openrouter_free_routes()
+        self.assertEqual(list(routes), ["openrouter/vendor/free-coder:free"])
+        self.assertEqual(routes["openrouter/vendor/free-coder:free"].provider, "OpenRouter")
+
+    def test_available_registry_includes_custom_and_builtin_routes(self) -> None:
+        registry = {
+            "custom-reviewer": {
+                "provider": "Custom",
+                "base_url": "https://models.example/v1",
+                "model": "review-v1",
+                "secret_name": "CUSTOM_KEY",
+            }
+        }
+        with patch.dict(os.environ, {"MODEL_ROUTES_JSON": json.dumps(registry)}, clear=False):
+            routes = available_model_routes(discover=False)
+        self.assertIn("coder", routes)
+        self.assertIn("custom-reviewer", routes)
+        self.assertIsInstance(routes["custom-reviewer"], ModelRoute)
+
+
+if __name__ == "__main__":
+    unittest.main()

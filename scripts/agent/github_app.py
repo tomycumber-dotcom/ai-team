@@ -186,14 +186,14 @@ class GitHubAppTokenBroker:
             )
 
     def mint_installation_token(self, permissions: dict[str, str]) -> dict[str, Any]:
-        allowed = set(SUPERVISOR_APP_PERMISSIONS)
-        if not permissions or set(permissions) - allowed:
-            raise PermissionError("Requested GitHub permissions exceed the supervisor App policy.")
+        installed = self.installed_permissions()
+        if not permissions or set(permissions) - set(installed):
+            raise PermissionError("Requested GitHub permissions exceed the owner-installed App permissions.")
         for name, level in permissions.items():
             if level not in {"read", "write"}:
                 raise ValueError(f"Invalid permission level for {name}.")
-            if level == "write" and SUPERVISOR_APP_PERMISSIONS[name] != "write":
-                raise PermissionError(f"The supervisor App policy does not allow {name}:write.")
+            if not self._permission_level_satisfies(installed.get(name), level):
+                raise PermissionError(f"The owner-installed App permission does not allow {name}:{level}.")
 
         requested = dict(permissions)
         result = self._request(
@@ -221,23 +221,14 @@ class GitHubAppTokenBroker:
         }
 
     def mint_supervisor_token(self) -> dict[str, Any]:
-        """Mint the installation's granted maximum without re-requesting its permissions.
+        """Mint the installation's complete owner-approved permission scope.
 
-        GitHub rejects a requested permission map if even one entry differs from
-        the installation grant. Omitting the map asks GitHub for the permissions
-        already granted, then we verify the returned effective scope ourselves.
+        The installation manifest is authoritative. The supervisor must not be
+        limited by a second, narrower permission list maintained in source code.
         """
         installed = self.installed_permissions()
-        missing = {
-            name: level for name, level in SUPERVISOR_APP_PERMISSIONS.items()
-            if not self._permission_level_satisfies(installed.get(name), level)
-        }
-        if missing:
-            raise GitHubAppError(
-                "GitHub App installation is missing required permissions: "
-                + ", ".join(f"{name}:{level}" for name, level in missing.items())
-                + ". The installation permission manifest does not match the App configuration."
-            )
+        if not installed:
+            raise GitHubAppError("GitHub App installation returned an empty permission manifest.")
         result = self._request(
             "POST",
             f"/app/installations/{self.installation_id}/access_tokens",
@@ -246,9 +237,9 @@ class GitHubAppTokenBroker:
         token = result.get("token")
         if not token:
             raise GitHubAppError("GitHub did not return a supervisor installation token.")
-        effective = result.get("permissions") or {}
+        effective = {str(name): str(level) for name, level in (result.get("permissions") or {}).items()}
         try:
-            self._verify_effective_permissions(effective, SUPERVISOR_APP_PERMISSIONS)
+            self._verify_effective_permissions(effective, installed)
         except GitHubAppError:
             try:
                 self.revoke_installation_token(token)
