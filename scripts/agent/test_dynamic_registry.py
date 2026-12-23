@@ -345,6 +345,16 @@ class DynamicModelRegistryTests(unittest.TestCase):
         self.assertEqual(rank_model_routes("implementation", routes)[0][0], "coder")
         self.assertEqual(rank_model_routes("review", routes)[0][0], "reviewer")
 
+
+    def test_builtin_routes_declare_capabilities_for_dynamic_ranking(self) -> None:
+        routes = configured_model_routes()
+        for route_id, route in routes.items():
+            if route_id in {"planner", "coder", "architect", "code_reviewer", "ux_reviewer", "openrouter/free"}:
+                self.assertIn("tool_calling", route.capabilities, route_id)
+        self.assertEqual(rank_model_routes("implementation", routes)[0][0], "coder")
+        self.assertEqual(rank_model_routes("planning", routes)[0][0], "planner")
+        self.assertEqual(rank_model_routes("security_audit", routes)[0][0], "architect")
+
     def test_non_tool_capable_configured_route_is_not_executable(self) -> None:
         registry = {
             "no-tools": {
