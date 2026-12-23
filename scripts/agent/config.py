@@ -45,7 +45,7 @@ ROUTES = {
         model="qwen/qwen3-coder-plus:free",
         secret_name="XKIRO_API_KEY",
         capabilities=("coding", "code_generation", "reasoning", "tool_calling", "testing", "test_analysis", "code_execution"),
-        task_types=("implementation", "testing"),
+        task_types=("implementation", "documentation", "testing"),
     ),
     "architect": ModelRoute(
         role="Architecture and implementation reviewer",
@@ -160,7 +160,7 @@ def _environment_route_profile(provider: str, model: str) -> tuple[tuple[str, ..
     )
     coder = (
         ("coding", "code_generation", "reasoning", "tool_calling", "testing", "test_analysis", "code_execution"),
-        ("implementation", "testing"),
+        ("implementation", "documentation", "testing"),
     )
     reviewer = (
         ("reasoning", "code_review", "security_review", "tool_calling", "structured_output"),
@@ -376,6 +376,7 @@ def available_executable_model_routes(*, discover: bool = True) -> dict[str, Mod
 
 WORK_TYPE_CAPABILITIES = {
     "implementation": {"coding", "code_generation", "tool_calling"},
+    "documentation": {"code_generation", "reasoning", "tool_calling"},
     "review": {"code_review", "reasoning", "security_review", "tool_calling"},
     "testing": {"testing", "test_analysis", "code_execution", "tool_calling"},
     "inspection": {"analysis", "reasoning", "tool_calling"},
