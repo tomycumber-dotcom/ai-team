@@ -44,7 +44,7 @@ ROUTES = {
         base_url="https://api.xkiro.com/v1",
         model="qwen/qwen3-coder-plus:free",
         secret_name="XKIRO_API_KEY",
-        capabilities=("coding", "code_generation", "reasoning", "tool_calling"),
+        capabilities=("coding", "code_generation", "reasoning", "tool_calling", "testing", "test_analysis", "code_execution"),
         task_types=("implementation", "testing"),
     ),
     "architect": ModelRoute(
