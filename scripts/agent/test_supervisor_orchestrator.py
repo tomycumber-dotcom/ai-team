@@ -156,7 +156,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
             self.assertIn("# Gemini Helium Central Supervisor — Execution Report\n\n", report)
             self.assertIn("- Repository: owner/repo\n", report)
             self.assertIn("## Human task\n\nInspect the repository.", report)
-            self.assertNotIn("\\n", report)
+            self.assertNotIn("\n", report)
         finally:
             orchestrator.ORCHESTRATION_AUDIT[:] = previous
 
@@ -279,7 +279,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
 
     def test_reviewer_verdict_must_match_exact_head_sha(self):
-        report = "REVIEW_VERDICT: APPROVE\\nREVIEWED_SHA: abcdef1234567890\\n"
+        report = "REVIEW_VERDICT: APPROVE\nREVIEWED_SHA: abcdef1234567890\n"
         accepted, reason = orchestrator.validate_specialist_quality_report(
             "review", report, "abcdef1234567890"
         )
@@ -292,8 +292,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
     def test_testing_verdict_requires_real_passing_test_record(self):
         passed = (
-            "TEST_VERDICT: PASS\\nTESTED_SHA: abcdef1234567890\\n"
-            "## Checks\\n- test: passed\\n"
+            "TEST_VERDICT: PASS\nTESTED_SHA: abcdef1234567890\n"
+            "## Checks\n- test: passed\n"
         )
         accepted, _ = orchestrator.validate_specialist_quality_report(
             "testing", passed, "abcdef1234567890"
@@ -309,7 +309,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
     def test_review_and_test_reports_without_verdict_are_not_accepted(self):
         for work_type in ("review", "testing"):
             accepted, reason = orchestrator.validate_specialist_quality_report(
-                work_type, "# report\\nLooks good.", "abcdef1234567890"
+                work_type, "# report\nLooks good.", "abcdef1234567890"
             )
             self.assertFalse(accepted)
             self.assertIn("missing", reason)
