@@ -296,8 +296,8 @@ def read_specialist_report(report_path: Path) -> str:
 def validate_specialist_quality_report(work_type: str, report: str, expected_sha: str) -> tuple[bool, str]:
     """Require explicit role verdicts tied to the exact revision under review/test."""
     if work_type == "review":
-        verdict = re.search(r"(?m)^REVIEW_VERDICT:\\s*(APPROVE|REQUEST_CHANGES)\\s*$", report)
-        reviewed_sha = re.search(r"(?m)^REVIEWED_SHA:\\s*([0-9a-f]{7,40})\\s*$", report, re.IGNORECASE)
+        verdict = re.search(r"(?m)^REVIEW_VERDICT:\s*(APPROVE|REQUEST_CHANGES)\s*$", report)
+        reviewed_sha = re.search(r"(?m)^REVIEWED_SHA:\s*([0-9a-f]{7,40})\s*$", report, re.IGNORECASE)
         if not verdict or not reviewed_sha:
             return False, "Reviewer report is missing the required verdict or reviewed SHA."
         if reviewed_sha.group(1).lower() != expected_sha.lower():
@@ -306,9 +306,9 @@ def validate_specialist_quality_report(work_type: str, report: str, expected_sha
             return False, "Independent reviewer requested changes."
         return True, "Reviewer approved the exact current HEAD SHA."
     if work_type == "testing":
-        verdict = re.search(r"(?m)^TEST_VERDICT:\\s*(PASS|FAIL)\\s*$", report)
-        tested_sha = re.search(r"(?m)^TESTED_SHA:\\s*([0-9a-f]{7,40})\\s*$", report, re.IGNORECASE)
-        test_passed = re.search(r"(?mi)^- test: passed(?:\\s|$)", report)
+        verdict = re.search(r"(?m)^TEST_VERDICT:\s*(PASS|FAIL)\s*$", report)
+        tested_sha = re.search(r"(?m)^TESTED_SHA:\s*([0-9a-f]{7,40})\s*$", report, re.IGNORECASE)
+        test_passed = re.search(r"(?mi)^- test: passed(?:\s|$)", report)
         if not verdict or not tested_sha:
             return False, "Testing report is missing the required verdict or tested SHA."
         if tested_sha.group(1).lower() != expected_sha.lower():
