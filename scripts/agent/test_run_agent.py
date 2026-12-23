@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import run_agent
 from permissions import PermissionBroker
-from config import MAX_TASK_CHARS, validate_task_length
+from config import MAX_TASK_CHARS, ModelRoute, validate_task_length
 
 
 class AgentTaskModeTests(unittest.TestCase):
@@ -30,10 +30,9 @@ class AgentTaskModeTests(unittest.TestCase):
             })(),
         })()
         with patch("run_agent.USAGE", []):
-            from run_agent import USAGE, record_usage
-            record_usage(route, response)
-            self.assertEqual(USAGE[0]["model"], "vendor/actual-free-model")
-            self.assertEqual(USAGE[0]["configured_model"], "openrouter/free")
+            run_agent.record_usage(route, response)
+            self.assertEqual(run_agent.USAGE[0]["model"], "vendor/actual-free-model")
+            self.assertEqual(run_agent.USAGE[0]["configured_model"], "openrouter/free")
 
     def test_shared_task_limit_accepts_long_audit_and_rejects_oversize_input(self):
         validate_task_length("x" * MAX_TASK_CHARS)
