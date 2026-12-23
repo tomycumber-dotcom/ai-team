@@ -395,7 +395,7 @@ def prepare_project_dependencies() -> dict[str, Any]:
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300, check=False,
     )
     if result.returncode:
-        raise RuntimeError("Dependency installation failed:\\n" + (result.stdout or "")[-12000:])
+        raise RuntimeError("Dependency installation failed:\n" + (result.stdout or "")[-12000:])
     return {"status": "passed", "command": " ".join(command)}
 
 
@@ -422,10 +422,10 @@ def run_check(name: str) -> dict[str, Any]:
                 )
             except subprocess.TimeoutExpired:
                 return {"check": name, "status": "failed", "output": f"Python tests timed out in {directory}."}
-            outputs.append(f"### {directory} (exit {result.returncode})\\n{result.stdout or ''}")
+            outputs.append(f"### {directory} (exit {result.returncode})\n{result.stdout or ''}")
             if result.returncode:
-                return {"check": name, "status": "failed", "exit_code": result.returncode, "output": "\\n".join(outputs)[-12000:]}
-        return {"check": name, "status": "passed", "command": "python -m unittest discover", "output": "\\n".join(outputs)[-12000:]}
+                return {"check": name, "status": "failed", "exit_code": result.returncode, "output": "\n".join(outputs)[-12000:]}
+        return {"check": name, "status": "passed", "command": "python -m unittest discover", "output": "\n".join(outputs)[-12000:]}
     if name not in CHECK_COMMANDS:
         return {"error": "Unsupported check. Allowed checks: " + ", ".join(CHECKS)}
     package_file = ROOT / "package.json"
@@ -601,8 +601,8 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
     specialist_work_type = os.environ.get("AGENT_WORK_TYPE", "implementation").strip()
     if specialist_work_type == "testing":
         role_instructions = (
-            f"You are the {specialist_role} testing specialist. You MUST call run_check with name=test when available, "
-            "report the actual tool result, and never claim PASS when the test check is failed or skipped. "
+            f"You are the {specialist_role} testing specialist. You MUST run python_tests for Python/supervisor work and test for frontend work; "
+            "run both when both apply. Report actual tool results and never claim PASS for failed or skipped checks. "
             "Conclude with exact machine-readable lines TEST_VERDICT: PASS or TEST_VERDICT: FAIL, and "
             "TESTED_SHA: followed by the current HEAD SHA supplied in the task. "
             "Do not modify files unless repo.write is explicitly granted and the task requires it. "
@@ -766,15 +766,15 @@ def get_diff() -> str:
                 parts.append(value)
         except RuntimeError:
             pass
-    diff = "\\n\\n".join(parts)
+    diff = "\n\n".join(parts)
     untracked = git_output("ls-files", "--others", "--exclude-standard").splitlines()
     blocks = []
     for name in untracked:
         target = resolve_read_path(name)
         if target.is_file() and target.stat().st_size <= MAX_FILE_BYTES:
-            blocks.append(f"NEW FILE: {name}\\n" + target.read_text(encoding="utf-8"))
+            blocks.append(f"NEW FILE: {name}\n" + target.read_text(encoding="utf-8"))
     if blocks:
-        diff = (diff + "\\n\\n" + "\\n\\n".join(blocks)).strip()
+        diff = (diff + "\n\n" + "\n\n".join(blocks)).strip()
     return diff[:MAX_REVIEW_DIFF_CHARS]
 
 
