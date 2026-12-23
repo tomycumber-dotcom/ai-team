@@ -42,6 +42,37 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual(child["SUPERVISOR_BRANCH"], "task-branch")
         self.assertEqual(child["SAFE_SETTING"], "kept")
 
+    def test_task_branch_creation_reuses_only_confirmed_duplicate_ref(self):
+        class FakeGitHub:
+            def __init__(self, error):
+                self.error = error
+                self.calls = []
+
+            def execute(self, name, arguments):
+                self.calls.append((name, arguments))
+                if self.error:
+                    raise RuntimeError(self.error)
+                return {"branch": arguments["branch"], "sha": "abc123"}
+
+        previous = list(orchestrator.ORCHESTRATION_AUDIT)
+        orchestrator.ORCHESTRATION_AUDIT.clear()
+        try:
+            created = FakeGitHub(None)
+            result = orchestrator.create_or_reuse_task_branch(created, "supervisor/test")
+            self.assertEqual(result["sha"], "abc123")
+            self.assertEqual(orchestrator.ORCHESTRATION_AUDIT[-1]["event"], "task_branch_created")
+
+            duplicate = FakeGitHub("GitHub API returned HTTP 422: Reference already exists")
+            result = orchestrator.create_or_reuse_task_branch(duplicate, "supervisor/test")
+            self.assertEqual(result["status"], "reused")
+            self.assertEqual(orchestrator.ORCHESTRATION_AUDIT[-1]["event"], "task_branch_reused")
+
+            invalid = FakeGitHub("GitHub API returned HTTP 422: Invalid ref name")
+            with self.assertRaisesRegex(RuntimeError, "Invalid ref name"):
+                orchestrator.create_or_reuse_task_branch(invalid, "bad ref")
+        finally:
+            orchestrator.ORCHESTRATION_AUDIT[:] = previous
+
     def test_initial_repository_context_does_not_call_optional_settings_or_ruleset_endpoints(self):
         class FakeGitHub:
             def __init__(self):
