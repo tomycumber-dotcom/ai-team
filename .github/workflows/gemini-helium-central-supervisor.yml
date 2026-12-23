@@ -80,7 +80,7 @@ jobs:
         run: python -m pip install --disable-pip-version-check -r scripts/agent/requirements.txt
       - name: Run live function-calling preflight
         env:
-          GEMINI_MODEL: ${{ vars.GEMINI_SUPERVISOR_MODEL || 'gemini-helium' }}
+          GEMINI_MODEL: gemini-helium
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -111,7 +111,7 @@ jobs:
       - name: Execute real Gemini Helium supervised task
         env:
           TASK_TEXT: "Create docs/supervisor-live-smoke.md. Document the actual Gemini Helium supervisor lifecycle from this repository: planning, signed TaskGrant issuance, live route preflight, scoped specialist delegation, independent review, test verification, SHA-bound acceptance, draft PR publication, and token/grant revocation. Base every statement on repository code. Modify only this new documentation file. Do not claim any live success not evidenced in this run. Run the relevant repository checks."
-          GEMINI_MODEL: ${{ vars.GEMINI_SUPERVISOR_MODEL || 'gemini-helium' }}
+          GEMINI_MODEL: gemini-helium
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -238,7 +238,7 @@ jobs:
 
       - name: Live preflight for Gemini Helium and configured specialist routes
         env:
-          GEMINI_MODEL: ${{ vars.GEMINI_SUPERVISOR_MODEL || 'gemini-helium' }}
+          GEMINI_MODEL: gemini-helium
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -268,7 +268,7 @@ jobs:
       - name: Run Gemini Helium central orchestration
         env:
           TASK_TEXT: ${{ inputs.prompt }}
-          GEMINI_MODEL: ${{ vars.GEMINI_SUPERVISOR_MODEL || 'gemini-helium' }}
+          GEMINI_MODEL: gemini-helium
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
