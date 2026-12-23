@@ -97,5 +97,9 @@ class FinalAcceptanceGateTests(unittest.TestCase):
                 json.dumps(payload), CRITERIA, expected_sha="abcdef1234567890"
             )
 
-if __name__ == "__main__":
+
+    def test_rejects_missing_or_invalid_current_head_sha(self):
+        with self.assertRaisesRegex(ValueError, "exact 40-character current HEAD SHA"):
+            validate_final_acceptance(decision(), CRITERIA, expected_sha="short")
+\nif __name__ == "__main__":
     unittest.main()
