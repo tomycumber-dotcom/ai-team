@@ -1,0 +1,54 @@
+"""Regression tests for transient failures in the live model preflight."""
+import unittest
+from unittest.mock import patch
+
+from smoke_test import is_transient_preflight_failure, probe_with_retries
+
+
+class PreflightRetryTests(unittest.TestCase):
+    def test_recognizes_transient_provider_failures(self):
+        for detail in (
+            "ServerError: 503 UNAVAILABLE",
+            "RateLimitError: 429 TOO MANY REQUESTS",
+            "RESOURCE_EXHAUSTED",
+            "Connection reset by peer",
+        ):
+            with self.subTest(detail=detail):
+                self.assertTrue(is_transient_preflight_failure(detail))
+
+    def test_does_not_retry_permanent_configuration_failures(self):
+        self.assertFalse(is_transient_preflight_failure("401 invalid API key"))
+        self.assertFalse(is_transient_preflight_failure("unknown model name"))
+
+    @patch("time.sleep")
+    def test_retries_transient_failure_then_accepts_success(self, sleep):
+        probe = unittest.mock.Mock(
+            side_effect=[
+                (False, "ServerError: 503 UNAVAILABLE"),
+                (True, "tool_call=PASS"),
+            ]
+        )
+        result = probe_with_retries(probe, retry_delays=(2, 5))
+        self.assertEqual(result, (True, "tool_call=PASS"))
+        self.assertEqual(probe.call_count, 2)
+        sleep.assert_called_once_with(2)
+
+    @patch("time.sleep")
+    def test_does_not_retry_permanent_failure(self, sleep):
+        probe = unittest.mock.Mock(return_value=(False, "401 invalid API key"))
+        result = probe_with_retries(probe, retry_delays=(2, 5))
+        self.assertEqual(result, (False, "401 invalid API key"))
+        probe.assert_called_once()
+        sleep.assert_not_called()
+
+    @patch("time.sleep")
+    def test_returns_failure_after_bounded_transient_retries(self, sleep):
+        probe = unittest.mock.Mock(return_value=(False, "503 UNAVAILABLE"))
+        result = probe_with_retries(probe, retry_delays=(2, 5))
+        self.assertEqual(result, (False, "503 UNAVAILABLE"))
+        self.assertEqual(probe.call_count, 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 5])
+
+
+if __name__ == "__main__":
+    unittest.main()
