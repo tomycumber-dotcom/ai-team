@@ -123,4 +123,8 @@ class SupervisorControlPlane:
                 errors.append(f"Supervisor token revocation failed ({type(exc).__name__}).")
             else:
                 self.supervisor_token = None
+        retry_pending = getattr(self.github, "retry_pending_revocations", None)
+        if callable(retry_pending):
+            for error_type in retry_pending():
+                errors.append(f"Previously failed token revocation remains pending ({error_type}).")
         return errors
