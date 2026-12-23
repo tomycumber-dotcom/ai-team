@@ -62,6 +62,7 @@ PERMISSION_PUBLIC_KEY = ""
 ACTIVE_GRANT: TaskGrant | None = None
 TASK_AGENT_ID = ""
 PERMISSION_AUDIT: list[dict[str, Any]] = []
+CHECK_AUDIT: list[dict[str, Any]] = []
 GITHUB_OPERATION_BROKER: GitHubOperationBroker | None = None
 
 
@@ -547,7 +548,9 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == "write_file":
             return write_file(str(arguments.get("path", "")), str(arguments.get("content", "")))
         if name == "run_check":
-            return run_check(str(arguments.get("name", "")))
+            result = run_check(str(arguments.get("name", "")))
+            CHECK_AUDIT.append(result)
+            return result
         return {"error": "Unknown tool."}
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
@@ -572,13 +575,18 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
     specialist_work_type = os.environ.get("AGENT_WORK_TYPE", "implementation").strip()
     if specialist_work_type == "testing":
         role_instructions = (
-            f"You are the {specialist_role} testing specialist. Prioritize authorized checks and test evidence. "
+            f"You are the {specialist_role} testing specialist. You MUST call run_check with name=test when available, "
+            "report the actual tool result, and never claim PASS when the test check is failed or skipped. "
+            "Conclude with exact machine-readable lines TEST_VERDICT: PASS or TEST_VERDICT: FAIL, and "
+            "TESTED_SHA: followed by the current HEAD SHA supplied in the task. "
             "Do not modify files unless repo.write is explicitly granted and the task requires it. "
         )
     elif specialist_work_type == "review":
         role_instructions = (
             f"You are the independent {specialist_role} reviewer. Inspect the actual task diff, identify correctness, "
             "security, maintainability, and regression risks, and submit a formal review only if pull_request.review is granted. "
+            "Conclude with exact machine-readable lines REVIEW_VERDICT: APPROVE or REVIEW_VERDICT: REQUEST_CHANGES, "
+            "and REVIEWED_SHA: followed by the current HEAD SHA supplied in the task. "
             "Do not modify files unless repo.write is explicitly granted and the task asks for repairs. "
         )
     elif READ_ONLY_TASK:
@@ -590,6 +598,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
         role_instructions = (
             f"You are the {specialist_role} implementation specialist for the LINGUA LEARNING repository. "
         )
+    current_head = git_output("rev-parse", "HEAD")
     system = (
         role_instructions
         + access_instructions
@@ -605,7 +614,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
         "Do not claim a check passed unless run_check returned passed. If requirements are ambiguous, "
         "state the blocker rather than inventing product behavior. Finish with a concise implementation summary."
     )
-    user = f"Task:\n{task}\n\nApproved plan:\n{plan}"
+    user = f"Task:\n{task}\n\nApproved plan:\n{plan}\n\nCurrent HEAD SHA: {current_head}"
     if review_notes:
         user += f"\n\nIndependent review findings to address:\n{review_notes}"
     messages: list[dict[str, Any]] = [
@@ -815,6 +824,7 @@ def write_report(task: str, plan: str, coder_summary: str, checks: list[dict[str
         )
     else:
         sections.append("- No delegated capability events were recorded.")
+    sections.extend(["## Specialist revision", f"- HEAD SHA: {git_output('rev-parse', 'HEAD')}"])
     sections.extend(["## Changed files", *[f"- {name}" for name in changed]])
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text("\n\n".join(sections) + "\n", encoding="utf-8")
@@ -878,7 +888,7 @@ def main() -> int:
         uncommitted = git_output("status", "--porcelain", "--untracked-files=all")
         if READ_ONLY_TASK and uncommitted:
             raise RuntimeError("Read-only specialist created uncommitted repository changes: " + uncommitted[:2000])
-        write_report(task, plan, coder_summary, [], {}, changed)
+        write_report(task, plan, coder_summary, CHECK_AUDIT, {}, changed)
         print(f"DELEGATED SPECIALIST COMPLETE — {specialist_role}; changed_files={changed}")
         return 0
 
