@@ -18,7 +18,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: gemini-helium-supervisor-main
+  group: gemini-helium-supervisor-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
