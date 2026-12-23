@@ -17,10 +17,6 @@ permissions:
   contents: write
   pull-requests: write
 
-concurrency:
-  group: gemini-helium-supervisor-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   runner-diagnostics:
     name: Verify central workflow runner startup
@@ -260,6 +256,9 @@ jobs:
 
   supervise:
     if: github.event_name == 'workflow_dispatch'
+    concurrency:
+      group: gemini-helium-supervisor-${{ github.ref }}
+      cancel-in-progress: false
     name: Plan, delegate, monitor, review, and report
     runs-on: ubuntu-latest
     timeout-minutes: 50
