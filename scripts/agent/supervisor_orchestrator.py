@@ -748,7 +748,10 @@ Use tools until the work is actually complete. Review every specialist report an
             },
             "ranked_by_work_type": {
                 work_type: rank_model_routes(work_type, route_catalog)
-                for work_type in ("implementation", "review", "testing", "inspection", "operations", "release")
+                for work_type in sorted({
+                    "implementation", "review", "testing", "inspection", "operations", "release",
+                    *(task_type for route in route_catalog.values() for task_type in route.task_types),
+                })
             },
         }, ensure_ascii=False)[:24000]
     )
