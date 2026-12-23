@@ -269,5 +269,24 @@ class DynamicModelRegistryTests(unittest.TestCase):
 
 
 
+    def test_openrouter_route_exposes_tool_and_multimodal_capabilities(self) -> None:
+        payload = {
+            "data": [{
+                "id": "vendor/multimodal:free",
+                "name": "Multimodal",
+                "pricing": {"prompt": "0", "completion": "0"},
+                "supported_parameters": ["tools", "response_format", "reasoning"],
+                "context_length": 64000,
+                "architecture": {"input_modalities": ["text", "image"]},
+            }]
+        }
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True):
+            with patch("config.urllib.request.urlopen", return_value=_FakeResponse(payload)):
+                route = discover_openrouter_free_routes()["openrouter/vendor/multimodal:free"]
+        self.assertTrue({"tool_calling", "structured_output", "reasoning", "image_input"}.issubset(route.capabilities))
+        self.assertEqual(route.context_window, 64000)
+
+
+
 if __name__ == "__main__":
     unittest.main()
