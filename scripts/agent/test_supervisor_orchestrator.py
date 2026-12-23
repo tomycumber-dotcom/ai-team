@@ -1,6 +1,7 @@
 """Tests that Gemini Helium remains the sole central supervisor."""
 from __future__ import annotations
 
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -11,6 +12,21 @@ from github_tools import TOOL_DECLARATIONS
 
 
 class SupervisorAuthorityTests(unittest.TestCase):
+    def test_plan_requires_exactly_the_seven_contract_keys(self):
+        payload = {
+            "objective": "Improve supervisor safety",
+            "task_type": "implementation",
+            "implementation_plan": ["Add strict validation"],
+            "acceptance_criteria": ["Tests pass"],
+            "likely_files": ["scripts/agent/config.py"],
+            "delegation": ["coder"],
+            "risks_and_gates": ["No direct main writes"],
+        }
+        self.assertIn("objective", orchestrator.validate_plan(json.dumps(payload), "Gemini Helium"))
+        payload["unapproved_extra"] = "must be rejected"
+        with self.assertRaisesRegex(RuntimeError, "exactly the seven required keys"):
+            orchestrator.validate_plan(json.dumps(payload), "Gemini Helium")
+
     def test_gemini_retry_window_allows_provider_capacity_recovery(self):
         self.assertEqual(orchestrator.GEMINI_RETRY_DELAYS, (5, 15, 30))
 
