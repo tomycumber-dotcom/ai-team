@@ -275,10 +275,16 @@ class SupervisorAuthorityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Duplicate Gemini tool"):
             orchestrator.validate_gemini_tool_declarations([declaration, declaration])
 
-    def test_transient_error_classifier(self):
+    def test_transient_error_classifier_matches_preflight_markers(self):
         self.assertFalse(orchestrator.is_transient_provider_error(RuntimeError("invalid API key")))
-        self.assertTrue(orchestrator.is_transient_provider_error(RuntimeError("503 UNAVAILABLE")))
-        self.assertTrue(orchestrator.is_transient_provider_error(RuntimeError("429 RESOURCE_EXHAUSTED")))
+        for marker in (
+            "408", "429", "500", "502", "503", "504", "529",
+            "RESOURCE_EXHAUSTED", "UNAVAILABLE", "DEADLINE_EXCEEDED",
+            "TOO MANY REQUESTS", "RATE_LIMIT", "RATE-LIMITED",
+            "TIMED OUT", "TIMEOUT", "CONNECTION RESET", "TEMPORARILY UNAVAILABLE",
+        ):
+            with self.subTest(marker=marker):
+                self.assertTrue(orchestrator.is_transient_provider_error(RuntimeError(marker)))
 
 
     def test_reviewer_verdict_must_match_exact_head_sha(self):
@@ -325,6 +331,45 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertNotIn("enum", properties["work_type"])
         self.assertIn("New categories are allowed", properties["work_type"]["description"])
 
+
+
+    def test_failed_specialist_attempt_reconciles_remote_branch_before_fallback(self):
+        control_plane = object()
+        with (
+            patch.object(orchestrator, "synchronize_task_branch") as sync,
+            patch.object(orchestrator, "current_head_sha", return_value="remote-commit-sha"),
+            patch.object(orchestrator, "repository_changed_files", return_value=["src/partial.py"]),
+        ):
+            after_sha, changed = orchestrator.reconcile_failed_specialist_attempt(
+                control_plane, "worker-failed", "base-sha"
+            )
+        sync.assert_called_once_with(control_plane, "worker-failed")
+        self.assertEqual(after_sha, "remote-commit-sha")
+        self.assertTrue(changed)
+
+    def test_failed_specialist_attempt_allows_fallback_only_when_remote_and_local_are_unchanged(self):
+        control_plane = object()
+        with (
+            patch.object(orchestrator, "synchronize_task_branch") as sync,
+            patch.object(orchestrator, "current_head_sha", return_value="base-sha"),
+            patch.object(orchestrator, "repository_changed_files", return_value=[]),
+        ):
+            after_sha, changed = orchestrator.reconcile_failed_specialist_attempt(
+                control_plane, "worker-failed", "base-sha"
+            )
+        sync.assert_called_once_with(control_plane, "worker-failed")
+        self.assertEqual(after_sha, "base-sha")
+        self.assertFalse(changed)
+
+    def test_failed_specialist_reconciliation_error_prevents_fallback(self):
+        with patch.object(
+            orchestrator, "synchronize_task_branch",
+            side_effect=RuntimeError("remote reconciliation failed"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "remote reconciliation failed"):
+                orchestrator.reconcile_failed_specialist_attempt(
+                    object(), "worker-failed", "base-sha"
+                )
 
 
 if __name__ == "__main__":

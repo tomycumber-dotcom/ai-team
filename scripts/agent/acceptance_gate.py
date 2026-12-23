@@ -18,7 +18,15 @@ FINAL_ACCEPTANCE_SCHEMA: dict[str, Any] = {
                 "properties": {
                     "criterion": {"type": "STRING"},
                     "status": {"type": "STRING", "enum": ["PASS", "FAIL"]},
-                    "evidence": {"type": "STRING"},
+                    "evidence": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "kind": {"type": "STRING", "enum": ["commit", "test", "review", "runtime", "artifact", "manual"]},
+                            "reference": {"type": "STRING"},
+                            "sha": {"type": "STRING"},
+                        },
+                        "required": ["kind", "reference", "sha"],
+                    },
                 },
                 "required": ["criterion", "status", "evidence"],
             },
@@ -38,8 +46,14 @@ def _normalize(value: str) -> str:
     return re.sub(r"\s+", " ", value.strip()).casefold()
 
 
-def validate_final_acceptance(raw: str, acceptance_criteria: list[str]) -> dict[str, Any]:
+def validate_final_acceptance(
+    raw: str,
+    acceptance_criteria: list[str],
+    expected_sha: str,
+) -> dict[str, Any]:
     """Reject malformed, incomplete, unsupported, or internally contradictory acceptance decisions."""
+    if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", expected_sha):
+        raise ValueError("Final acceptance requires the exact 40-character current HEAD SHA.")
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("Final acceptance review returned an empty response.")
     try:
@@ -70,8 +84,22 @@ def validate_final_acceptance(raw: str, acceptance_criteria: list[str]) -> dict[
         raise ValueError("The approved plan contains no acceptance criteria.")
     observed: dict[str, dict[str, str]] = {}
     for item in result["criteria_results"]:
-        if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("criterion", "status", "evidence")):
-            raise ValueError("Each criterion result requires string criterion, status, and evidence fields.")
+        if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("criterion", "status")):
+            raise ValueError("Each criterion result requires string criterion and status fields.")
+        evidence = item.get("evidence")
+        if not isinstance(evidence, dict) or not all(
+            isinstance(evidence.get(key), str) and evidence[key].strip()
+            for key in ("kind", "reference", "sha")
+        ):
+            raise ValueError(
+                "Each acceptance criterion requires structured evidence with kind, reference, and SHA."
+            )
+        if evidence["kind"] not in {"commit", "test", "review", "runtime", "artifact", "manual"}:
+            raise ValueError("Acceptance evidence kind is not supported.")
+        if not re.fullmatch(r"[0-9a-fA-F]{7,40}", evidence["sha"]):
+            raise ValueError("Acceptance evidence must reference a valid commit SHA.")
+        if evidence["sha"].lower() != expected_sha.lower():
+            raise ValueError("Acceptance evidence refers to a different HEAD SHA.")
         key = _normalize(item["criterion"])
         if key not in expected:
             raise ValueError("Final review introduced an unknown acceptance criterion: " + item["criterion"][:200])
@@ -86,7 +114,7 @@ def validate_final_acceptance(raw: str, acceptance_criteria: list[str]) -> dict[
 
     failures = [
         item["criterion"] for item in observed.values()
-        if item["status"] != "PASS" or not item["evidence"].strip()
+        if item["status"] != "PASS"
     ]
     if result["decision"] == "ACCEPT":
         if result["task_match"] != "PASS":

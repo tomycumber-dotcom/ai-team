@@ -55,8 +55,10 @@ PLAN_KEYS = (
     "delegation", "risks_and_gates",
 )
 TRANSIENT_PROVIDER_MARKERS = (
-    "429", "500", "502", "503", "504", "RESOURCE_EXHAUSTED",
-    "UNAVAILABLE", "DEADLINE_EXCEEDED", "TOO MANY REQUESTS",
+    "429", "408", "500", "502", "503", "504", "529", "RESOURCE_EXHAUSTED",
+    "UNAVAILABLE", "DEADLINE_EXCEEDED", "TOO MANY REQUESTS", "RATE_LIMIT",
+    "RATE-LIMITED", "TIMED OUT", "TIMEOUT", "CONNECTION RESET",
+    "TEMPORARILY UNAVAILABLE",
 )
 GEMINI_RETRY_DELAYS = (5, 15, 30)
 
@@ -65,7 +67,7 @@ def is_transient_provider_error(error: Exception) -> bool:
     """Identify temporary capacity, rate-limit, and gateway failures."""
     message = str(error).upper()
     code = getattr(error, "code", None) or getattr(error, "status_code", None)
-    return str(code) in {"429", "500", "502", "503", "504"} or any(
+    return str(code) in {"408", "429", "500", "502", "503", "504", "529"} or any(
         marker in message for marker in TRANSIENT_PROVIDER_MARKERS
     )
 
@@ -185,6 +187,17 @@ def current_head_sha() -> str:
         check=True,
     )
     return result.stdout.strip()
+
+
+def reconcile_failed_specialist_attempt(
+    control_plane: SupervisorControlPlane,
+    agent_id: str,
+    before_sha: str,
+) -> tuple[str, bool]:
+    """Fetch remote worker commits before deciding whether model fallback is safe."""
+    synchronize_task_branch(control_plane, agent_id)
+    after_sha = current_head_sha()
+    return after_sha, after_sha != before_sha or bool(repository_changed_files())
 
 
 def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str) -> None:
@@ -480,10 +493,22 @@ def run_delegated_specialist(
             route_failures.append(
                 f"{candidate_id}: exit={attempt.returncode if attempt is not None else -1}; {(errors or output)[-1200:]}"
             )
-            # Never let a second model inherit partial edits from a failed first attempt.
-            if current_head_sha() != before_agent_sha or repository_changed_files():
+            # Reconcile remote GitHub-API writes before deciding whether fallback is safe.
+            # A worker may commit remotely and fail before returning its report; local HEAD
+            # alone cannot detect that partial work.
+            failed_attempt_sha, failed_attempt_changed = reconcile_failed_specialist_attempt(
+                control_plane, agent_id + "-" + candidate_id + "-failed", before_agent_sha
+            )
+            if failed_attempt_changed:
+                ORCHESTRATION_AUDIT.append({
+                    "event": "fallback_blocked_after_partial_remote_or_local_changes",
+                    "agent_id": agent_id,
+                    "route": candidate_id,
+                    "before_sha": before_agent_sha,
+                    "after_sha": failed_attempt_sha,
+                })
                 raise RuntimeError(
-                    f"Specialist {candidate_id} failed after changing the working tree; "
+                    f"Specialist {candidate_id} failed after changing the task branch; "
                     "fallback was stopped to protect partial work. "
                     + route_failures[-1]
                 )
@@ -831,7 +856,7 @@ SPECIALIST / CONTROL-PLANE AUDIT:\n{json.dumps(ORCHESTRATION_AUDIT, ensure_ascii
 
 SUPERVISOR EXECUTION REPORT:\n{final_text}
 
-Return only the required structured decision. Every plan criterion must be listed exactly once with PASS/FAIL and concrete evidence. ACCEPT is permitted only if task_match=PASS, every criterion is PASS with evidence, findings is empty, and unresolved_blockers is empty. Otherwise choose REVISE.
+Return only the required structured decision. Every plan criterion must be listed exactly once with PASS/FAIL and structured evidence: kind (commit/test/review/runtime/artifact/manual), reference (a concrete file, run, artifact, or audit event identifier), and sha (the exact CURRENT HEAD SHA shown above). Evidence for another SHA is invalid. ACCEPT is permitted only if task_match=PASS, every criterion is PASS with valid SHA-bound evidence, findings is empty, and unresolved_blockers is empty. Otherwise choose REVISE.
 """
             acceptance_response = client.models.generate_content(
                 model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
@@ -845,6 +870,7 @@ Return only the required structured decision. Every plan criterion must be liste
             decision = validate_final_acceptance(
                 acceptance_response.text or "",
                 json.loads(plan)["acceptance_criteria"],
+                expected_sha=current_sha,
             )
             ORCHESTRATION_AUDIT.append({
                 "event": "final_acceptance_review",

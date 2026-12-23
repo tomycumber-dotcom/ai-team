@@ -35,6 +35,8 @@ ROUTES = {
         base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
         model="gemini-3.8-flash",
         secret_name="GEMINI_API_KEY",
+        capabilities=("planning", "reasoning", "tool_calling", "structured_output"),
+        task_types=("planning", "inspection", "research"),
     ),
     "coder": ModelRoute(
         role="Primary coding agent and file editor",
@@ -42,6 +44,8 @@ ROUTES = {
         base_url="https://api.xkiro.com/v1",
         model="qwen/qwen3-coder-plus:free",
         secret_name="XKIRO_API_KEY",
+        capabilities=("coding", "code_generation", "reasoning", "tool_calling"),
+        task_types=("implementation", "testing"),
     ),
     "architect": ModelRoute(
         role="Architecture and implementation reviewer",
@@ -49,6 +53,8 @@ ROUTES = {
         base_url="https://integrate.api.nvidia.com/v1",
         model="nvidia/nemotron-3.5-super-vl-120b-a12b",
         secret_name="NVIDIA_API_KEY",
+        capabilities=("architecture", "reasoning", "code_review", "security_review", "image_input", "tool_calling"),
+        task_types=("architecture", "review", "security_audit", "visual_analysis"),
     ),
     "code_reviewer": ModelRoute(
         role="Independent correctness and security reviewer",
@@ -56,6 +62,8 @@ ROUTES = {
         base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
         model="gemini-3.8-flash",
         secret_name="GEMINI_API_KEY",
+        capabilities=("reasoning", "code_review", "security_review", "tool_calling", "structured_output"),
+        task_types=("review", "security_audit", "testing"),
     ),
     "ux_reviewer": ModelRoute(
         role="UI, accessibility, and multimodal-capability reviewer",
@@ -63,6 +71,8 @@ ROUTES = {
         base_url="https://integrate.api.nvidia.com/v1",
         model="nvidia/nemotron-3.5-super-vl-120b-a12b",
         secret_name="NVIDIA_API_KEY",
+        capabilities=("reasoning", "image_input", "tool_calling"),
+        task_types=("visual_analysis", "multimodal_analysis", "review"),
     ),
 }
 
@@ -72,6 +82,7 @@ OPENROUTER_FREE = ModelRoute(
     base_url="https://openrouter.ai/api/v1",
     model="openrouter/free",
     secret_name="OPENROUTER_API_KEY",
+    capabilities=("tool_calling",),
 )
 FALLBACKS = {
     "planner": (OPENROUTER_FREE, ROUTES["architect"]),
