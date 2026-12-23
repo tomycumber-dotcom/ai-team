@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from config import (
     ModelRoute,
+    available_executable_model_routes,
     available_model_routes,
     configured_model_routes,
     discover_openrouter_free_routes,
@@ -121,6 +122,81 @@ class DynamicModelRegistryTests(unittest.TestCase):
     def test_task_limit_rejects_inputs_above_configured_maximum(self) -> None:
         with self.assertRaisesRegex(ValueError, "24,000-character limit"):
             validate_task_length("x" * 24_001)
+
+    def test_openrouter_discovery_excludes_free_models_without_explicit_tool_support(self) -> None:
+        payload = {
+            "data": [
+                {
+                    "id": "vendor/free-unknown:free",
+                    "name": "Free Unknown",
+                    "pricing": {"prompt": "0", "completion": "0"},
+                },
+                {
+                    "id": "vendor/free-empty:free",
+                    "name": "Free Empty Metadata",
+                    "pricing": {"prompt": "0", "completion": "0"},
+                    "supported_parameters": [],
+                },
+                {
+                    "id": "vendor/free-tool:free",
+                    "name": "Free Tool Model",
+                    "pricing": {"prompt": "0", "completion": "0"},
+                    "supported_parameters": ["tools"],
+                },
+            ]
+        }
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True):
+            with patch("config.urllib.request.urlopen", return_value=_FakeResponse(payload)):
+                routes = discover_openrouter_free_routes()
+        self.assertEqual(list(routes), ["openrouter/vendor/free-tool:free"])
+
+    def test_executable_registry_excludes_routes_without_available_credentials(self) -> None:
+        registry = {
+            "custom-ready": {
+                "provider": "Custom",
+                "base_url": "https://models.example/v1",
+                "model": "ready-v1",
+                "secret_name": "CUSTOM_READY_API_KEY",
+            },
+            "custom-missing": {
+                "provider": "Custom",
+                "base_url": "https://models.example/v1",
+                "model": "missing-v1",
+                "secret_name": "CUSTOM_MISSING_API_KEY",
+            },
+        }
+        with patch.dict(
+            os.environ,
+            {
+                "MODEL_ROUTES_JSON": json.dumps(registry),
+                "CUSTOM_READY_API_KEY": "credential-value",
+            },
+            clear=True,
+        ):
+            routes = available_executable_model_routes(discover=False)
+        self.assertEqual(set(routes), {"custom-ready"})
+        self.assertNotIn("credential-value", repr(routes))
+
+    def test_executable_registry_resolves_credentials_from_shared_secret_map(self) -> None:
+        registry = {
+            "custom-mapped": {
+                "provider": "Custom",
+                "base_url": "https://models.example/v1",
+                "model": "mapped-v1",
+                "secret_name": "CUSTOM_MAPPED_API_KEY",
+            }
+        }
+        with patch.dict(
+            os.environ,
+            {
+                "MODEL_ROUTES_JSON": json.dumps(registry),
+                "MODEL_PROVIDER_KEYS_JSON": json.dumps({"CUSTOM_MAPPED_API_KEY": "mapped-secret"}),
+            },
+            clear=True,
+        ):
+            routes = available_executable_model_routes(discover=False)
+        self.assertIn("custom-mapped", routes)
+        self.assertNotIn("mapped-secret", repr(routes))
 
     def test_available_registry_includes_custom_and_builtin_routes(self) -> None:
         registry = {

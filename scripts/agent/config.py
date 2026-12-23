@@ -177,7 +177,9 @@ def discover_openrouter_free_routes(*, timeout: float = 12.0, limit: int = 80) -
         if not is_free:
             continue
         supported = item.get("supported_parameters")
-        if isinstance(supported, list) and supported and not ({"tools", "tool_choice", "function_calling"} & set(supported)):
+        # Delegated agents rely on function calling. Unknown capability metadata is
+        # not evidence of tool support, so do not expose such a model as a route.
+        if not isinstance(supported, list) or not ({"tools", "tool_choice", "function_calling"} & set(supported)):
             continue
         model_id = item["id"]
         route_id = "openrouter/" + model_id
@@ -199,6 +201,15 @@ def available_model_routes(*, discover: bool = True) -> dict[str, ModelRoute]:
     if discover:
         routes.update(discover_openrouter_free_routes())
     return routes
+
+
+def available_executable_model_routes(*, discover: bool = True) -> dict[str, ModelRoute]:
+    """Expose only routes with credentials available to the supervisor process."""
+    return {
+        route_id: route
+        for route_id, route in available_model_routes(discover=discover).items()
+        if provider_secret_value(route.secret_name)
+    }
 
 
 def validate_task_length(task: str, label: str = "Task input") -> None:

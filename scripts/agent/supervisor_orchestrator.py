@@ -13,7 +13,7 @@ from pathlib import Path
 
 from control_plane import SupervisorControlPlane
 from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS
-from config import ROUTES, available_model_routes, provider_secret_value, validate_task_length
+from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -310,7 +310,7 @@ def run_delegated_specialist(
         raise ValueError("Gemini must provide a short descriptive specialist role label.")
     if work_type not in {"implementation", "review", "testing", "inspection", "operations", "release"}:
         raise ValueError("Gemini must select a valid work_type for orchestration gates.")
-    available_routes = available_model_routes()
+    available_routes = available_executable_model_routes()
     if route not in available_routes:
         raise PermissionError("Gemini selected a model route that is not currently available.")
     selected_route = available_routes[route]
@@ -592,7 +592,12 @@ def run_gemini_supervisor(
     from google.genai import types
 
     declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
-    route_catalog = available_model_routes()
+    route_catalog = available_executable_model_routes()
+    if not route_catalog:
+        raise RuntimeError(
+            "No specialist model routes are currently executable. Configure at least one "
+            "available *_API_KEY credential for a built-in or custom model route."
+        )
     validate_gemini_tool_declarations(declarations)
     tool = types.Tool(
         function_declarations=[
