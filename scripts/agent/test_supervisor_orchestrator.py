@@ -244,10 +244,9 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 f"{declaration['name']} requires undefined properties: {set(required) - set(properties)}",
             )
         delegate = orchestrator.DELEGATE_DECLARATION["parameters"]
-        self.assertEqual(
-            delegate["properties"]["work_type"]["enum"],
-            ["implementation", "review", "testing", "inspection", "operations", "release"],
-        )
+        self.assertEqual(delegate["properties"]["work_type"]["type"], "STRING")
+        self.assertNotIn("enum", delegate["properties"]["work_type"])
+        self.assertIn("New categories are allowed", delegate["properties"]["work_type"]["description"])
 
     def test_tool_catalogue_preflight_rejects_undefined_required_parameters(self):
         malformed = [{
