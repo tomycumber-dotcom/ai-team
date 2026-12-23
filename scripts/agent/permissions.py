@@ -1,7 +1,7 @@
 """Task-scoped capability grants for delegated LINGUA LEARNING agents.
 
-Model providers never receive GitHub credentials. All repository operations must be
-performed by the supervisor's broker after validating one of these short-lived grants.
+The supervisor may grant any capability implemented by the trusted GitHub operation
+broker. Model providers never receive the App private key or supervisor token.
 """
 from __future__ import annotations
 
@@ -13,10 +13,13 @@ import secrets
 import time
 from dataclasses import dataclass
 from typing import Iterable
+
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 
+# This is the operation surface implemented by the broker, not a role-based ceiling.
+# New typed broker capabilities become delegable automatically when added here.
 SUPERVISOR_CAPABILITIES = frozenset({
     "repo.discover", "repo.read", "repo.write", "repo.delete_file",
     "branch.create", "branch.update", "branch.delete",
@@ -37,8 +40,6 @@ SUPERVISOR_CAPABILITIES = frozenset({
     "pages.read", "pages.write",
     "statuses.read", "statuses.write",
 })
-
-# Roles are free-form task labels; they do not constrain the delegated capability set.
 
 
 @dataclass(frozen=True)
@@ -62,7 +63,6 @@ class TaskGrant:
         }
 
     def to_wire(self) -> dict[str, object]:
-        """Serialize a signed grant for the trusted worker process only."""
         return {**self.public_record(), "signature": self.signature}
 
     @classmethod
@@ -81,13 +81,22 @@ class TaskGrant:
 class PermissionBroker:
     """Issues, validates, expires, and revokes in-process delegated capabilities."""
 
-    def __init__(self, signing_key: str, *, supervisor_id: str = "gemini-helium") -> None:
+    def __init__(
+        self,
+        signing_key: str,
+        *,
+        supervisor_id: str = "gemini-helium",
+        allowed_capabilities: Iterable[str] | None = None,
+    ) -> None:
         if len(signing_key) < 32:
             raise ValueError("PERMISSION_SIGNING_KEY must contain at least 32 characters.")
         seed = hashlib.sha256(signing_key.encode("utf-8")).digest()
         self._private_key = Ed25519PrivateKey.from_private_bytes(seed)
         self._public_key = self._private_key.public_key()
         self.supervisor_id = supervisor_id
+        self.allowed_capabilities = frozenset(
+            SUPERVISOR_CAPABILITIES if allowed_capabilities is None else allowed_capabilities
+        )
         self._revoked: set[str] = set()
         self.audit: list[dict[str, object]] = []
 
@@ -106,8 +115,7 @@ class PermissionBroker:
 
     @staticmethod
     def verify_signature(grant: TaskGrant, public_key: str) -> bool:
-        payload = grant.public_record()
-        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        encoded = json.dumps(grant.public_record(), sort_keys=True, separators=(",", ":")).encode("utf-8")
         try:
             key_bytes = base64.urlsafe_b64decode(public_key.encode("ascii"))
             signature = base64.urlsafe_b64decode(grant.signature.encode("ascii"))
@@ -130,9 +138,12 @@ class PermissionBroker:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}", role.strip()):
             raise ValueError("A short descriptive specialist role label is required.")
         requested = frozenset(capabilities)
-        unknown = requested - SUPERVISOR_CAPABILITIES
+        unknown = requested - self.allowed_capabilities
         if unknown:
-            raise PermissionError("Requested capability exceeds the supervisor App ceiling: " + ", ".join(sorted(unknown)))
+            raise PermissionError(
+                "Requested capability is not supported by the installed broker: "
+                + ", ".join(sorted(unknown))
+            )
         if not 1 <= ttl_seconds <= 3600:
             raise ValueError("Grant lifetime must be between 1 and 3600 seconds.")
         payload: dict[str, object] = {
@@ -156,14 +167,6 @@ class PermissionBroker:
         return grant
 
     def authorize(self, grant: TaskGrant, *, agent_id: str, capability: str) -> bool:
-        payload: dict[str, object] = {
-            "grant_id": grant.grant_id,
-            "task_id": grant.task_id,
-            "agent_id": grant.agent_id,
-            "role": grant.role,
-            "capabilities": sorted(grant.capabilities),
-            "expires_at": grant.expires_at,
-        }
         valid = (
             grant.grant_id not in self._revoked
             and self.verify_signature(grant, self.public_key)
