@@ -67,9 +67,9 @@ class FinalAcceptanceGateTests(unittest.TestCase):
 
     def test_rejects_malformed_json_and_empty_plan(self):
         with self.assertRaisesRegex(ValueError, "valid JSON"):
-            validate_final_acceptance("not json", CRITERIA)
+            validate_final_acceptance("not json", CRITERIA, expected_sha="abcdef1234567890")
         with self.assertRaisesRegex(ValueError, "no acceptance criteria"):
-            validate_final_acceptance(decision(), [])
+            validate_final_acceptance(decision(), [], expected_sha="abcdef1234567890")
 
 
 
