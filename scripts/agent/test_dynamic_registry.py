@@ -335,6 +335,25 @@ class DynamicModelRegistryTests(unittest.TestCase):
         self.assertEqual(route.context_window, 128000)
         self.assertTrue(route.supports_tools)
 
+    def test_environment_routes_receive_conservative_task_profiles(self) -> None:
+        environment = {
+            "GEMINI_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "GEMINI_MODELS": "gemini-4-hydrogen,gemini-3.5-flash-lite,gemini-helium",
+            "NVIDIA_BASE_URL": "https://integrate.api.nvidia.com/v1",
+            "NVIDIA_MODELS": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "OPENROUTER_BASE_URL": "https://openrouter.ai/api/v1",
+            "OPENROUTER_MODELS": "openrouter/free",
+            "XKIRO_BASE_URL": "https://api.xkiro.com/v1",
+            "XKIRO_QWEN3_CODE_PLUS": "qwen/qwen3-coder-plus:free",
+        }
+        with patch.dict(os.environ, environment, clear=True):
+            routes = configured_model_routes()
+        self.assertTrue(route_supports_work_type(routes["env:gemini:gemini-4-hydrogen"], "review"))
+        self.assertTrue(route_supports_work_type(routes["env:gemini:gemini-helium"], "planning"))
+        self.assertTrue(route_supports_work_type(routes["env:xkiro:qwen/qwen3-coder-plus:free"], "implementation"))
+        self.assertTrue(route_supports_work_type(routes["env:xkiro:qwen/qwen3-coder-plus:free"], "testing"))
+        self.assertFalse(route_supports_work_type(routes["env:openrouter:openrouter/free"], "implementation"))
+
     def test_fallback_route_must_support_tools_and_all_task_capabilities(self) -> None:
         implementation = ModelRoute(
             "Coder", "P", "https://x", "coder", "CODER_API_KEY",
