@@ -128,8 +128,8 @@ def main() -> int:
     if not os.environ.get("MODEL_ROUTES_JSON", "").strip() and not any(
         os.environ.get(name, "").strip()
         for name in (
-            "GEMINI_MODELS", "NVIDIA_MODELS", "OPENROUTER_MODElS",
-            "OPENROUTER_MODELS", "XKIRO_QWEN3_CODE_PLUS",
+            "GEMINI_MODELS", "NVIDIA_MODELS", "OPENROUTER_MODELS",
+            "XKIRO_QWEN3_CODE_PLUS",
         )
     ):
         print("CONFIG INFO | No provider model-list variables are set; built-in routes remain available.")
