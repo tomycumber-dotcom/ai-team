@@ -106,6 +106,17 @@ def validate_plan(raw: str, source: str) -> str:
         raise RuntimeError(f"{source} returned invalid plan JSON.") from exc
     if not isinstance(plan, dict):
         raise RuntimeError(f"{source} plan must be a JSON object.")
+    expected_keys = {
+        "objective", "task_type", "implementation_plan", "acceptance_criteria",
+        "likely_files", "delegation", "risks_and_gates",
+    }
+    if set(plan) != expected_keys:
+        missing = sorted(expected_keys - set(plan))
+        extra = sorted(set(plan) - expected_keys)
+        raise RuntimeError(
+            f"{source} plan must contain exactly the seven required keys "
+            f"(missing={missing}, extra={extra})."
+        )
     for key in ("objective", "task_type"):
         if not isinstance(plan.get(key), str) or not plan[key].strip():
             raise RuntimeError(f"{source} plan is missing {key}.")
