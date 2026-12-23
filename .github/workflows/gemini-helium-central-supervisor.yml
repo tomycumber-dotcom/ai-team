@@ -155,7 +155,6 @@ jobs:
         if: success()
         env:
           GH_TOKEN: ${{ steps.e2e-publish-token.outputs.token }}
-          SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
           AGENT_REPORT_PATH: ${{ runner.temp }}/agent-report.md
         shell: bash
         run: |
