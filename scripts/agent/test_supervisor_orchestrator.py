@@ -98,6 +98,20 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertNotIn("list_repository_rulesets", called)
         self.assertNotIn("read_branch_protection", called)
 
+    def test_specialist_report_requires_file_and_non_empty_content(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "agent-report.md"
+            with self.assertRaisesRegex(RuntimeError, "without producing"):
+                orchestrator.read_specialist_report(path)
+            path.write_text("  \n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "empty execution report"):
+                orchestrator.read_specialist_report(path)
+            path.write_text("# Specialist result\nPASS\n", encoding="utf-8")
+            self.assertEqual(orchestrator.read_specialist_report(path), "# Specialist result\nPASS\n")
+
     def test_cleanup_gate_rejects_success_when_any_credential_revocation_is_pending(self):
         class FakeControlPlane:
             def close(self):
