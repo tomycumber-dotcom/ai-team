@@ -147,7 +147,7 @@ jobs:
           token = issued["token"]
           print(f"::add-mask::{token}")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
-              handle.write(f"token={token}\\n")
+              handle.write(f"token={token}\n")
           PY
 
       - name: Publish the E2E task branch and open a draft PR
