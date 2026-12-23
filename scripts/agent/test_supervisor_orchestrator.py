@@ -101,6 +101,29 @@ class SupervisorAuthorityTests(unittest.TestCase):
         finally:
             orchestrator.ORCHESTRATION_AUDIT[:] = previous
 
+    def test_success_report_uses_real_markdown_line_breaks(self):
+        previous = list(orchestrator.ORCHESTRATION_AUDIT)
+        orchestrator.ORCHESTRATION_AUDIT[:] = [{"event": "credential_cleanup_completed", "status": "VERIFIED"}]
+        try:
+            report = orchestrator.build_success_report(
+                "owner/repo", "supervisor/test", "Inspect the repository.", "Inspection complete."
+            )
+            self.assertIn("# Gemini Helium Central Supervisor — Execution Report\n\n", report)
+            self.assertIn("- Repository: owner/repo\n", report)
+            self.assertIn("## Human task\n\nInspect the repository.", report)
+            self.assertNotIn("\\n", report)
+        finally:
+            orchestrator.ORCHESTRATION_AUDIT[:] = previous
+
+    def test_no_changes_flag_uses_a_real_newline(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "github-env"
+            orchestrator.write_no_changes_flag(str(target))
+            self.assertEqual(target.read_text(encoding="utf-8"), "SUPERVISOR_NO_CHANGES=true\n")
+
     def test_gemini_helium_success_is_accepted(self):
         with patch.object(orchestrator, "build_plan_with_gemini", return_value='{"objective":"ok"}') as gemini:
             result = orchestrator.build_plan("Inspect the repository.")
