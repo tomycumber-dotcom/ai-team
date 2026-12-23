@@ -1,5 +1,17 @@
-"""Free-only model routes for the LINGUA LEARNING coding agent."""
+"""Extensible model registry for the LINGUA LEARNING engineering agents.
+
+Built-in routes keep the repository usable out of the box. Additional OpenAI-compatible
+providers can be registered through MODEL_ROUTES_JSON; OpenRouter's free catalogue can
+also be discovered at runtime when its API key is available.
+"""
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -49,10 +61,8 @@ ROUTES = {
     ),
 }
 
-# Ordered, free-only fallbacks. The agent tries these only when a primary route
-# is unavailable, rate-limited, or returns an API error.
 OPENROUTER_FREE = ModelRoute(
-    role="Free-model fallback",
+    role="OpenRouter free model",
     provider="OpenRouter",
     base_url="https://openrouter.ai/api/v1",
     model="openrouter/free",
@@ -75,11 +85,91 @@ MAX_PROVIDER_TOKENS_PER_RUN = {
     "NVIDIA": 60_000,
     "OpenRouter": 60_000,
 }
-
-
-# Shared limit for manually dispatched tasks. Keep this high enough for full audits,
-# while bounding prompt size before provider calls and specialist delegation.
 MAX_TASK_CHARS = 24_000
+
+
+def _route_from_record(route_id: str, record: dict[str, Any]) -> ModelRoute:
+    required = ("provider", "base_url", "model", "secret_name")
+    missing = [key for key in required if not isinstance(record.get(key), str) or not record[key].strip()]
+    if missing:
+        raise ValueError(f"Model route {route_id!r} is missing: {', '.join(missing)}")
+    return ModelRoute(
+        role=str(record.get("role") or route_id),
+        provider=record["provider"].strip(),
+        base_url=record["base_url"].strip().rstrip("/"),
+        model=record["model"].strip(),
+        secret_name=record["secret_name"].strip(),
+    )
+
+
+def configured_model_routes() -> dict[str, ModelRoute]:
+    """Load extra OpenAI-compatible routes without changing Python source."""
+    routes = dict(ROUTES)
+    raw = os.environ.get("MODEL_ROUTES_JSON", "").strip()
+    if raw:
+        payload = json.loads(raw)
+        if isinstance(payload, list):
+            records = {str(item.get("id", "")): item for item in payload if isinstance(item, dict)}
+        elif isinstance(payload, dict):
+            records = payload
+        else:
+            raise ValueError("MODEL_ROUTES_JSON must be an object or array.")
+        for route_id, record in records.items():
+            if not isinstance(route_id, str) or not route_id.strip() or not isinstance(record, dict):
+                raise ValueError("Each custom model route needs a non-empty ID and object definition.")
+            if route_id in routes:
+                raise ValueError(f"Custom model route cannot overwrite built-in route {route_id!r}.")
+            routes[route_id] = _route_from_record(route_id, record)
+    return routes
+
+
+def discover_openrouter_free_routes(*, timeout: float = 12.0, limit: int = 80) -> dict[str, ModelRoute]:
+    """Discover currently listed free OpenRouter models; never makes a model mandatory."""
+    api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if not api_key or os.environ.get("OPENROUTER_DISCOVER_MODELS", "true").lower() in {"0", "false", "no"}:
+        return {}
+    request = urllib.request.Request(
+        "https://openrouter.ai/api/v1/models",
+        headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+        return {}
+    discovered: dict[str, ModelRoute] = {}
+    for item in payload.get("data", []) if isinstance(payload, dict) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            continue
+        pricing = item.get("pricing") or {}
+        is_free = item["id"].endswith(":free") or (
+            isinstance(pricing, dict)
+            and str(pricing.get("prompt", "")) in {"0", "0.0"}
+            and str(pricing.get("completion", "")) in {"0", "0.0"}
+        )
+        if not is_free:
+            continue
+        model_id = item["id"]
+        route_id = "openrouter/" + model_id
+        discovered[route_id] = ModelRoute(
+            role=str(item.get("name") or model_id),
+            provider="OpenRouter",
+            base_url="https://openrouter.ai/api/v1",
+            model=model_id,
+            secret_name="OPENROUTER_API_KEY",
+        )
+        if len(discovered) >= limit:
+            break
+    return discovered
+
+
+def available_model_routes(*, discover: bool = True) -> dict[str, ModelRoute]:
+    """Return built-in, user-configured, and optionally discovered model routes."""
+    routes = configured_model_routes()
+    if discover:
+        routes.update(discover_openrouter_free_routes())
+    return routes
 
 
 def validate_task_length(task: str, label: str = "Task input") -> None:
