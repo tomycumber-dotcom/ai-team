@@ -351,6 +351,7 @@ class DynamicModelRegistryTests(unittest.TestCase):
         self.assertTrue(route_supports_work_type(routes["env:gemini:gemini-4-hydrogen"], "review"))
         self.assertTrue(route_supports_work_type(routes["env:gemini:gemini-helium"], "planning"))
         self.assertTrue(route_supports_work_type(routes["env:xkiro:qwen/qwen3-coder-plus:free"], "implementation"))
+        self.assertTrue(route_supports_work_type(routes["env:xkiro:qwen/qwen3-coder-plus:free"], "documentation"))
         self.assertTrue(route_supports_work_type(routes["env:xkiro:qwen/qwen3-coder-plus:free"], "testing"))
         self.assertFalse(route_supports_work_type(routes["env:openrouter:openrouter/free"], "implementation"))
 
