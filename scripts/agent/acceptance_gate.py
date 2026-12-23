@@ -35,7 +35,7 @@ FINAL_ACCEPTANCE_SCHEMA: dict[str, Any] = {
 
 
 def _normalize(value: str) -> str:
-    return re.sub(r"\\s+", " ", value.strip()).casefold()
+    return re.sub(r"\s+", " ", value.strip()).casefold()
 
 
 def validate_final_acceptance(raw: str, acceptance_criteria: list[str]) -> dict[str, Any]:
