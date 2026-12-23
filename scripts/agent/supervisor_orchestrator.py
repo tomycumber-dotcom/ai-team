@@ -367,24 +367,29 @@ def run_delegated_specialist(
                 "model": attempt_route.model,
                 "secret_name": attempt_route.secret_name,
             })
-            attempt = subprocess.run(
-                [sys.executable, str(runner)],
-                cwd=ROOT,
-                env=attempt_env,
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=ttl,
-            )
-            output = (attempt.stdout or "")[-12000:]
-            errors = (attempt.stderr or "")[-6000:]
-            if attempt.returncode == 0:
+            try:
+                attempt = subprocess.run(
+                    [sys.executable, str(runner)],
+                    cwd=ROOT,
+                    env=attempt_env,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=ttl,
+                )
+                output = (attempt.stdout or "")[-12000:]
+                errors = (attempt.stderr or "")[-6000:]
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                output = ""
+                errors = f"{type(exc).__name__}: {exc}"
+                attempt = None
+            if attempt is not None and attempt.returncode == 0:
                 result = attempt
                 selected_route = attempt_route
                 route = candidate_id
                 break
             route_failures.append(
-                f"{candidate_id}: exit={attempt.returncode}; {(errors or output)[-1200:]}"
+                f"{candidate_id}: exit={attempt.returncode if attempt is not None else -1}; {(errors or output)[-1200:]}"
             )
             # Never let a second model inherit partial edits from a failed first attempt.
             if current_head_sha() != before_agent_sha or repository_changed_files():
@@ -571,8 +576,9 @@ Use tools until the work is actually complete. Then return a concise but detaile
         "For implementation, delegate an implementation specialist and then independent review and testing work_types as appropriate. "
         "Do not use the direct file-writing GitHub API tool if the local specialist can make the same change; "
         "the workflow will publish the isolated branch and open the draft PR after review."
+        "\\n\\nAVAILABLE MODEL ROUTES (use these exact route IDs):\\n"
+        + json.dumps({key: {"provider": value.provider, "model": value.model, "role": value.role} for key, value in route_catalog.items()}, ensure_ascii=False)[:18000]
     )
-    system = system.replace("${ROUTE_CATALOG}", json.dumps({key: {"provider": value.provider, "model": value.model, "role": value.role} for key, value in route_catalog.items()}, ensure_ascii=False)[:18000])
     history: list[Any] = [
         types.Content(role="user", parts=[types.Part.from_text(text=system)])
     ]
