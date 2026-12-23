@@ -182,7 +182,7 @@ jobs:
           import os
           from scripts.agent.github_app import GitHubAppTokenBroker
           broker = GitHubAppTokenBroker.from_environment()
-          issued = broker.mint_for_capabilities({"branch.delete"})
+          issued = broker.mint_for_capabilities({"branch.delete", "pull_request.create"})
           token = issued["token"]
           print(f"::add-mask::{token}")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
@@ -199,6 +199,11 @@ jobs:
           set -euo pipefail
           if [ -z "${SUPERVISOR_BRANCH:-}" ]; then
             echo "No task branch was created; cleanup is not required."
+            exit 0
+          fi
+          existing_prs="$(gh pr list --head "$SUPERVISOR_BRANCH" --state all --json number)"
+          if [ "$existing_prs" != "[]" ]; then
+            echo "A PR references the task branch; preserving it for inspection."
             exit 0
           fi
           if ! message="$(gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$SUPERVISOR_BRANCH" 2>&1)"; then
