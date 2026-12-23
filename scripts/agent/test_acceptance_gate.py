@@ -54,7 +54,7 @@ class FinalAcceptanceGateTests(unittest.TestCase):
             validate_final_acceptance(json.dumps(payload), CRITERIA)
         payload = json.loads(decision())
         payload["criteria_results"].append(payload["criteria_results"][0])
-        with self.assertRaisesRegex(ValueError, "duplicated acceptance criterion"):
+        with self.assertRaisesRegex(ValueError, "duplicated an acceptance criterion"):
             validate_final_acceptance(json.dumps(payload), CRITERIA)
 
     def test_revise_decision_can_return_actionable_findings(self):
