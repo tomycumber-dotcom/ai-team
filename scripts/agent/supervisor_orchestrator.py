@@ -854,7 +854,7 @@ SPECIALIST / CONTROL-PLANE AUDIT:\n{json.dumps(ORCHESTRATION_AUDIT, ensure_ascii
 
 SUPERVISOR EXECUTION REPORT:\n{final_text}
 
-Return only the required structured decision. Every plan criterion must be listed exactly once with PASS/FAIL and concrete evidence. ACCEPT is permitted only if task_match=PASS, every criterion is PASS with evidence, findings is empty, and unresolved_blockers is empty. Otherwise choose REVISE.
+Return only the required structured decision. Every plan criterion must be listed exactly once with PASS/FAIL and structured evidence: kind (commit/test/review/runtime/artifact/manual), reference (a concrete file, run, artifact, or audit event identifier), and sha (the exact CURRENT HEAD SHA shown above). Evidence for another SHA is invalid. ACCEPT is permitted only if task_match=PASS, every criterion is PASS with valid SHA-bound evidence, findings is empty, and unresolved_blockers is empty. Otherwise choose REVISE.
 """
             acceptance_response = client.models.generate_content(
                 model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
@@ -868,6 +868,7 @@ Return only the required structured decision. Every plan criterion must be liste
             decision = validate_final_acceptance(
                 acceptance_response.text or "",
                 json.loads(plan)["acceptance_criteria"],
+                expected_sha=current_sha,
             )
             ORCHESTRATION_AUDIT.append({
                 "event": "final_acceptance_review",
