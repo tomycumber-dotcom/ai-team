@@ -169,6 +169,58 @@ jobs:
           git push --set-upstream origin "$SUPERVISOR_BRANCH"
           gh pr create --draft --base main --head "$SUPERVISOR_BRANCH" --title "Gemini Helium live E2E smoke verification" --body-file "$AGENT_REPORT_PATH"
 
+      - name: Mint scoped cleanup token after failed E2E
+        id: e2e-cleanup-token
+        if: failure() && env.SUPERVISOR_BRANCH != ''
+        env:
+          SUPERVISOR_APP_ID: ${{ secrets.SUPERVISOR_APP_ID }}
+          SUPERVISOR_APP_PRIVATE_KEY: ${{ secrets.SUPERVISOR_APP_PRIVATE_KEY }}
+          SUPERVISOR_APP_INSTALLATION_ID: ${{ secrets.SUPERVISOR_APP_INSTALLATION_ID }}
+        run: |
+          python - <<'PY'
+          import os
+          from scripts.agent.github_app import GitHubAppTokenBroker
+          broker = GitHubAppTokenBroker.from_environment()
+          issued = broker.mint_for_capabilities({"branch.delete"})
+          token = issued["token"]
+          print(f"::add-mask::{token}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write(f"token={token}\\n")
+          PY
+
+      - name: Delete failed E2E branch only when no PR exists
+        if: failure() && steps.e2e-cleanup-token.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ steps.e2e-cleanup-token.outputs.token }}
+          SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          existing_prs="$(gh pr list --head "$SUPERVISOR_BRANCH" --state all --json number)"
+          if [ "$existing_prs" != "[]" ]; then
+            echo "A PR references the task branch; preserving it for inspection."
+            exit 0
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$SUPERVISOR_BRANCH" >/dev/null
+          gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$SUPERVISOR_BRANCH"
+          echo "FAILED_E2E_BRANCH_CLEANUP_VERIFIED"
+
+      - name: Revoke E2E cleanup token
+        if: always() && steps.e2e-cleanup-token.outputs.token != ''
+        env:
+          PUBLISH_TOKEN: ${{ steps.e2e-cleanup-token.outputs.token }}
+          SUPERVISOR_APP_ID: ${{ secrets.SUPERVISOR_APP_ID }}
+          SUPERVISOR_APP_PRIVATE_KEY: ${{ secrets.SUPERVISOR_APP_PRIVATE_KEY }}
+          SUPERVISOR_APP_INSTALLATION_ID: ${{ secrets.SUPERVISOR_APP_INSTALLATION_ID }}
+        run: |
+          python - <<'PY'
+          import os
+          from scripts.agent.github_app import GitHubAppTokenBroker
+          broker = GitHubAppTokenBroker.from_environment()
+          broker.revoke_installation_token(os.environ["PUBLISH_TOKEN"])
+          print("E2E_CLEANUP_TOKEN_REVOCATION_VERIFIED")
+          PY
+
       - name: Revoke E2E publishing token
         if: always() && steps.e2e-publish-token.outputs.token != ''
         env:
