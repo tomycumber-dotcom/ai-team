@@ -107,12 +107,21 @@ class AgentTaskModeTests(unittest.TestCase):
                     "run",
                     return_value=SimpleNamespace(returncode=0, stdout="tests passed"),
                 ) as run,
+                patch.dict(os.environ, {
+                    "GEMINI_API_KEY": "provider-secret",
+                    "SUPERVISOR_APP_PRIVATE_KEY": "private-key",
+                    "PERMISSION_SIGNING_KEY": "signing-secret",
+                }),
             ):
                 result = run_agent.run_check("test")
             self.assertEqual(result["status"], "passed")
             self.assertEqual(run.call_args.args[0], [str(binary), "run"])
             self.assertNotIn("curl", " ".join(run.call_args.args[0]))
             self.assertFalse(run.call_args.kwargs.get("shell", False))
+            safe_env = run.call_args.kwargs["env"]
+            self.assertNotIn("GEMINI_API_KEY", safe_env)
+            self.assertNotIn("SUPERVISOR_APP_PRIVATE_KEY", safe_env)
+            self.assertNotIn("PERMISSION_SIGNING_KEY", safe_env)
 
     def test_run_check_skips_when_fixed_local_binary_is_missing(self):
         with tempfile.TemporaryDirectory() as temporary:
