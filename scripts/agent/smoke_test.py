@@ -125,8 +125,14 @@ def main() -> int:
     print(("PASS" if gemini_ok else "FAIL") + " | CENTRAL_SUPERVISOR | gemini-helium | " + gemini_detail)
 
     configured = configured_model_routes()
-    if not os.environ.get("MODEL_ROUTES_JSON", "").strip():
-        print("CONFIG WARNING | MODEL_ROUTES_JSON is empty; only built-in routes and discovered OpenRouter routes are active. Add the intended custom model catalogue as a repository Actions variable.")
+    if not os.environ.get("MODEL_ROUTES_JSON", "").strip() and not any(
+        os.environ.get(name, "").strip()
+        for name in (
+            "GEMINI_MODELS", "NVIDIA_MODELS", "OPENROUTER_MODElS",
+            "OPENROUTER_MODELS", "XKIRO_QWEN3_CODE_PLUS",
+        )
+    ):
+        print("CONFIG INFO | No provider model-list variables are set; built-in routes remain available.")
     all_routes = available_model_routes(discover=True)
     discovered_ids = [route_id for route_id in all_routes if route_id not in configured]
     # Probe every explicitly configured route. Limit only the opportunistic OpenRouter catalogue
