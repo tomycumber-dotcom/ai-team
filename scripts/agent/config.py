@@ -203,6 +203,15 @@ def available_model_routes(*, discover: bool = True) -> dict[str, ModelRoute]:
     return routes
 
 
+def available_executable_model_routes(*, discover: bool = True) -> dict[str, ModelRoute]:
+    """Expose only routes with credentials available to the supervisor process."""
+    return {
+        route_id: route
+        for route_id, route in available_model_routes(discover=discover).items()
+        if provider_secret_value(route.secret_name)
+    }
+
+
 def validate_task_length(task: str, label: str = "Task input") -> None:
     if len(task) > MAX_TASK_CHARS:
         raise ValueError(f"{label} exceeds the {MAX_TASK_CHARS:,}-character limit.")
