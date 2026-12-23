@@ -55,7 +55,7 @@ PLAN_KEYS = (
     "delegation", "risks_and_gates",
 )
 TRANSIENT_PROVIDER_MARKERS = (
-    "429", "500", "502", "503", "504", "RESOURCE_EXHAUSTED",
+    "429", "408", "500", "502", "503", "504", "529", "RESOURCE_EXHAUSTED",
     "UNAVAILABLE", "DEADLINE_EXCEEDED", "TOO MANY REQUESTS",
 )
 GEMINI_RETRY_DELAYS = (5, 15, 30)
@@ -65,7 +65,7 @@ def is_transient_provider_error(error: Exception) -> bool:
     """Identify temporary capacity, rate-limit, and gateway failures."""
     message = str(error).upper()
     code = getattr(error, "code", None) or getattr(error, "status_code", None)
-    return str(code) in {"429", "500", "502", "503", "504"} or any(
+    return str(code) in {"408", "429", "500", "502", "503", "504", "529"} or any(
         marker in message for marker in TRANSIENT_PROVIDER_MARKERS
     )
 
