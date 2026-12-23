@@ -7,9 +7,15 @@ from unittest.mock import patch
 
 import run_agent
 from permissions import PermissionBroker
+from config import MAX_TASK_CHARS, validate_task_length
 
 
 class AgentTaskModeTests(unittest.TestCase):
+    def test_shared_task_limit_accepts_long_audit_and_rejects_oversize_input(self):
+        validate_task_length("x" * MAX_TASK_CHARS)
+        with self.assertRaisesRegex(ValueError, "24,000-character limit"):
+            validate_task_length("x" * (MAX_TASK_CHARS + 1))
+
     def test_inspection_and_proposal_tasks_are_read_only(self):
         for task_type in ("inspection_and_documentation_proposal", "read_only_audit", "readonly"):
             with self.subTest(task_type=task_type):
