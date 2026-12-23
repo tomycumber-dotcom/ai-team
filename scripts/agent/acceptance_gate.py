@@ -21,7 +21,7 @@ FINAL_ACCEPTANCE_SCHEMA: dict[str, Any] = {
                     "evidence": {
                         "type": "OBJECT",
                         "properties": {
-                            "kind": {"type": "STRING", "enum": ["commit", "test", "review", "runtime", "artifact", "manual"]},
+                            "kind": {"type": "STRING", "enum": ["commit", "test", "review", "runtime", "artifact"]},
                             "reference": {"type": "STRING"},
                             "sha": {"type": "STRING"},
                         },
@@ -50,10 +50,13 @@ def validate_final_acceptance(
     raw: str,
     acceptance_criteria: list[str],
     expected_sha: str,
+    verified_evidence: dict[str, str],
 ) -> dict[str, Any]:
     """Reject malformed, incomplete, unsupported, or internally contradictory acceptance decisions."""
     if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", expected_sha):
         raise ValueError("Final acceptance requires the exact 40-character current HEAD SHA.")
+    if not isinstance(verified_evidence, dict) or not verified_evidence:
+        raise ValueError("Final acceptance requires a non-empty runtime evidence manifest.")
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("Final acceptance review returned an empty response.")
     try:
@@ -83,6 +86,7 @@ def validate_final_acceptance(
     if not expected:
         raise ValueError("The approved plan contains no acceptance criteria.")
     observed: dict[str, dict[str, str]] = {}
+    used_evidence: set[str] = set()
     for item in result["criteria_results"]:
         if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("criterion", "status")):
             raise ValueError("Each criterion result requires string criterion and status fields.")
@@ -94,12 +98,18 @@ def validate_final_acceptance(
             raise ValueError(
                 "Each acceptance criterion requires structured evidence with kind, reference, and SHA."
             )
-        if evidence["kind"] not in {"commit", "test", "review", "runtime", "artifact", "manual"}:
+        if evidence["kind"] not in {"commit", "test", "review", "runtime", "artifact"}:
             raise ValueError("Acceptance evidence kind is not supported.")
         if not re.fullmatch(r"[0-9a-fA-F]{7,40}", evidence["sha"]):
             raise ValueError("Acceptance evidence must reference a valid commit SHA.")
         if evidence["sha"].lower() != expected_sha.lower():
             raise ValueError("Acceptance evidence refers to a different HEAD SHA.")
+        reference = evidence["reference"].strip()
+        if reference in used_evidence:
+            raise ValueError("Final review duplicated an evidence reference: " + reference[:200])
+        if verified_evidence.get(reference) != evidence["kind"]:
+            raise ValueError("Acceptance evidence is not backed by a verified runtime artifact or audit record.")
+        used_evidence.add(reference)
         key = _normalize(item["criterion"])
         if key not in expected:
             raise ValueError("Final review introduced an unknown acceptance criterion: " + item["criterion"][:200])
