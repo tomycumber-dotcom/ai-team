@@ -55,6 +55,145 @@ jobs:
           set -euo pipefail
           python -m compileall -q .github/scripts scripts/agent
 
+  live-preflight:
+    name: One-shot live Gemini Helium preflight and full supervisor E2E
+    if: "github.event_name == 'push' && github.event.head_commit.message == 'ci: run one-shot live Gemini preflight'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the tested supervisor branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install supervisor and provider SDKs
+        run: python -m pip install --disable-pip-version-check -r scripts/agent/requirements.txt
+      - name: Run live Gemini Helium and specialist function-calling preflight
+        env:
+          GEMINI_MODEL: gemini-helium
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
+          GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
+          NVIDIA_BASE_URL: https://integrate.api.nvidia.com/v1
+          NVIDIA_MODELS: ${{ vars.NVIDIA_MODELS }}
+          OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL }}
+          OPENROUTER_MODELS: ${{ vars.OPENROUTER_MODELS }}
+          XKIRO_BASE_URL: ${{ vars.XKIRO_BASE_URL }}
+          XKIRO_QWEN3_CODE_PLUS: ${{ vars.XKIRO_QWEN3_CODE_PLUS }}
+          MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
+          MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
+          MODEL_PREFLIGHT_DISCOVERED_LIMIT: "8"
+        run: python scripts/agent/smoke_test.py
+
+      - name: Create isolated end-to-end task branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="supervisor/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git switch -c "$branch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          echo "SUPERVISOR_BRANCH=$branch" >> "$GITHUB_ENV"
+
+      - name: Execute real Gemini Helium supervised task
+        env:
+          TASK_TEXT: "Create docs/supervisor-live-smoke.md. Document the actual Gemini Helium supervisor lifecycle from this repository: planning, signed TaskGrant issuance, live route preflight, scoped specialist delegation, independent review, test verification, SHA-bound acceptance, draft PR publication, and token/grant revocation. Base every statement on repository code. Modify only this new documentation file. Do not claim any live success not evidenced in this run. Run the relevant repository checks."
+          GEMINI_MODEL: gemini-helium
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
+          GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
+          NVIDIA_BASE_URL: https://integrate.api.nvidia.com/v1
+          NVIDIA_MODELS: ${{ vars.NVIDIA_MODELS }}
+          OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL }}
+          OPENROUTER_MODELS: ${{ vars.OPENROUTER_MODELS }}
+          XKIRO_BASE_URL: ${{ vars.XKIRO_BASE_URL }}
+          XKIRO_QWEN3_CODE_PLUS: ${{ vars.XKIRO_QWEN3_CODE_PLUS }}
+          MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
+          MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          SUPERVISOR_APP_ID: ${{ secrets.SUPERVISOR_APP_ID }}
+          SUPERVISOR_APP_PRIVATE_KEY: ${{ secrets.SUPERVISOR_APP_PRIVATE_KEY }}
+          SUPERVISOR_APP_INSTALLATION_ID: ${{ secrets.SUPERVISOR_APP_INSTALLATION_ID }}
+          PERMISSION_SIGNING_KEY: ${{ secrets.PERMISSION_SIGNING_KEY }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          AGENT_REPORT_PATH: ${{ runner.temp }}/agent-report.md
+        run: python scripts/agent/supervisor_orchestrator.py
+
+      - name: Mint scoped publishing token for the E2E draft PR
+        id: e2e-publish-token
+        if: success()
+        env:
+          SUPERVISOR_APP_ID: ${{ secrets.SUPERVISOR_APP_ID }}
+          SUPERVISOR_APP_PRIVATE_KEY: ${{ secrets.SUPERVISOR_APP_PRIVATE_KEY }}
+          SUPERVISOR_APP_INSTALLATION_ID: ${{ secrets.SUPERVISOR_APP_INSTALLATION_ID }}
+        run: |
+          python - <<'PY'
+          import os
+          from scripts.agent.github_app import GitHubAppTokenBroker
+          broker = GitHubAppTokenBroker.from_environment()
+          issued = broker.mint_for_capabilities({"repo.write", "pull_request.create"})
+          token = issued["token"]
+          print(f"::add-mask::{token}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write(f"token={token}\\n")
+          PY
+
+      - name: Publish the E2E task branch and open a draft PR
+        if: success()
+        env:
+          GH_TOKEN: ${{ steps.e2e-publish-token.outputs.token }}
+          SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
+          AGENT_REPORT_PATH: ${{ runner.temp }}/agent-report.md
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "test: add Gemini Helium live supervisor smoke artifact"
+          fi
+          git fetch origin "$SUPERVISOR_BRANCH"
+          git rebase "origin/$SUPERVISOR_BRANCH"
+          git push --set-upstream origin "$SUPERVISOR_BRANCH"
+          gh pr create --draft --base main --head "$SUPERVISOR_BRANCH" --title "Gemini Helium live E2E smoke verification" --body-file "$AGENT_REPORT_PATH"
+
+      - name: Revoke E2E publishing token
+        if: always() && steps.e2e-publish-token.outputs.token != ''
+        env:
+          PUBLISH_TOKEN: ${{ steps.e2e-publish-token.outputs.token }}
+          SUPERVISOR_APP_ID: ${{ secrets.SUPERVISOR_APP_ID }}
+          SUPERVISOR_APP_PRIVATE_KEY: ${{ secrets.SUPERVISOR_APP_PRIVATE_KEY }}
+          SUPERVISOR_APP_INSTALLATION_ID: ${{ secrets.SUPERVISOR_APP_INSTALLATION_ID }}
+        run: |
+          python - <<'PY'
+          import os
+          from scripts.agent.github_app import GitHubAppTokenBroker
+          broker = GitHubAppTokenBroker.from_environment()
+          broker.revoke_installation_token(os.environ["PUBLISH_TOKEN"])
+          print("E2E_PUBLISHING_TOKEN_REVOCATION_VERIFIED")
+          PY
+
+      - name: Upload E2E execution report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-helium-live-e2e-report-${{ github.run_id }}
+          path: ${{ runner.temp }}/agent-report.md
+          if-no-files-found: warn
+          retention-days: 30
+
   supervise:
     if: github.event_name == 'workflow_dispatch'
     name: Plan, delegate, monitor, review, and report
