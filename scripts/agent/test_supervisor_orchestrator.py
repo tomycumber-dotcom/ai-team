@@ -364,6 +364,22 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual(after_sha, "remote-commit-sha")
         self.assertTrue(changed)
 
+    def test_task_branch_rebase_conflict_is_aborted_and_reported(self):
+        control_plane = type("ControlPlane", (), {"supervisor_token": "scoped-root-token"})()
+        calls = []
+        def run(command, **kwargs):
+            calls.append(command)
+            if "rebase" in command and "--abort" not in command:
+                raise orchestrator.subprocess.CalledProcessError(1, command, output="conflict", stderr="rebase conflict")
+            return type("Result", (), {"returncode": 0, "stdout": ""})()
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_BRANCH": "supervisor/test"}),
+            patch.object(orchestrator.subprocess, "run", side_effect=run),
+            self.assertRaisesRegex(RuntimeError, "Task branch synchronization/rebase failed"),
+        ):
+            orchestrator.synchronize_task_branch(control_plane, "worker-rebase")
+        self.assertTrue(any(command[-1] == "--abort" for command in calls))
+
     def test_failed_specialist_attempt_rolls_back_with_non_force_push(self):
         before = "a" * 40
         failed = "b" * 40
