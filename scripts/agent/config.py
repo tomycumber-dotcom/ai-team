@@ -159,14 +159,8 @@ def _environment_provider_routes() -> dict[str, ModelRoute]:
     for provider, base_name, models_name, secret_name in providers:
         base_url = os.environ.get(base_name, "").strip()
         if provider == "OpenRouter":
-            legacy_models = os.environ.get("OPENROUTER_MODElS", "").strip()
-            canonical_models = os.environ.get("OPENROUTER_MODELS", "").strip()
-            if legacy_models and canonical_models and legacy_models != canonical_models:
-                raise ValueError(
-                    "OPENROUTER_MODElS and OPENROUTER_MODELS are both set with different values."
-                )
-            raw_models = legacy_models or canonical_models
-            models_variable = "OPENROUTER_MODElS" if legacy_models else "OPENROUTER_MODELS"
+            raw_models = os.environ.get("OPENROUTER_MODELS", "").strip()
+            models_variable = "OPENROUTER_MODELS"
         else:
             raw_models = os.environ.get(models_name or "", "").strip()
             models_variable = models_name or ""
