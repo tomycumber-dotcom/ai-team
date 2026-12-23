@@ -106,7 +106,7 @@ The normal provider configuration uses the repository Actions **variables alread
 | `NVIDIA_BASE_URL` | NVIDIA endpoint |
 | `NVIDIA_MODELS` | NVIDIA model IDs |
 | `OPENROUTER_BASE_URL` | OpenRouter endpoint |
-| `OPENROUTER_MODElS` | OpenRouter model IDs; this exact mixed-case spelling is supported for the existing variable |
+| `OPENROUTER_MODElS` (or `OPENROUTER_MODELS`) | OpenRouter model IDs; the existing mixed-case name and canonical spelling are both supported |
 | `XKIRO_BASE_URL` | xKiro endpoint |
 | `XKIRO_QWEN3_CODE_PLUS` | xKiro model ID (also accepts a comma/newline-separated list) |
 
