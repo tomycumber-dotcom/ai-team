@@ -357,7 +357,7 @@ def prepare_project_dependencies() -> dict[str, Any]:
     )
     safe_env = {
         key: value for key, value in os.environ.items()
-        if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD"))
+        if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "SIGNING_KEY"))
         and key.upper() not in {"GH_TOKEN", "GITHUB_TOKEN"}
     }
     safe_env.update({"CI": "true", "NO_COLOR": "1"})
@@ -388,7 +388,7 @@ def run_check(name: str) -> dict[str, Any]:
 
     safe_env = {
         key: value for key, value in os.environ.items()
-        if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD"))
+        if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "SIGNING_KEY"))
         and key.upper() not in {"GH_TOKEN", "GITHUB_TOKEN"}
     }
     safe_env.update({"CI": "true", "NO_COLOR": "1"})
@@ -654,7 +654,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
 def git_output(*args: str) -> str:
     safe_env = {
         key: value for key, value in os.environ.items()
-        if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD"))
+        if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "SIGNING_KEY"))
         and key.upper() not in {"GH_TOKEN", "GITHUB_TOKEN"}
     }
     result = subprocess.run(
