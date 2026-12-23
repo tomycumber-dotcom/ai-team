@@ -17,6 +17,16 @@ from control_plane import SupervisorControlPlane
 from permissions import SUPERVISOR_CAPABILITIES
 
 
+def _is_rulesets_plan_restriction(error: Exception) -> bool:
+    """Recognize only GitHub's explicit plan-gated repository-rulesets response."""
+    message = str(error).lower()
+    return (
+        "403" in message
+        and "upgrade to github pro" in message
+        and "ruleset" in message
+    )
+
+
 SENSITIVE_PARTS = {
     ".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build",
     "coverage", ".next", ".cache",
@@ -159,8 +169,8 @@ TOOL_DECLARATIONS = [
     {"name": "update_repository_settings", "description": "Update only explicitly allowed repository settings fields.", "parameters": {"type": "OBJECT", "properties": {"settings": {"type": "OBJECT"}}, "required": ["settings"]}},
     {"name": "read_branch_protection", "description": "Read branch protection settings for a named branch.", "parameters": {"type": "OBJECT", "properties": {"branch": {"type": "STRING"}}, "required": ["branch"]}},
     {"name": "update_branch_protection", "description": "Update protection on a branch. Requires explicit maintenance authorization and owner-configured App permissions.", "parameters": {"type": "OBJECT", "properties": {"branch": {"type": "STRING"}, "protection": {"type": "OBJECT"}}, "required": ["branch", "protection"]}},
-    {"name": "list_repository_rulesets", "description": "List repository rulesets and enforcement status.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
-    {"name": "read_repository_ruleset", "description": "Read one repository ruleset by ID.", "parameters": {"type": "OBJECT", "properties": {"ruleset_id": {"type": "INTEGER"}}, "required": ["ruleset_id"]}},
+    {"name": "list_repository_rulesets", "description": "List repository rulesets and enforcement status. GitHub may deny this endpoint on private repositories under some plans; in that specific case report NOT VERIFIED and continue other checks rather than failing the supervisor.", "parameters": {"type": "OBJECT", "properties": {}, "required": []}},
+    {"name": "read_repository_ruleset", "description": "Read one repository ruleset by ID. If GitHub explicitly denies access because of a plan restriction, report NOT VERIFIED and continue; do not infer that the ruleset is absent.", "parameters": {"type": "OBJECT", "properties": {"ruleset_id": {"type": "INTEGER"}}, "required": ["ruleset_id"]}},
     {"name": "create_repository_ruleset", "description": "Create a repository ruleset using GitHub's ruleset schema.", "parameters": {"type": "OBJECT", "properties": {"ruleset": {"type": "OBJECT"}}, "required": ["ruleset"]}},
     {"name": "update_repository_ruleset", "description": "Update an existing repository ruleset.", "parameters": {"type": "OBJECT", "properties": {"ruleset_id": {"type": "INTEGER"}, "ruleset": {"type": "OBJECT"}}, "required": ["ruleset_id", "ruleset"]}},
     {"name": "delete_repository_ruleset", "description": "Delete a repository ruleset by ID.", "parameters": {"type": "OBJECT", "properties": {"ruleset_id": {"type": "INTEGER"}}, "required": ["ruleset_id"]}},
@@ -562,11 +572,46 @@ class GitHubOperationBroker:
             result = self._call(capability, "PUT", f"/repos/{self.repository}/branches/{quote(branch, safe='/')}/protection", protection)
             return {"updated": True, "branch": branch, "protection": result}
         if name == "list_repository_rulesets":
-            result = self._call(capability, "GET", f"/repos/{self.repository}/rulesets?per_page=100")
-            return {"rulesets": result}
+            try:
+                result = self._call(capability, "GET", f"/repos/{self.repository}/rulesets?per_page=100")
+            except Exception as exc:
+                if not _is_rulesets_plan_restriction(exc):
+                    raise
+                return {
+                    "rulesets": [],
+                    "availability": "unavailable",
+                    "reason": "github_plan_restriction",
+                    "verification": "NOT VERIFIED",
+                    "message": (
+                        "GitHub denied repository-rulesets access because this private repository's "
+                        "current plan does not include the feature. This is not an App permission "
+                        "failure. Continue other checks; do not infer that no rulesets exist."
+                    ),
+                    "fallback": (
+                        "Try read_branch_protection for each relevant branch. If GitHub also "
+                        "restricts that endpoint, record protection as NOT VERIFIED."
+                    ),
+                }
+            return {"rulesets": result, "availability": "available", "verification": "PASS"}
         if name == "read_repository_ruleset":
             ruleset_id = int(arguments["ruleset_id"])
-            return self._call(capability, "GET", f"/repos/{self.repository}/rulesets/{ruleset_id}")
+            try:
+                result = self._call(capability, "GET", f"/repos/{self.repository}/rulesets/{ruleset_id}")
+            except Exception as exc:
+                if not _is_rulesets_plan_restriction(exc):
+                    raise
+                return {
+                    "ruleset_id": ruleset_id,
+                    "availability": "unavailable",
+                    "reason": "github_plan_restriction",
+                    "verification": "NOT VERIFIED",
+                    "message": (
+                        "GitHub denied repository-rulesets access because this private repository's "
+                        "current plan does not include the feature. Do not infer that the ruleset "
+                        "does not exist."
+                    ),
+                }
+            return result
         if name == "create_repository_ruleset":
             ruleset = arguments.get("ruleset")
             if not isinstance(ruleset, dict):
