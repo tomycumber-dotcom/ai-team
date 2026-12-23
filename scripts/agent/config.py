@@ -128,9 +128,71 @@ def _route_from_record(route_id: str, record: dict[str, Any]) -> ModelRoute:
     )
 
 
+def _split_model_list(raw: str, variable_name: str) -> list[str]:
+    """Parse a comma/newline-separated Actions variable while preserving model IDs."""
+    values = [item.strip() for item in re.split(r"[,;\\r\\n]+", raw) if item.strip()]
+    if len(values) != len(set(values)):
+        raise ValueError(f"{variable_name} contains duplicate model IDs.")
+    return values
+
+
+def _environment_provider_routes() -> dict[str, ModelRoute]:
+    """Build provider routes from repository Actions variables on every workflow run."""
+    providers = (
+        ("Gemini", "GEMINI_BASE_URL", "GEMINI_MODELS", "GEMINI_API_KEY"),
+        ("NVIDIA", "NVIDIA_BASE_URL", "NVIDIA_MODELS", "NVIDIA_API_KEY"),
+        ("OpenRouter", "OPENROUTER_BASE_URL", None, "OPENROUTER_API_KEY"),
+        ("xKiro", "XKIRO_BASE_URL", "XKIRO_QWEN3_CODE_PLUS", "XKIRO_API_KEY"),
+    )
+    routes: dict[str, ModelRoute] = {}
+    for provider, base_name, models_name, secret_name in providers:
+        base_url = os.environ.get(base_name, "").strip()
+        if provider == "OpenRouter":
+            legacy_models = os.environ.get("OPENROUTER_MODElS", "").strip()
+            canonical_models = os.environ.get("OPENROUTER_MODELS", "").strip()
+            if legacy_models and canonical_models and legacy_models != canonical_models:
+                raise ValueError(
+                    "OPENROUTER_MODElS and OPENROUTER_MODELS are both set with different values."
+                )
+            raw_models = legacy_models or canonical_models
+            models_variable = "OPENROUTER_MODElS" if legacy_models else "OPENROUTER_MODELS"
+        else:
+            raw_models = os.environ.get(models_name or "", "").strip()
+            models_variable = models_name or ""
+        if not base_url and not raw_models:
+            continue
+        if not base_url or not raw_models:
+            raise ValueError(
+                f"{base_name} and {models_variable} must both be configured for {provider} routes."
+            )
+        if not base_url.startswith("https://"):
+            raise ValueError(f"{base_name} must use an HTTPS URL.")
+        models = _split_model_list(raw_models, models_variable)
+        if not models:
+            raise ValueError(f"{models_variable} must contain at least one model ID.")
+        for model in models:
+            route_id = f"env:{provider.lower()}:{model}"
+            routes[route_id] = ModelRoute(
+                role=f"{provider} configured specialist ({model})",
+                provider=provider,
+                base_url=base_url.rstrip("/"),
+                model=model,
+                secret_name=secret_name,
+            )
+    return routes
+
+
 def configured_model_routes() -> dict[str, ModelRoute]:
     """Load extra OpenAI-compatible routes without changing Python source."""
     routes = dict(ROUTES)
+    environment_routes = _environment_provider_routes()
+    configured_providers = {route.provider.casefold() for route in environment_routes.values()}
+    # Explicit provider model lists are authoritative; removed IDs are not left selectable.
+    routes = {
+        route_id: route for route_id, route in routes.items()
+        if route.provider.casefold() not in configured_providers
+    }
+    routes.update(environment_routes)
     raw = os.environ.get("MODEL_ROUTES_JSON", "").strip()
     if raw:
         payload = json.loads(raw)
