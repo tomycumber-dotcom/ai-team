@@ -12,7 +12,7 @@ SUPERVISOR_READ_ALLOWLIST = {
     ".ai/SUPERVISOR_RULES.md",
     ".github/scripts/supervisor.py",
     ".github/scripts/test_supervisor.py",
-    ".github/workflows/gemini-supervisor.yml",
+    ".github/workflows/gemini-helium-central-supervisor.yml",
     ".github/workflows/supervisor-validation.yml",
 }
 # Supervisor code is never writable through ordinary task proposals.
