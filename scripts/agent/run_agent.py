@@ -46,6 +46,14 @@ SENSITIVE_SUFFIXES = (
     ".tfstate", ".tfvars", ".asc", ".gpg", ".p8",
 )
 CHECKS = ("build", "lint", "typecheck", "test")
+# Never execute package.json scripts: they are repository-controlled shell commands.
+# Invoke only these fixed local tool binaries, with fixed arguments.
+CHECK_COMMANDS = {
+    "build": ("vite", "build"),
+    "lint": ("eslint", "."),
+    "typecheck": ("tsc", "--noEmit"),
+    "test": ("vitest", "run"),
+}
 USAGE: list[dict[str, Any]] = []
 ACTIVE_ROUTES: dict[str, ModelRoute] = {}
 READ_ONLY_TASK = False
@@ -363,18 +371,20 @@ def prepare_project_dependencies() -> dict[str, Any]:
 
 
 def run_check(name: str) -> dict[str, Any]:
-    if name not in CHECKS:
+    if name not in CHECK_COMMANDS:
         return {"error": "Unsupported check. Allowed checks: " + ", ".join(CHECKS)}
     package_file = ROOT / "package.json"
     if not package_file.exists():
         return {"check": name, "status": "skipped", "reason": "No package.json exists yet."}
-    try:
-        package = json.loads(package_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        return {"check": name, "status": "failed", "output": str(exc)}
-    scripts = package.get("scripts", {})
-    if name not in scripts:
-        return {"check": name, "status": "skipped", "reason": f"No npm script named {name}."}
+
+    executable, *arguments = CHECK_COMMANDS[name]
+    binary = ROOT / "node_modules" / ".bin" / executable
+    if not binary.is_file():
+        return {
+            "check": name,
+            "status": "skipped",
+            "reason": f"Local check executable is not installed: {executable}.",
+        }
 
     safe_env = {
         key: value for key, value in os.environ.items()
@@ -382,9 +392,10 @@ def run_check(name: str) -> dict[str, Any]:
         and key.upper() not in {"GH_TOKEN", "GITHUB_TOKEN"}
     }
     safe_env.update({"CI": "true", "NO_COLOR": "1"})
+    command = [str(binary), *arguments]
     try:
         result = subprocess.run(
-            ["npm", "run", name],
+            command,
             cwd=ROOT,
             env=safe_env,
             text=True,
@@ -399,6 +410,7 @@ def run_check(name: str) -> dict[str, Any]:
         "check": name,
         "status": "passed" if result.returncode == 0 else "failed",
         "exit_code": result.returncode,
+        "command": [executable, *arguments],
         "output": (result.stdout or "")[-12000:],
     }
 
@@ -453,7 +465,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "run_check",
-            "description": "Run one predefined npm script (build, lint, typecheck, or test). The check process receives no API keys or GitHub tokens.",
+            "description": "Run one predefined local check binary (Vite, ESLint, TypeScript, or Vitest) with fixed arguments. Never executes package.json scripts. The process receives no API keys or GitHub tokens.",
             "parameters": {
                 "type": "object",
                 "properties": {"name": {"type": "string", "enum": list(CHECKS)}},
