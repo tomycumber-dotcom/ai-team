@@ -57,6 +57,7 @@ jobs:
 
   live-preflight:
     name: One-shot live Gemini Helium and specialist preflight
+    # One-shot live check trigger marker; do not broaden this job to ordinary pushes.
     # Deliberately gated to a single explicit commit-message trigger during this repair.
     if: "github.event_name == 'push' && github.event.head_commit.message == 'ci: run one-shot live Gemini preflight'"
     runs-on: ubuntu-latest
