@@ -161,6 +161,7 @@ class GitHubAppScopeTests(unittest.TestCase):
             installation_id="456",
         )
         with (
+            patch.object(broker, "installed_permissions", return_value={"contents": "write", "metadata": "read"}),
             patch.object(broker, "_app_jwt", return_value="app-jwt"),
             patch.object(broker, "_request", return_value={
                 "token": "under-scoped-token",
@@ -191,15 +192,25 @@ class GitHubAppScopeTests(unittest.TestCase):
         self.assertEqual(result["token"], "root")
         self.assertEqual(request.call_args.args, ("POST", "/app/installations/456/access_tokens", "app-jwt"))
 
-    def test_supervisor_token_reports_missing_installed_permission(self) -> None:
+    def test_supervisor_token_accepts_the_owner_installed_permission_scope(self) -> None:
         broker = GitHubAppTokenBroker(
             app_id="123",
             private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
             installation_id="456",
         )
-        with patch.object(broker, "installed_permissions", return_value={"metadata": "read", "contents": "write"}):
-            with self.assertRaisesRegex(RuntimeError, "administration:write"):
-                broker.mint_supervisor_token()
+        installed = {"metadata": "read", "contents": "write"}
+        with (
+            patch.object(broker, "installed_permissions", return_value=installed),
+            patch.object(broker, "_app_jwt", return_value="app-jwt"),
+            patch.object(broker, "_request", return_value={
+                "token": "root",
+                "permissions": installed,
+            }) as request,
+        ):
+            result = broker.mint_supervisor_token()
+        self.assertEqual(result["token"], "root")
+        self.assertEqual(result["permissions"], installed)
+        self.assertEqual(request.call_args.args, ("POST", "/app/installations/456/access_tokens", "app-jwt"))
 
 
 if __name__ == "__main__":
