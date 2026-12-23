@@ -12,6 +12,7 @@ from config import (
     configured_model_routes,
     discover_openrouter_free_routes,
     provider_secret_value,
+    validate_task_length,
 )
 
 
@@ -111,6 +112,15 @@ class DynamicModelRegistryTests(unittest.TestCase):
                 routes = discover_openrouter_free_routes()
         self.assertEqual(list(routes), ["openrouter/vendor/free-coder:free"])
         self.assertEqual(routes["openrouter/vendor/free-coder:free"].provider, "OpenRouter")
+
+    def test_task_limit_accepts_inputs_above_legacy_8000_character_cap(self) -> None:
+        # The live supervisor previously rejected tasks at 8,000 characters.
+        # The current supported contract allows up to MAX_TASK_CHARS (24,000).
+        validate_task_length("x" * 8_001)
+
+    def test_task_limit_rejects_inputs_above_configured_maximum(self) -> None:
+        with self.assertRaisesRegex(ValueError, "24,000-character limit"):
+            validate_task_length("x" * 24_001)
 
     def test_available_registry_includes_custom_and_builtin_routes(self) -> None:
         registry = {
