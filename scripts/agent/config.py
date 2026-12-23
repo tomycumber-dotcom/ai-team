@@ -348,6 +348,18 @@ WORK_TYPE_CAPABILITIES = {
 }
 
 
+def route_supports_work_type(route: ModelRoute, work_type: str) -> bool:
+    """Fail closed unless a route supports tools and every declared task capability."""
+    task = work_type.strip().lower()
+    required = WORK_TYPE_CAPABILITIES.get(task, {"tool_calling"})
+    capabilities = set(route.capabilities)
+    if not route.supports_tools or not required.issubset(capabilities):
+        return False
+    if route.task_types and task not in route.task_types:
+        return False
+    return True
+
+
 def rank_model_routes(work_type: str, routes: dict[str, ModelRoute]) -> list[tuple[str, int]]:
     """Rank executable routes by declared task fit and capabilities, without fixed role bindings."""
     task = work_type.strip().lower()
