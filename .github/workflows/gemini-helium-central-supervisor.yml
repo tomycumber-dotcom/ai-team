@@ -57,6 +57,7 @@ jobs:
 
   live-preflight:
     name: One-shot live Gemini Helium preflight and full supervisor E2E
+    # Single controlled live run: preflight, signed delegation, review, acceptance, PR, and revocation.
     # One-shot live check trigger marker; do not broaden this job to ordinary pushes.
     # SDK requests are bounded by the 45-second Gemini preflight timeout.
     # Deliberately gated to a single explicit commit-message trigger during this repair.
