@@ -745,6 +745,35 @@ def write_failure_report(error: Exception) -> None:
             handle.write(report + "\n")
 
 
+def write_no_changes_flag(github_env: str) -> None:
+    """Write the Actions environment flag using the required newline delimiter."""
+    with open(github_env, "a", encoding="utf-8") as handle:
+        handle.write("SUPERVISOR_NO_CHANGES=true\n")
+
+
+def build_success_report(
+    repository: str,
+    branch: str,
+    task: str,
+    report: str,
+) -> str:
+    """Build a readable Markdown report with actual line breaks."""
+    return (
+        "# Gemini Helium Central Supervisor — Execution Report\n\n"
+        f"- Repository: {repository}\n"
+        f"- Branch: {branch}\n"
+        "- Merge: Not performed\n\n"
+        "## Human task\n\n" + task + "\n\n"
+        "## Gemini Helium report\n\n" + report + "\n\n"
+        "## Machine-recorded execution audit\n\n"
+        + "\n".join(
+            "- " + json.dumps(item, ensure_ascii=False, sort_keys=True)
+            for item in ORCHESTRATION_AUDIT
+        )
+        + "\n"
+    )
+
+
 def main() -> int:
     task = required_env("TASK_TEXT")
     try:
@@ -774,26 +803,20 @@ def main() -> int:
         changed = repository_changed_files()
         github_env = os.environ.get("GITHUB_ENV", "").strip()
         if not changed and REMOTE_FILE_WRITES == 0 and github_env:
-            with open(github_env, "a", encoding="utf-8") as handle:
-                handle.write("SUPERVISOR_NO_CHANGES=true\\n")
+            write_no_changes_flag(github_env)
         report_path = Path(required_env("AGENT_REPORT_PATH"))
         report_path.parent.mkdir(parents=True, exist_ok=True)
-        full_report = (
-            "# Gemini Helium Central Supervisor — Execution Report\\n\\n"
-            f"- Repository: {repository}\\n"
-            f"- Branch: {os.environ.get('SUPERVISOR_BRANCH', 'not supplied')}\\n"
-            "- Merge: Not performed\\n\\n"
-            "## Human task\\n\\n" + task + "\\n\\n"
-            "## Gemini Helium report\\n\\n" + report + "\\n\\n"
-            "## Machine-recorded execution audit\\n\\n"
-            + "\\n".join("- " + json.dumps(item, ensure_ascii=False, sort_keys=True) for item in ORCHESTRATION_AUDIT)
-            + "\\n"
+        full_report = build_success_report(
+            repository,
+            os.environ.get("SUPERVISOR_BRANCH", "not supplied"),
+            task,
+            report,
         )
         report_path.write_text(full_report, encoding="utf-8")
         summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
         if summary_path:
             with open(summary_path, "a", encoding="utf-8") as handle:
-                handle.write(full_report + "\\n")
+                handle.write(full_report + "\n")
         return 0
     finally:
         cleanup_warnings = control_plane.close()
