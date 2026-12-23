@@ -42,6 +42,65 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual(child["SUPERVISOR_BRANCH"], "task-branch")
         self.assertEqual(child["SAFE_SETTING"], "kept")
 
+    def test_initial_repository_context_does_not_call_optional_settings_or_ruleset_endpoints(self):
+        class FakeGitHub:
+            def __init__(self):
+                self.calls = []
+
+            def execute(self, name, arguments):
+                self.calls.append((name, arguments))
+                if name == "repository_overview":
+                    return {"full_name": "owner/repo"}
+                if name == "list_repository_files":
+                    return {"files": ["AGENTS.md", "README.md"]}
+                if name == "read_repository_file":
+                    return {"content": "policy"}
+                raise AssertionError(f"Unexpected startup operation: {name}")
+
+        github = FakeGitHub()
+        context = orchestrator.load_initial_repository_context(github)
+        self.assertEqual(context["overview"]["full_name"], "owner/repo")
+        self.assertIn("AGENTS.md", context["guidance_files"])
+        called = {name for name, _ in github.calls}
+        self.assertEqual(called, {"repository_overview", "list_repository_files", "read_repository_file"})
+        self.assertNotIn("read_repository_settings", called)
+        self.assertNotIn("list_repository_rulesets", called)
+        self.assertNotIn("read_branch_protection", called)
+
+    def test_cleanup_gate_rejects_success_when_any_credential_revocation_is_pending(self):
+        class FakeControlPlane:
+            def close(self):
+                return ["Delegated token revocation pending retry for grant abc."]
+
+        previous = list(orchestrator.ORCHESTRATION_AUDIT)
+        orchestrator.ORCHESTRATION_AUDIT.clear()
+        try:
+            with self.assertRaisesRegex(RuntimeError, "cannot report success"):
+                orchestrator.close_control_plane_or_raise(FakeControlPlane())
+            self.assertEqual(
+                orchestrator.ORCHESTRATION_AUDIT[-1]["event"],
+                "credential_cleanup_incomplete",
+            )
+            self.assertEqual(orchestrator.ORCHESTRATION_AUDIT[-1]["status"], "FAILED")
+        finally:
+            orchestrator.ORCHESTRATION_AUDIT[:] = previous
+
+    def test_cleanup_gate_records_verified_success_only_after_close_succeeds(self):
+        class FakeControlPlane:
+            def close(self):
+                return []
+
+        previous = list(orchestrator.ORCHESTRATION_AUDIT)
+        orchestrator.ORCHESTRATION_AUDIT.clear()
+        try:
+            orchestrator.close_control_plane_or_raise(FakeControlPlane())
+            self.assertEqual(
+                orchestrator.ORCHESTRATION_AUDIT[-1],
+                {"event": "credential_cleanup_completed", "status": "VERIFIED"},
+            )
+        finally:
+            orchestrator.ORCHESTRATION_AUDIT[:] = previous
+
     def test_gemini_helium_success_is_accepted(self):
         with patch.object(orchestrator, "build_plan_with_gemini", return_value='{"objective":"ok"}') as gemini:
             result = orchestrator.build_plan("Inspect the repository.")
