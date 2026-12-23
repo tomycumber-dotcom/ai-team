@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -93,12 +94,17 @@ def _route_from_record(route_id: str, record: dict[str, Any]) -> ModelRoute:
     missing = [key for key in required if not isinstance(record.get(key), str) or not record[key].strip()]
     if missing:
         raise ValueError(f"Model route {route_id!r} is missing: {', '.join(missing)}")
+    secret_name = record["secret_name"].strip()
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]*_API_KEY", secret_name):
+        raise ValueError(
+            f"Model route {route_id!r} secret_name must be a dedicated *_API_KEY variable."
+        )
     return ModelRoute(
         role=str(record.get("role") or route_id),
         provider=record["provider"].strip(),
         base_url=record["base_url"].strip().rstrip("/"),
         model=record["model"].strip(),
-        secret_name=record["secret_name"].strip(),
+        secret_name=secret_name,
     )
 
 
@@ -124,7 +130,9 @@ def configured_model_routes() -> dict[str, ModelRoute]:
 
 
 def provider_secret_value(secret_name: str) -> str:
-    """Resolve a provider key from a named Actions secret or the shared secret map."""
+    """Resolve only dedicated provider API-key variables; never general workflow secrets."""
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]*_API_KEY", secret_name):
+        raise ValueError("Provider credentials must use a dedicated *_API_KEY variable name.")
     direct = os.environ.get(secret_name, "").strip()
     if direct:
         return direct
