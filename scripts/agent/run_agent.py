@@ -127,7 +127,7 @@ def safe_error(exc: Exception) -> str:
             upper_name.endswith("_API_KEY")
             or any(marker in upper_name for marker in ("TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "SIGNING_KEY"))
         )
-        if sensitive and secret_value:
+        if sensitive and len(secret_value) >= 8:
             message = message.replace(secret_value, "[REDACTED]")
     return message[:2000]
 
