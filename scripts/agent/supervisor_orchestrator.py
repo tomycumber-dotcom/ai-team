@@ -250,6 +250,37 @@ def repository_changed_files() -> list[str]:
     return sorted(changed)
 
 
+SPECIALIST_FORBIDDEN_ENV = frozenset({
+    "MODEL_PROVIDER_KEYS_JSON",
+    "SUPERVISOR_APP_ID",
+    "SUPERVISOR_APP_PRIVATE_KEY",
+    "SUPERVISOR_APP_INSTALLATION_ID",
+    "SUPERVISOR_APP_TOKEN",
+    "GITHUB_APP_ID",
+    "GITHUB_APP_PRIVATE_KEY",
+    "GITHUB_APP_INSTALLATION_ID",
+    "GITHUB_APP_TOKEN",
+    "PERMISSION_SIGNING_KEY",
+    "PERMISSION_VERIFY_KEY",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "ACTIONS_RUNTIME_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "DELEGATED_GITHUB_TOKEN",
+    "TASK_GRANT_JSON",
+})
+
+
+def specialist_environment(parent: dict[str, str] | None = None) -> dict[str, str]:
+    """Build a child environment that cannot inherit supervisor/provider credentials."""
+    source = os.environ if parent is None else parent
+    return {
+        key: value
+        for key, value in source.items()
+        if not key.endswith("_API_KEY") and key not in SPECIALIST_FORBIDDEN_ENV
+    }
+
+
 def run_delegated_specialist(
     control_plane: SupervisorControlPlane,
     task: str,
@@ -297,10 +328,7 @@ def run_delegated_specialist(
         ttl_seconds=max(1, min(ttl, 3600)),
     )
     report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
-    env = os.environ.copy()
-    for key in list(env):
-        if key.endswith("_API_KEY") or key == "MODEL_PROVIDER_KEYS_JSON":
-            env.pop(key, None)
+    env = specialist_environment()
     env.update({
         "TASK_TEXT": subtask,
         "TASK_AGENT_ID": agent_id,
@@ -326,13 +354,6 @@ def run_delegated_specialist(
         "AGENT_REPORT_PATH": str(report_path),
         "GITHUB_REPOSITORY": control_plane.repository,
     })
-    for name in (
-        "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY",
-        "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_TOKEN", "PERMISSION_SIGNING_KEY",
-        "GITHUB_TOKEN", "GH_TOKEN", "ACTIONS_RUNTIME_TOKEN",
-        "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
-    ):
-        env.pop(name, None)
     runner = ROOT / "scripts" / "agent" / "run_agent.py"
     ORCHESTRATION_AUDIT.append({
         "event": "delegation_issued",
