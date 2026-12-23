@@ -17,7 +17,6 @@ from github_tools import GitHubOperationBroker, TOOL_CAPABILITIES, openai_tool_d
 
 from config import (
     MAX_CODER_TURNS,
-    MAX_TASK_CHARS,
     validate_task_length,
     MAX_FILE_BYTES,
     MAX_REPAIR_ROUNDS,
