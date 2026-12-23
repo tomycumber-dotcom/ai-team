@@ -245,7 +245,7 @@ class GitHubAppTokenBroker:
             try:
                 self.revoke_installation_token(token)
             except Exception:
-                pass
+                self._pending_revocations.add(token)
             raise
         return {
             "token": token,
