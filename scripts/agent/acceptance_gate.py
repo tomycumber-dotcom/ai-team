@@ -49,9 +49,11 @@ def _normalize(value: str) -> str:
 def validate_final_acceptance(
     raw: str,
     acceptance_criteria: list[str],
-    expected_sha: str | None = None,
+    expected_sha: str,
 ) -> dict[str, Any]:
     """Reject malformed, incomplete, unsupported, or internally contradictory acceptance decisions."""
+    if not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", expected_sha):
+        raise ValueError("Final acceptance requires the exact 40-character current HEAD SHA.")
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("Final acceptance review returned an empty response.")
     try:
@@ -96,7 +98,7 @@ def validate_final_acceptance(
             raise ValueError("Acceptance evidence kind is not supported.")
         if not re.fullmatch(r"[0-9a-fA-F]{7,40}", evidence["sha"]):
             raise ValueError("Acceptance evidence must reference a valid commit SHA.")
-        if expected_sha and evidence["sha"].lower() != expected_sha.lower():
+        if evidence["sha"].lower() != expected_sha.lower():
             raise ValueError("Acceptance evidence refers to a different HEAD SHA.")
         key = _normalize(item["criterion"])
         if key not in expected:
