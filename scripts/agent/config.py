@@ -123,9 +123,27 @@ def configured_model_routes() -> dict[str, ModelRoute]:
     return routes
 
 
+def provider_secret_value(secret_name: str) -> str:
+    """Resolve a provider key from a named Actions secret or the shared secret map."""
+    direct = os.environ.get(secret_name, "").strip()
+    if direct:
+        return direct
+    raw = os.environ.get("MODEL_PROVIDER_KEYS_JSON", "").strip()
+    if not raw:
+        return ""
+    try:
+        values = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("MODEL_PROVIDER_KEYS_JSON must contain a valid JSON object.") from exc
+    if not isinstance(values, dict):
+        raise ValueError("MODEL_PROVIDER_KEYS_JSON must contain a JSON object.")
+    value = values.get(secret_name, "")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def discover_openrouter_free_routes(*, timeout: float = 12.0, limit: int = 80) -> dict[str, ModelRoute]:
     """Discover currently listed free OpenRouter models; never makes a model mandatory."""
-    api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    api_key = provider_secret_value("OPENROUTER_API_KEY")
     if not api_key or os.environ.get("OPENROUTER_DISCOVER_MODELS", "true").lower() in {"0", "false", "no"}:
         return {}
     request = urllib.request.Request(
@@ -149,6 +167,9 @@ def discover_openrouter_free_routes(*, timeout: float = 12.0, limit: int = 80) -
             and str(pricing.get("completion", "")) in {"0", "0.0"}
         )
         if not is_free:
+            continue
+        supported = item.get("supported_parameters")
+        if isinstance(supported, list) and supported and not ({"tools", "tool_choice", "function_calling"} & set(supported)):
             continue
         model_id = item["id"]
         route_id = "openrouter/" + model_id
