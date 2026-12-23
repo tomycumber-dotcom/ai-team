@@ -10,6 +10,9 @@ from github_tools import TOOL_DECLARATIONS
 
 
 class SupervisorAuthorityTests(unittest.TestCase):
+    def test_gemini_retry_window_allows_provider_capacity_recovery(self):
+        self.assertEqual(orchestrator.GEMINI_RETRY_DELAYS, (5, 15, 30))
+
     def test_specialist_environment_excludes_supervisor_and_provider_credentials(self):
         parent = {
             "GEMINI_API_KEY": "gemini-secret",
@@ -186,8 +189,9 @@ class SupervisorAuthorityTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "will not transfer its authority"):
                 orchestrator.build_plan("Inspect the repository.")
-        self.assertEqual(gemini.call_count, 3)
-        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(gemini.call_count, 4)
+        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 15, 30])
 
     def test_non_transient_gemini_error_is_not_retried(self):
         with patch.object(
