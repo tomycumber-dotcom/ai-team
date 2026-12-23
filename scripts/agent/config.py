@@ -256,6 +256,13 @@ WORK_TYPE_CAPABILITIES = {
     "review": {"code_review", "reasoning", "security_review", "tool_calling"},
     "testing": {"testing", "test_analysis", "code_execution", "tool_calling"},
     "inspection": {"analysis", "reasoning", "tool_calling"},
+    "research": {"analysis", "reasoning", "tool_calling"},
+    "planning": {"planning", "reasoning", "tool_calling"},
+    "visual_analysis": {"image_input", "reasoning", "tool_calling"},
+    "multimodal_analysis": {"image_input", "audio_input", "reasoning", "tool_calling"},
+    "data_analysis": {"data_analysis", "reasoning", "tool_calling"},
+    "architecture": {"architecture", "reasoning", "tool_calling"},
+    "security_audit": {"security_review", "code_review", "reasoning", "tool_calling"},
     "operations": {"operations", "tool_calling"},
     "release": {"release_management", "tool_calling"},
 }
