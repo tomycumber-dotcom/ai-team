@@ -122,6 +122,33 @@ class DynamicModelRegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "24,000-character limit"):
             validate_task_length("x" * 24_001)
 
+    def test_openrouter_discovery_excludes_free_models_without_explicit_tool_support(self) -> None:
+        payload = {
+            "data": [
+                {
+                    "id": "vendor/free-unknown:free",
+                    "name": "Free Unknown",
+                    "pricing": {"prompt": "0", "completion": "0"},
+                },
+                {
+                    "id": "vendor/free-empty:free",
+                    "name": "Free Empty Metadata",
+                    "pricing": {"prompt": "0", "completion": "0"},
+                    "supported_parameters": [],
+                },
+                {
+                    "id": "vendor/free-tool:free",
+                    "name": "Free Tool Model",
+                    "pricing": {"prompt": "0", "completion": "0"},
+                    "supported_parameters": ["tools"],
+                },
+            ]
+        }
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True):
+            with patch("config.urllib.request.urlopen", return_value=_FakeResponse(payload)):
+                routes = discover_openrouter_free_routes()
+        self.assertEqual(list(routes), ["openrouter/vendor/free-tool:free"])
+
     def test_available_registry_includes_custom_and_builtin_routes(self) -> None:
         registry = {
             "custom-reviewer": {
