@@ -197,7 +197,58 @@ def reconcile_failed_specialist_attempt(
     """Fetch remote worker commits before deciding whether model fallback is safe."""
     synchronize_task_branch(control_plane, agent_id)
     after_sha = current_head_sha()
-    return after_sha, after_sha != before_sha or bool(repository_changed_files())
+    return after_sha, after_sha != before_sha
+
+
+def rollback_failed_specialist_attempt(
+    control_plane: SupervisorControlPlane,
+    agent_id: str,
+    before_sha: str,
+    failed_sha: str,
+) -> str:
+    """Revert a failed worker's commits and push the rollback without force-pushing."""
+    branch = os.environ.get("SUPERVISOR_BRANCH", "").strip()
+    token = control_plane.supervisor_token
+    if not branch or not token:
+        raise RuntimeError("Cannot roll back specialist changes without the task branch and supervisor token.")
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", before_sha) or not re.fullmatch(r"[0-9a-fA-F]{40}", failed_sha):
+        raise RuntimeError("Cannot safely roll back specialist changes without full commit SHAs.")
+    env = {
+        key: value for key, value in os.environ.items()
+        if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY"))
+        and key.upper() not in {"PERMISSION_SIGNING_KEY", "GITHUB_APP_PRIVATE_KEY"}
+    }
+    auth = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+    env["GIT_CONFIG_COUNT"] = "1"
+    env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
+    env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {auth}"
+    ancestor = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", before_sha, failed_sha],
+        cwd=ROOT, env=env, capture_output=True, text=True, check=False,
+    )
+    if ancestor.returncode != 0:
+        raise RuntimeError("Failed specialist commit is not a descendant of the pre-attempt SHA; rollback is unsafe.")
+    revert = subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", f"{before_sha}..{failed_sha}"],
+        cwd=ROOT, env=env, capture_output=True, text=True, check=False,
+    )
+    if revert.returncode != 0:
+        subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", "revert", "--abort"],
+            cwd=ROOT, env=env, capture_output=True, text=True, check=False,
+        )
+        detail = (revert.stdout or "") + "\n" + (revert.stderr or "")
+        raise RuntimeError("Failed specialist rollback conflicted and was aborted: " + detail[-3000:])
+    push = subprocess.run(
+        ["git", "push", "origin", f"HEAD:refs/heads/{branch}"],
+        cwd=ROOT, env=env, capture_output=True, text=True, check=False,
+    )
+    if push.returncode != 0:
+        detail = (push.stdout or "") + "\n" + (push.stderr or "")
+        raise RuntimeError("Failed specialist rollback could not be published without force: " + detail[-3000:])
+    rollback_sha = current_head_sha()
+    print(f"SPECIALIST ROLLBACK VERIFIED — agent={agent_id}, failed_sha={failed_sha}, rollback_sha={rollback_sha}")
+    return rollback_sha
 
 
 def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str) -> None:
@@ -531,19 +582,40 @@ def run_delegated_specialist(
                 control_plane, agent_id + "-" + candidate_id + "-failed", before_agent_sha
             )
             if failed_attempt_changed:
+                try:
+                    rollback_sha = rollback_failed_specialist_attempt(
+                        control_plane,
+                        agent_id + "-" + candidate_id + "-rollback",
+                        before_agent_sha,
+                        failed_attempt_sha,
+                    )
+                except Exception as rollback_error:
+                    ORCHESTRATION_AUDIT.append({
+                        "event": "fallback_blocked_after_rollback_failure",
+                        "agent_id": agent_id,
+                        "route": candidate_id,
+                        "before_sha": before_agent_sha,
+                        "failed_sha": failed_attempt_sha,
+                        "error_type": type(rollback_error).__name__,
+                    })
+                    raise RuntimeError(
+                        f"Specialist {candidate_id} failed after partial changes and rollback failed; "
+                        "fallback was stopped to protect the task branch. "
+                        + route_failures[-1]
+                    ) from rollback_error
                 ORCHESTRATION_AUDIT.append({
-                    "event": "fallback_blocked_after_partial_remote_or_local_changes",
+                    "event": "specialist_partial_changes_rolled_back",
                     "agent_id": agent_id,
                     "route": candidate_id,
+                    "provider": attempt_route.provider,
+                    "model": attempt_route.model,
                     "before_sha": before_agent_sha,
-                    "after_sha": failed_attempt_sha,
+                    "failed_sha": failed_attempt_sha,
+                    "rollback_sha": rollback_sha,
+                    "reason": route_failures[-1],
                 })
-                raise RuntimeError(
-                    f"Specialist {candidate_id} failed after changing the task branch; "
-                    "fallback was stopped to protect partial work. "
-                    + route_failures[-1]
-                )
-            print(f"MODEL FALLBACK — {candidate_id} failed without repository changes; trying the next candidate.")
+                before_agent_sha = rollback_sha
+            print(f"MODEL FALLBACK — {candidate_id} failed; partial changes reconciled and rolled back before trying the next candidate.")
         if result is None:
             raise RuntimeError("All selected model routes failed: " + " | ".join(route_failures))
         output = (result.stdout or "")[-12000:]
