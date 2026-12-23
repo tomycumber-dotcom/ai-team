@@ -53,16 +53,16 @@ class FinalAcceptanceGateTests(unittest.TestCase):
         payload = json.loads(decision())
         payload["criteria_results"][0]["criterion"] = "An unrelated criterion"
         with self.assertRaisesRegex(ValueError, "unknown acceptance criterion"):
-            validate_final_acceptance(json.dumps(payload), CRITERIA)
+            validate_final_acceptance(json.dumps(payload), CRITERIA, expected_sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         payload = json.loads(decision())
         payload["criteria_results"].append(payload["criteria_results"][0])
         with self.assertRaisesRegex(ValueError, "duplicated an acceptance criterion"):
-            validate_final_acceptance(json.dumps(payload), CRITERIA)
+            validate_final_acceptance(json.dumps(payload), CRITERIA, expected_sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 
     def test_revise_decision_can_return_actionable_findings(self):
         payload = json.loads(decision())
         payload.update({"decision": "REVISE", "findings": ["Fix the missing requirement."]})
-        result = validate_final_acceptance(json.dumps(payload), CRITERIA)
+        result = validate_final_acceptance(json.dumps(payload), CRITERIA, expected_sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         self.assertEqual(result["decision"], "REVISE")
 
     def test_rejects_malformed_json_and_empty_plan(self):
