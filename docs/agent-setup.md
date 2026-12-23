@@ -134,3 +134,17 @@ Full readiness requires a successful live run proving:
 - the execution report accurately records each delegation and permission lifecycle.
 
 Until that live test passes, the system must be described as **implemented in code and awaiting live credential-backed verification**, not as fully operational.
+
+
+## Safe check execution
+
+The specialist runner does not invoke `npm run` or execute scripts declared in `package.json`. Its check tool uses only fixed local executables and fixed arguments:
+
+| Check | Executable | Arguments |
+|---|---|---|
+| build | `node_modules/.bin/vite` | `build` |
+| lint | `node_modules/.bin/eslint` | `.` |
+| typecheck | `node_modules/.bin/tsc` | `--noEmit` |
+| test | `node_modules/.bin/vitest` | `run` |
+
+The check subprocess receives no API keys, GitHub tokens, or secret-named environment variables. Missing local executables are reported as skipped; the runner does not install or execute a command supplied by the model.
