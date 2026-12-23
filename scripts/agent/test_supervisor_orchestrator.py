@@ -42,6 +42,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
     def test_gemini_function_tool_catalogue_is_valid_google_genai_schema(self):
         declarations = [*TOOL_DECLARATIONS, orchestrator.DELEGATE_DECLARATION]
+        orchestrator.validate_gemini_tool_declarations(declarations)
         tool = types.Tool(
             function_declarations=[
                 types.FunctionDeclaration(
@@ -57,6 +58,41 @@ class SupervisorAuthorityTests(unittest.TestCase):
             "delegate_specialist",
             {item.name for item in tool.function_declarations},
         )
+        for declaration in declarations:
+            properties = declaration["parameters"].get("properties", {})
+            required = declaration["parameters"].get("required", [])
+            self.assertTrue(
+                set(required).issubset(properties),
+                f"{declaration['name']} requires undefined properties: {set(required) - set(properties)}",
+            )
+        delegate = orchestrator.DELEGATE_DECLARATION["parameters"]
+        self.assertEqual(
+            delegate["properties"]["work_type"]["enum"],
+            ["implementation", "review", "testing", "inspection", "operations", "release"],
+        )
+
+    def test_tool_catalogue_preflight_rejects_undefined_required_parameters(self):
+        malformed = [{
+            "name": "broken_tool",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {"agent_id": {"type": "STRING"}},
+                "required": ["agent_id", "work_type"],
+            },
+        }]
+        with self.assertRaisesRegex(
+            ValueError,
+            "broken_tool.*undefined parameter.*work_type",
+        ):
+            orchestrator.validate_gemini_tool_declarations(malformed)
+
+    def test_tool_catalogue_preflight_rejects_duplicate_names(self):
+        declaration = {
+            "name": "duplicate_tool",
+            "parameters": {"type": "OBJECT", "properties": {}, "required": []},
+        }
+        with self.assertRaisesRegex(ValueError, "Duplicate Gemini tool"):
+            orchestrator.validate_gemini_tool_declarations([declaration, declaration])
 
     def test_transient_error_classifier(self):
         self.assertFalse(orchestrator.is_transient_provider_error(RuntimeError("invalid API key")))
