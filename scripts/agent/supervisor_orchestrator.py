@@ -167,6 +167,7 @@ DELEGATE_DECLARATION = {
             "task": {"type": "STRING"},
             "capabilities": {"type": "ARRAY", "items": {"type": "STRING"}},
             "ttl_seconds": {"type": "INTEGER"},
+            "work_type": {"type": "STRING", "enum": ["implementation", "review", "testing", "inspection", "operations", "release"]},
         },
         "required": ["agent_id", "role", "work_type", "route", "task", "capabilities"],
     },
