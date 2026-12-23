@@ -107,6 +107,12 @@ class SupervisorControlPlane:
             try:
                 self.github.revoke_installation_token(delegation.github_token)
             except Exception as exc:
+                self._audit(
+                    "delegated_token_revocation_failed",
+                    grant_id=grant_id,
+                    agent_id=delegation.grant.agent_id,
+                    error_type=type(exc).__name__,
+                )
                 self.permissions.audit.append({
                     "event": "github_token_revocation_failed",
                     "grant_id": grant_id,
@@ -115,6 +121,11 @@ class SupervisorControlPlane:
                 })
                 return False
         self._delegations.pop(grant_id, None)
+        self._audit(
+            "delegated_token_revoked",
+            grant_id=grant_id,
+            agent_id=delegation.grant.agent_id,
+        )
         return True
 
     def close(self) -> list[str]:
