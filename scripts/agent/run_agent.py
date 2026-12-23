@@ -343,7 +343,7 @@ def verify_repository_read_contract() -> None:
     required = (
         "AGENTS.md",
         "README.md",
-        ".github/workflows/gemini-supervisor.yml",
+        ".github/workflows/gemini-helium-central-supervisor.yml",
         "scripts/agent/config.py",
     )
     discovered = set(list_project_files()["files"])
