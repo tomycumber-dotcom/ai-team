@@ -480,10 +480,21 @@ def run_delegated_specialist(
             route_failures.append(
                 f"{candidate_id}: exit={attempt.returncode if attempt is not None else -1}; {(errors or output)[-1200:]}"
             )
-            # Never let a second model inherit partial edits from a failed first attempt.
-            if current_head_sha() != before_agent_sha or repository_changed_files():
+            # Reconcile remote GitHub-API writes before deciding whether fallback is safe.
+            # A worker may commit remotely and fail before returning its report; local HEAD
+            # alone cannot detect that partial work.
+            synchronize_task_branch(control_plane, agent_id + "-" + candidate_id + "-failed")
+            failed_attempt_sha = current_head_sha()
+            if failed_attempt_sha != before_agent_sha or repository_changed_files():
+                ORCHESTRATION_AUDIT.append({
+                    "event": "fallback_blocked_after_partial_remote_or_local_changes",
+                    "agent_id": agent_id,
+                    "route": candidate_id,
+                    "before_sha": before_agent_sha,
+                    "after_sha": failed_attempt_sha,
+                })
                 raise RuntimeError(
-                    f"Specialist {candidate_id} failed after changing the working tree; "
+                    f"Specialist {candidate_id} failed after changing the task branch; "
                     "fallback was stopped to protect partial work. "
                     + route_failures[-1]
                 )
