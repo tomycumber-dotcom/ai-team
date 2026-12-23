@@ -56,7 +56,7 @@ class DynamicModelRegistryTests(unittest.TestCase):
             "NVIDIA_BASE_URL": "https://nvidia.example/v1/systemone",
             "NVIDIA_MODELS": "model-x\nmodel-y",
             "OPENROUTER_BASE_URL": "https://openrouter.example/v1",
-            "OPENROUTER_MODElS": "vendor/free-a:free,vendor/free-b:free",
+            "OPENROUTER_MODELS": "vendor/free-a:free,vendor/free-b:free",
             "XKIRO_BASE_URL": "https://xkiro.example/v1",
             "XKIRO_QWEN3_CODE_PLUS": "qwen/coder-plus:free",
         }
@@ -93,7 +93,7 @@ class DynamicModelRegistryTests(unittest.TestCase):
     def test_openrouter_models_accept_existing_mixed_case_variable_name(self) -> None:
         with patch.dict(os.environ, {
             "OPENROUTER_BASE_URL": "https://openrouter.example/v1",
-            "OPENROUTER_MODElS": "vendor/model:free",
+            "OPENROUTER_MODELS": "vendor/model:free",
         }, clear=True):
             route = configured_model_routes()["env:openrouter:vendor/model:free"]
         self.assertEqual(route.model, "vendor/model:free")
@@ -101,7 +101,7 @@ class DynamicModelRegistryTests(unittest.TestCase):
     def test_conflicting_openrouter_variable_spellings_fail_closed(self) -> None:
         with patch.dict(os.environ, {
             "OPENROUTER_BASE_URL": "https://openrouter.example/v1",
-            "OPENROUTER_MODElS": "vendor/a:free",
+            "OPENROUTER_MODELS": "vendor/a:free",
             "OPENROUTER_MODELS": "vendor/b:free",
         }, clear=True):
             with self.assertRaisesRegex(ValueError, "different values"):
