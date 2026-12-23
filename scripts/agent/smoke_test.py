@@ -12,6 +12,36 @@ from openai import OpenAI
 from config import available_model_routes, configured_model_routes, provider_secret_value
 
 
+# Retry only transient provider-capacity/network failures. Authentication, model-name,
+# schema, and permission errors remain immediate failures.
+PREFLIGHT_RETRY_DELAYS = (2, 5)
+TRANSIENT_FAILURE_MARKERS = (
+    "429", "408", "500", "502", "503", "504", "529",
+    "RESOURCE_EXHAUSTED", "UNAVAILABLE", "DEADLINE_EXCEEDED",
+    "TOO MANY REQUESTS", "RATE_LIMIT", "RATE-LIMITED",
+    "TIMED OUT", "TIMEOUT", "CONNECTION RESET", "TEMPORARILY UNAVAILABLE",
+)
+
+
+def is_transient_preflight_failure(detail: str) -> bool:
+    message = detail.upper()
+    return any(marker in message for marker in TRANSIENT_FAILURE_MARKERS)
+
+
+def probe_with_retries(probe, *args, retry_delays=PREFLIGHT_RETRY_DELAYS):
+    """Retry a failed live probe only when the provider reports a transient outage."""
+    import time
+
+    for attempt in range(len(retry_delays) + 1):
+        ok, detail = probe(*args)
+        if ok or not is_transient_preflight_failure(detail) or attempt == len(retry_delays):
+            return ok, detail
+        delay = retry_delays[attempt]
+        print(f"PREFLIGHT RETRY | transient provider failure; retrying in {delay}s ({attempt + 1}/{len(retry_delays)}).")
+        time.sleep(delay)
+    raise AssertionError("unreachable")
+
+
 def _redact(message: str, secret: str) -> str:
     return message.replace(secret, "[REDACTED]").replace("\\n", " ")[:400]
 
@@ -91,10 +121,12 @@ def probe_gemini_helium() -> tuple[bool, str]:
 
 
 def main() -> int:
-    gemini_ok, gemini_detail = probe_gemini_helium()
+    gemini_ok, gemini_detail = probe_with_retries(probe_gemini_helium)
     print(("PASS" if gemini_ok else "FAIL") + " | CENTRAL_SUPERVISOR | gemini-helium | " + gemini_detail)
 
     configured = configured_model_routes()
+    if not os.environ.get("MODEL_ROUTES_JSON", "").strip():
+        print("CONFIG WARNING | MODEL_ROUTES_JSON is empty; only built-in routes and discovered OpenRouter routes are active. Add the intended custom model catalogue as a repository Actions variable.")
     all_routes = available_model_routes(discover=True)
     discovered_ids = [route_id for route_id in all_routes if route_id not in configured]
     # Probe every explicitly configured route. Limit only the opportunistic OpenRouter catalogue
@@ -121,7 +153,7 @@ def main() -> int:
     for identity, route_ids in aliases.items():
         route = all_routes[route_ids[0]]
         secret = provider_secret_value(route.secret_name)
-        ok, detail = probe_specialist(route, secret)
+        ok, detail = probe_with_retries(probe_specialist, route, secret)
         for route_id in route_ids:
             print(("PASS" if ok else "UNAVAILABLE") + f" | {route_id} | {route.provider}/{route.model} | {detail}")
             if ok:
