@@ -13,7 +13,7 @@ from pathlib import Path
 
 from control_plane import SupervisorControlPlane
 from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS
-from config import MAX_TASK_CHARS, ROUTES, validate_task_length
+from config import ROUTES, validate_task_length
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -438,7 +438,6 @@ def validate_gemini_tool_declarations(declarations: list[dict[str, object]]) -> 
             raise ValueError(
                 f"Gemini tool '{name}' requires undefined parameter(s): {', '.join(undefined)}."
             )
-
 
 
 def build_function_response_content(types_module, name: str, result: object):
