@@ -43,7 +43,6 @@ class SupervisorAuthorityTests(unittest.TestCase):
     def test_gemini_function_tool_catalogue_is_valid_google_genai_schema(self):
         declarations = [*TOOL_DECLARATIONS, orchestrator.DELEGATE_DECLARATION]
         orchestrator.validate_gemini_tool_declarations(declarations)
-        declarations = [*TOOL_DECLARATIONS, orchestrator.DELEGATE_DECLARATION]
         tool = types.Tool(
             function_declarations=[
                 types.FunctionDeclaration(
