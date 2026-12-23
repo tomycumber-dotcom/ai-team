@@ -100,7 +100,7 @@ def probe_gemini_helium() -> tuple[bool, str]:
                 "required": ["ready"],
             },
         )
-        client = genai.Client(api_key=secret)
+        client = genai.Client(api_key=secret, http_options=types.HttpOptions(timeout=45000))
         response = client.models.generate_content(
             model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
             contents="Call confirm_supervisor_tool exactly once with ready=true.",
