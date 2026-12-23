@@ -97,15 +97,32 @@ The existing provider secrets must also be configured for the selected routes:
 - `OPENROUTER_API_KEY` — OpenRouter discovery and fallback routes.
 - `MODEL_PROVIDER_KEYS_JSON` — optional JSON object mapping additional provider secret names to their values. Values remain in the trusted workflow/supervisor process and only the selected provider key is passed to its worker.
 
-To add providers without editing Python code, add a repository Actions **variable** named `MODEL_ROUTES_JSON`. Its value is a JSON object keyed by route ID. Each route defines `provider`, `base_url`, `model`, and `secret_name`, with optional `role`, `capabilities`, `task_types`, `context_window`, and `supports_tools`. Example:
+The normal provider configuration uses the repository Actions **variables already listed below**. The workflow passes these values to both live preflight and orchestration; the registry is rebuilt from them on every run. Comma-separated model IDs (one per line is also accepted) are supported.
+
+| Actions variable | Purpose |
+|---|---|
+| `GEMINI_BASE_URL` | OpenAI-compatible Gemini endpoint for Gemini specialist routes |
+| `GEMINI_MODELS` | Gemini specialist model IDs |
+| `NVIDIA_BASE_URL` | NVIDIA endpoint |
+| `NVIDIA_MODELS` | NVIDIA model IDs |
+| `OPENROUTER_BASE_URL` | OpenRouter endpoint |
+| `OPENROUTER_MODElS` | OpenRouter model IDs; this exact mixed-case spelling is supported for the existing variable |
+| `XKIRO_BASE_URL` | xKiro endpoint |
+| `XKIRO_QWEN3_CODE_PLUS` | xKiro model ID (also accepts a comma/newline-separated list) |
+
+Keep the matching provider credentials in the existing Actions **secrets**: `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `OPENROUTER_API_KEY`, and `XKIRO_API_KEY`. Do not put credentials in variables. A provider's base URL and model list must either both be present or both be empty. When a provider model list is supplied, it replaces that provider's built-in model routes, so removed model IDs do not remain silently selectable. Changing an Actions variable takes effect on the next workflow run; no Python edit is required.
+
+The optional `GEMINI_SUPERVISOR_MODEL` Actions variable overrides the central Gemini Helium model ID. If it is not set, the workflow continues to use `gemini-helium`. This is separate from `GEMINI_MODELS`, which configures Gemini specialist routes.
+
+The optional advanced `MODEL_ROUTES_JSON` variable remains supported for additional providers or per-route metadata. It is not required for the four providers above. Its value is a JSON object keyed by route ID; each route defines `provider`, `base_url`, `model`, and `secret_name`, with optional `role`, `capabilities`, `task_types`, `context_window`, and `supports_tools`. Example:
 
 ```json
 {
   "specialist-route-a": {
-    "provider": "NVIDIA",
-    "base_url": "https://integrate.api.nvidia.com/v1",
+    "provider": "Custom Provider",
+    "base_url": "https://models.example/v1",
     "model": "provider/model-id",
-    "secret_name": "NVIDIA_API_KEY",
+    "secret_name": "CUSTOM_PROVIDER_API_KEY",
     "role": "General reasoning and code analysis",
     "capabilities": ["reasoning", "code_review", "tool_calling"],
     "task_types": ["review", "security_audit"],
