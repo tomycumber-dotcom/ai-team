@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import supervisor_orchestrator as orchestrator
 from google.genai import types
