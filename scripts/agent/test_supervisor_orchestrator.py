@@ -1,6 +1,7 @@
 """Tests that Gemini Helium remains the sole central supervisor."""
 from __future__ import annotations
 
+import os
 import unittest
 from unittest.mock import patch
 
