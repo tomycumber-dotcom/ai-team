@@ -134,7 +134,7 @@ def main() -> int:
     github_env = os.environ.get("GITHUB_ENV", "").strip()
     if github_env:
         with open(github_env, "a", encoding="utf-8") as handle:
-            handle.write("MODEL_ROUTE_HEALTH_JSON=" + json.dumps(sorted(set(healthy))) + "\\n")
+            handle.write("MODEL_ROUTE_HEALTH_JSON=" + json.dumps(sorted(set(healthy))) + "\n")
 
     print(f"\nPREFLIGHT SUMMARY | Gemini Helium={'PASS' if gemini_ok else 'FAIL'} | healthy_specialist_routes={len(set(healthy))} | unavailable_routes={failures}")
     if not gemini_ok:
