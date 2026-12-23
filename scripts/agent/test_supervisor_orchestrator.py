@@ -316,5 +316,13 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
 
 
+    def test_work_type_is_extensible_beyond_fixed_role_categories(self):
+        properties = orchestrator.DELEGATE_DECLARATION["parameters"]["properties"]
+        self.assertEqual(properties["work_type"]["type"], "STRING")
+        self.assertNotIn("enum", properties["work_type"])
+        self.assertIn("New categories are allowed", properties["work_type"]["description"])
+
+
+
 if __name__ == "__main__":
     unittest.main()
