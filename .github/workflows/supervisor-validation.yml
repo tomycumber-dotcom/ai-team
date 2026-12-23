@@ -47,7 +47,7 @@ jobs:
       - name: Compile supervisor and multi-model orchestration modules
         run: |
           python -m py_compile .github/scripts/supervisor.py
-          python -m py_compile scripts/agent/config.py scripts/agent/run_agent.py scripts/agent/supervisor_orchestrator.py scripts/agent/smoke_test.py
+          python -m py_compile scripts/agent/config.py scripts/agent/permissions.py scripts/agent/github_app.py scripts/agent/control_plane.py scripts/agent/github_tools.py scripts/agent/run_agent.py scripts/agent/supervisor_orchestrator.py scripts/agent/smoke_test.py
 
       - name: Run supervisor and agent safety tests
         run: |
