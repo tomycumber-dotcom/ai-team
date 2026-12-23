@@ -104,6 +104,7 @@ class GitHubAppTokenBroker:
         self.private_key = private_key.replace("\\n", "\n")
         self.installation_id = installation_id.strip()
         self.api_base = api_base.rstrip("/")
+        self._pending_revocations: set[str] = set()
 
     @classmethod
     def from_environment(cls) -> "GitHubAppTokenBroker":
@@ -212,7 +213,7 @@ class GitHubAppTokenBroker:
             try:
                 self.revoke_installation_token(token)
             except Exception:
-                pass
+                self._pending_revocations.add(token)
             raise
         return {
             "token": token,
@@ -293,3 +294,14 @@ class GitHubAppTokenBroker:
 
     def revoke_installation_token(self, token: str) -> None:
         self._request("DELETE", "/installation/token", token)
+        self._pending_revocations.discard(token)
+
+    def retry_pending_revocations(self) -> list[str]:
+        """Retry every token whose immediate cleanup failed without exposing token values."""
+        failures: list[str] = []
+        for token in list(self._pending_revocations):
+            try:
+                self.revoke_installation_token(token)
+            except Exception as exc:
+                failures.append(type(exc).__name__)
+        return failures
