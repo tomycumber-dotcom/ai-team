@@ -130,7 +130,7 @@ def _route_from_record(route_id: str, record: dict[str, Any]) -> ModelRoute:
 
 def _split_model_list(raw: str, variable_name: str) -> list[str]:
     """Parse a comma/newline-separated Actions variable while preserving model IDs."""
-    values = [item.strip() for item in re.split(r"[,;\\r\\n]+", raw) if item.strip()]
+    values = [item.strip() for item in re.split(r"[,;\r\n]+", raw) if item.strip()]
     if len(values) != len(set(values)):
         raise ValueError(f"{variable_name} contains duplicate model IDs.")
     return values
