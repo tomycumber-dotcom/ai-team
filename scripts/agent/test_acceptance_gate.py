@@ -37,9 +37,11 @@ class FinalAcceptanceGateTests(unittest.TestCase):
 
     def test_rejects_accept_without_evidence(self):
         payload = json.loads(decision())
-        payload["criteria_results"][0]["evidence"] = {"kind": "commit", "reference": "src/feature.py", "sha": "abcdef1234567890"}
-        with self.assertRaisesRegex(ValueError, "failed or unsupported criteria"):
-            validate_final_acceptance(json.dumps(payload), CRITERIA)
+        payload["criteria_results"][0]["evidence"]["reference"] = " "
+        with self.assertRaisesRegex(ValueError, "structured evidence"):
+            validate_final_acceptance(
+                json.dumps(payload), CRITERIA, expected_sha="abcdef1234567890"
+            )
 
     def test_rejects_accept_with_unresolved_findings(self):
         payload = json.loads(decision())
