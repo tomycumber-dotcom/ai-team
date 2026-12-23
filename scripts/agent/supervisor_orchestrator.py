@@ -529,6 +529,11 @@ def run_gemini_supervisor(
 
     declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
     route_catalog = available_executable_model_routes()
+    if not route_catalog:
+        raise RuntimeError(
+            "No specialist model routes are currently executable. Configure at least one "
+            "available *_API_KEY credential for a built-in or custom model route."
+        )
     validate_gemini_tool_declarations(declarations)
     tool = types.Tool(
         function_declarations=[
