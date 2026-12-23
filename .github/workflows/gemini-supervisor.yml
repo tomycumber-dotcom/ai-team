@@ -61,7 +61,6 @@ jobs:
           MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
           MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
           MODEL_PREFLIGHT_DISCOVERED_LIMIT: "8"
-          GITHUB_ENV: ${{ env.GITHUB_ENV }}
         run: python scripts/agent/smoke_test.py
 
       - name: Create an isolated supervisor task branch
