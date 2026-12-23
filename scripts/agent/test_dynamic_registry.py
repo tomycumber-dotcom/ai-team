@@ -199,6 +199,31 @@ class DynamicModelRegistryTests(unittest.TestCase):
         self.assertIn("custom-mapped", routes)
         self.assertNotIn("mapped-secret", repr(routes))
 
+    def test_live_health_manifest_filters_out_unhealthy_routes(self) -> None:
+        registry = {
+            "healthy-route": {
+                "provider": "Custom", "base_url": "https://models.example/v1",
+                "model": "healthy-v1", "secret_name": "HEALTHY_API_KEY",
+            },
+            "unhealthy-route": {
+                "provider": "Custom", "base_url": "https://models.example/v1",
+                "model": "unhealthy-v1", "secret_name": "UNHEALTHY_API_KEY",
+            },
+        }
+        with patch.dict(os.environ, {
+            "MODEL_ROUTES_JSON": json.dumps(registry),
+            "HEALTHY_API_KEY": "healthy-secret",
+            "UNHEALTHY_API_KEY": "unhealthy-secret",
+            "MODEL_ROUTE_HEALTH_JSON": json.dumps(["healthy-route"]),
+        }, clear=True):
+            routes = available_executable_model_routes(discover=False)
+        self.assertEqual(set(routes), {"healthy-route"})
+
+    def test_invalid_live_health_manifest_fails_closed(self) -> None:
+        with patch.dict(os.environ, {"MODEL_ROUTE_HEALTH_JSON": "{bad"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "MODEL_ROUTE_HEALTH_JSON"):
+                available_executable_model_routes(discover=False)
+
     def test_available_registry_includes_custom_and_builtin_routes(self) -> None:
         registry = {
             "custom-reviewer": {
