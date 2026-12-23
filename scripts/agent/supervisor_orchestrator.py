@@ -440,12 +440,15 @@ def validate_gemini_tool_declarations(declarations: list[dict[str, object]]) -> 
             )
 
 
-def build_function_response_content(types_module, name: str, result: object):
-    """Build a Gemini function response using a supported conversation role."""
-    return types_module.Content(
-        role="user",
-        parts=[types_module.Part.from_function_response(name=name, response={"result": result})],
-    )
+def build_function_response_content(types_module, responses: list[tuple[str, object]]):
+    """Build one user turn containing all function responses for a model turn."""
+    if not responses:
+        raise ValueError("At least one Gemini function response is required.")
+    parts = [
+        types_module.Part.from_function_response(name=name, response={"result": result})
+        for name, result in responses
+    ]
+    return types_module.Content(role="user", parts=parts)
 
 
 def run_gemini_supervisor(
@@ -582,6 +585,7 @@ Use tools until the work is actually complete. Then return a concise but detaile
                 ))
                 continue
             return final_text.strip()
+        function_responses: list[tuple[str, object]] = []
         for function_call in calls:
             tool_calls += 1
             if tool_calls > max_tool_calls:
@@ -614,7 +618,9 @@ Use tools until the work is actually complete. Then return a concise but detaile
                     "error": f"{type(exc).__name__}: {str(exc)[:1000]}",
                 })
                 result = {"error": f"{type(exc).__name__}: {str(exc)[:3000]}"}
-            history.append(build_function_response_content(types, name, result))
+            function_responses.append((name, result))
+        if function_responses:
+            history.append(build_function_response_content(types, function_responses))
     raise RuntimeError(f"Gemini Helium exceeded the {max_tool_calls}-call orchestration limit without completing the task.")
 
 
