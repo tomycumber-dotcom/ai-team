@@ -33,22 +33,47 @@ class SupervisorControlPlane:
         self.audit_events.append(record)
         print("CONTROL_PLANE_AUDIT " + json.dumps(record, sort_keys=True))
 
+    def _revoke_failed_initialization_token(self, failure: Exception) -> None:
+        """Attempt immediate cleanup without hiding the initialization failure."""
+        token = self.supervisor_token
+        if not token:
+            return
+        try:
+            self.github.revoke_installation_token(token)
+        except Exception as cleanup_error:
+            # Keep the token in supervisor_token so close() can retry it.
+            self._audit(
+                "initialization_token_revocation_failed",
+                failure_type=type(failure).__name__,
+                error_type=type(cleanup_error).__name__,
+            )
+            self.permissions.audit.append({
+                "event": "initialization_token_revocation_failed",
+                "failure_type": type(failure).__name__,
+                "error_type": type(cleanup_error).__name__,
+            })
+        else:
+            self.supervisor_token = None
+            self._audit(
+                "initialization_token_revoked_after_failure",
+                failure_type=type(failure).__name__,
+            )
+
     def initialize(self) -> dict[str, Any]:
         """Mint the supervisor's maximum configured App token and verify repository access and the effective App permission scope."""
         issued = self.github.mint_supervisor_token()
         self.supervisor_token = issued["token"]
         effective = issued.get("permissions") or {}
         if not effective:
-            self.github.revoke_installation_token(self.supervisor_token)
-            self.supervisor_token = None
-            raise PermissionError("GitHub App returned no effective installation permissions.")
+            failure = PermissionError("GitHub App returned no effective installation permissions.")
+            self._revoke_failed_initialization_token(failure)
+            raise failure
         try:
             self.repository_access = self.github.verify_repository_access(
                 self.supervisor_token, self.repository
             )
-        except Exception:
-            self.github.revoke_installation_token(self.supervisor_token)
-            self.supervisor_token = None
+        except Exception as failure:
+            self._revoke_failed_initialization_token(failure)
             raise
         return {
             **self.repository_access,
