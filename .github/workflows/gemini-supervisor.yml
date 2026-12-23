@@ -51,6 +51,19 @@ jobs:
           python -m unittest discover -s .github/scripts -p "test_*.py" -v
           python -m unittest discover -s scripts/agent -p "test_*.py" -v
 
+      - name: Live preflight for Gemini Helium and configured specialist routes
+        env:
+          GEMINI_MODEL: gemini-helium
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
+          MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
+          MODEL_PREFLIGHT_DISCOVERED_LIMIT: "8"
+          GITHUB_ENV: ${{ env.GITHUB_ENV }}
+        run: python scripts/agent/smoke_test.py
+
       - name: Create an isolated supervisor task branch
         shell: bash
         run: |
