@@ -10,6 +10,9 @@ from github_tools import TOOL_DECLARATIONS
 
 
 class SupervisorAuthorityTests(unittest.TestCase):
+    def test_gemini_retry_window_allows_provider_capacity_recovery(self):
+        self.assertEqual(orchestrator.GEMINI_RETRY_DELAYS, (5, 15, 30))
+
     def test_specialist_environment_excludes_supervisor_and_provider_credentials(self):
         parent = {
             "GEMINI_API_KEY": "gemini-secret",
