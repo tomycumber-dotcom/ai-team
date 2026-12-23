@@ -42,6 +42,133 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual(child["SUPERVISOR_BRANCH"], "task-branch")
         self.assertEqual(child["SAFE_SETTING"], "kept")
 
+    def test_task_branch_creation_reuses_only_confirmed_duplicate_ref(self):
+        class FakeGitHub:
+            def __init__(self, error):
+                self.error = error
+                self.calls = []
+
+            def execute(self, name, arguments):
+                self.calls.append((name, arguments))
+                if self.error:
+                    raise RuntimeError(self.error)
+                return {"branch": arguments["branch"], "sha": "abc123"}
+
+        previous = list(orchestrator.ORCHESTRATION_AUDIT)
+        orchestrator.ORCHESTRATION_AUDIT.clear()
+        try:
+            created = FakeGitHub(None)
+            result = orchestrator.create_or_reuse_task_branch(created, "supervisor/test")
+            self.assertEqual(result["sha"], "abc123")
+            self.assertEqual(orchestrator.ORCHESTRATION_AUDIT[-1]["event"], "task_branch_created")
+
+            duplicate = FakeGitHub("GitHub API returned HTTP 422: Reference already exists")
+            result = orchestrator.create_or_reuse_task_branch(duplicate, "supervisor/test")
+            self.assertEqual(result["status"], "reused")
+            self.assertEqual(orchestrator.ORCHESTRATION_AUDIT[-1]["event"], "task_branch_reused")
+
+            invalid = FakeGitHub("GitHub API returned HTTP 422: Invalid ref name")
+            with self.assertRaisesRegex(RuntimeError, "Invalid ref name"):
+                orchestrator.create_or_reuse_task_branch(invalid, "bad ref")
+        finally:
+            orchestrator.ORCHESTRATION_AUDIT[:] = previous
+
+    def test_initial_repository_context_does_not_call_optional_settings_or_ruleset_endpoints(self):
+        class FakeGitHub:
+            def __init__(self):
+                self.calls = []
+
+            def execute(self, name, arguments):
+                self.calls.append((name, arguments))
+                if name == "repository_overview":
+                    return {"full_name": "owner/repo"}
+                if name == "list_repository_files":
+                    return {"files": ["AGENTS.md", "README.md"]}
+                if name == "read_repository_file":
+                    return {"content": "policy"}
+                raise AssertionError(f"Unexpected startup operation: {name}")
+
+        github = FakeGitHub()
+        context = orchestrator.load_initial_repository_context(github)
+        self.assertEqual(context["overview"]["full_name"], "owner/repo")
+        self.assertIn("AGENTS.md", context["guidance_files"])
+        called = {name for name, _ in github.calls}
+        self.assertEqual(called, {"repository_overview", "list_repository_files", "read_repository_file"})
+        self.assertNotIn("read_repository_settings", called)
+        self.assertNotIn("list_repository_rulesets", called)
+        self.assertNotIn("read_branch_protection", called)
+
+    def test_specialist_report_requires_file_and_non_empty_content(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "agent-report.md"
+            with self.assertRaisesRegex(RuntimeError, "without producing"):
+                orchestrator.read_specialist_report(path)
+            path.write_text("  \n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "empty execution report"):
+                orchestrator.read_specialist_report(path)
+            path.write_text("# Specialist result\nPASS\n", encoding="utf-8")
+            self.assertEqual(orchestrator.read_specialist_report(path), "# Specialist result\nPASS\n")
+
+    def test_cleanup_gate_rejects_success_when_any_credential_revocation_is_pending(self):
+        class FakeControlPlane:
+            def close(self):
+                return ["Delegated token revocation pending retry for grant abc."]
+
+        previous = list(orchestrator.ORCHESTRATION_AUDIT)
+        orchestrator.ORCHESTRATION_AUDIT.clear()
+        try:
+            with self.assertRaisesRegex(RuntimeError, "cannot report success"):
+                orchestrator.close_control_plane_or_raise(FakeControlPlane())
+            self.assertEqual(
+                orchestrator.ORCHESTRATION_AUDIT[-1]["event"],
+                "credential_cleanup_incomplete",
+            )
+            self.assertEqual(orchestrator.ORCHESTRATION_AUDIT[-1]["status"], "FAILED")
+        finally:
+            orchestrator.ORCHESTRATION_AUDIT[:] = previous
+
+    def test_cleanup_gate_records_verified_success_only_after_close_succeeds(self):
+        class FakeControlPlane:
+            def close(self):
+                return []
+
+        previous = list(orchestrator.ORCHESTRATION_AUDIT)
+        orchestrator.ORCHESTRATION_AUDIT.clear()
+        try:
+            orchestrator.close_control_plane_or_raise(FakeControlPlane())
+            self.assertEqual(
+                orchestrator.ORCHESTRATION_AUDIT[-1],
+                {"event": "credential_cleanup_completed", "status": "VERIFIED"},
+            )
+        finally:
+            orchestrator.ORCHESTRATION_AUDIT[:] = previous
+
+    def test_success_report_uses_real_markdown_line_breaks(self):
+        previous = list(orchestrator.ORCHESTRATION_AUDIT)
+        orchestrator.ORCHESTRATION_AUDIT[:] = [{"event": "credential_cleanup_completed", "status": "VERIFIED"}]
+        try:
+            report = orchestrator.build_success_report(
+                "owner/repo", "supervisor/test", "Inspect the repository.", "Inspection complete."
+            )
+            self.assertIn("# Gemini Helium Central Supervisor — Execution Report\n\n", report)
+            self.assertIn("- Repository: owner/repo\n", report)
+            self.assertIn("## Human task\n\nInspect the repository.", report)
+            self.assertNotIn("\\n", report)
+        finally:
+            orchestrator.ORCHESTRATION_AUDIT[:] = previous
+
+    def test_no_changes_flag_uses_a_real_newline(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "github-env"
+            orchestrator.write_no_changes_flag(str(target))
+            self.assertEqual(target.read_text(encoding="utf-8"), "SUPERVISOR_NO_CHANGES=true\n")
+
     def test_gemini_helium_success_is_accepted(self):
         with patch.object(orchestrator, "build_plan_with_gemini", return_value='{"objective":"ok"}') as gemini:
             result = orchestrator.build_plan("Inspect the repository.")
