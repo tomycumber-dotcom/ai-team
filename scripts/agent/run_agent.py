@@ -137,6 +137,10 @@ def selected_agent_route() -> ModelRoute:
                 base_url=str(payload["base_url"]),
                 model=str(payload["model"]),
                 secret_name=str(payload["secret_name"]),
+                capabilities=tuple(payload.get("capabilities", [])),
+                task_types=tuple(payload.get("task_types", [])),
+                context_window=payload.get("context_window"),
+                supports_tools=payload.get("supports_tools", True),
             )
         except (KeyError, TypeError, json.JSONDecodeError, ValueError) as exc:
             raise RuntimeError("Gemini supplied an invalid specialist model route.") from exc
