@@ -17,6 +17,7 @@ from github_tools import GitHubOperationBroker, TOOL_CAPABILITIES, openai_tool_d
 
 from config import (
     MAX_CODER_TURNS,
+    validate_task_length,
     MAX_FILE_BYTES,
     MAX_REPAIR_ROUNDS,
     MAX_REVIEW_DIFF_CHARS,
@@ -786,8 +787,10 @@ def main() -> int:
     task = os.environ.get("TASK_TEXT", "").strip()
     if not task:
         raise RuntimeError("The workflow task input is empty.")
-    if len(task) > 8000:
-        raise RuntimeError("Task input is too long (maximum 8,000 characters).")
+    try:
+        validate_task_length(task)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
 
     load_task_grant()
     if has_capability("repo.discover") and has_capability("repo.read"):
