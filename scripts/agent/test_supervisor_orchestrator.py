@@ -333,7 +333,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
 
 
-    def test_failed_specialist_attempt_reconciles_remote_branch_before_fallback(self):
+    def test_failed_specialist_attempt_detects_remote_branch_changes_before_rollback(self):
         control_plane = object()
         with (
             patch.object(orchestrator, "synchronize_task_branch") as sync,
@@ -346,6 +346,48 @@ class SupervisorAuthorityTests(unittest.TestCase):
         sync.assert_called_once_with(control_plane, "worker-failed")
         self.assertEqual(after_sha, "remote-commit-sha")
         self.assertTrue(changed)
+
+    def test_failed_specialist_attempt_rolls_back_with_non_force_push(self):
+        before = "a" * 40
+        failed = "b" * 40
+        rollback = "c" * 40
+        commands = []
+        def run(command, **kwargs):
+            commands.append(command)
+            return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        control_plane = type("ControlPlane", (), {"supervisor_token": "scoped-root-token"})()
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_BRANCH": "supervisor/test"}),
+            patch.object(orchestrator.subprocess, "run", side_effect=run),
+            patch.object(orchestrator, "current_head_sha", return_value=rollback),
+        ):
+            result = orchestrator.rollback_failed_specialist_attempt(
+                control_plane, "worker-rollback", before, failed
+            )
+        self.assertEqual(result, rollback)
+        self.assertTrue(any(command[:3] == ["git", "merge-base", "--is-ancestor"] for command in commands))
+        self.assertTrue(any("revert" in command for command in commands))
+        push = next(command for command in commands if command[:2] == ["git", "push"])
+        self.assertEqual(push, ["git", "push", "origin", "HEAD:refs/heads/supervisor/test"])
+        self.assertNotIn("--force", push)
+
+    def test_failed_specialist_rollback_stops_when_revert_conflicts(self):
+        calls = []
+        def run(command, **kwargs):
+            calls.append(command)
+            code = 1 if "revert" in command else 0
+            return type("Result", (), {"returncode": code, "stdout": "", "stderr": "conflict"})()
+        control_plane = type("ControlPlane", (), {"supervisor_token": "scoped-root-token"})()
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_BRANCH": "supervisor/test"}),
+            patch.object(orchestrator.subprocess, "run", side_effect=run),
+            self.assertRaisesRegex(RuntimeError, "rollback conflicted"),
+        ):
+            orchestrator.rollback_failed_specialist_attempt(
+                control_plane, "worker-rollback", "a" * 40, "b" * 40
+            )
+        self.assertFalse(any(command[:2] == ["git", "push"] for command in calls))
+        self.assertTrue(any(command[-1] == "--abort" for command in calls))
 
     def test_failed_specialist_attempt_allows_fallback_only_when_remote_and_local_are_unchanged(self):
         control_plane = object()
