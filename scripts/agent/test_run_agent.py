@@ -153,7 +153,7 @@ class AgentTaskModeTests(unittest.TestCase):
         for path in (
             "AGENTS.md",
             "README.md",
-            ".github/workflows/gemini-supervisor.yml",
+            ".github/workflows/gemini-helium-central-supervisor.yml",
             "scripts/agent/config.py",
         ):
             with self.subTest(path=path):
@@ -180,7 +180,7 @@ class AgentTaskModeTests(unittest.TestCase):
 
     def test_repository_wide_read_access_includes_control_plane_and_docs(self):
         for path in (
-            ".github/workflows/gemini-supervisor.yml",
+            ".github/workflows/gemini-helium-central-supervisor.yml",
             ".github/scripts/supervisor.py",
             ".ai/SUPERVISOR_RULES.md",
             "scripts/agent/config.py",
@@ -195,7 +195,7 @@ class AgentTaskModeTests(unittest.TestCase):
                 run_agent.resolve_write_path("docs/PROJECT_CHARTER.md").as_posix().endswith("docs/PROJECT_CHARTER.md")
             )
             for path in (
-                ".github/workflows/gemini-supervisor.yml",
+                ".github/workflows/gemini-helium-central-supervisor.yml",
                 ".ai/SUPERVISOR_RULES.md",
                 "scripts/agent/run_agent.py",
                 "AGENTS.md",
@@ -208,7 +208,7 @@ class AgentTaskModeTests(unittest.TestCase):
     def test_supervisor_config_capability_allows_protected_control_plane_writes(self):
         with patch.object(run_agent, "has_capability", side_effect=lambda name: name == "supervisor.config.write"):
             for path in (
-                ".github/workflows/gemini-supervisor.yml",
+                ".github/workflows/gemini-helium-central-supervisor.yml",
                 ".github/scripts/supervisor.py",
                 ".ai/SUPERVISOR_RULES.md",
                 "scripts/agent/run_agent.py",
@@ -238,7 +238,7 @@ class AgentTaskModeTests(unittest.TestCase):
         files = result["files"]
         self.assertIn("AGENTS.md", files)
         self.assertIn("scripts/agent/run_agent.py", files)
-        self.assertIn(".github/workflows/gemini-supervisor.yml", files)
+        self.assertIn(".github/workflows/gemini-helium-central-supervisor.yml", files)
         self.assertIn("docs/agent-setup.md", files)
         self.assertFalse(any(".env" in path for path in files))
 
