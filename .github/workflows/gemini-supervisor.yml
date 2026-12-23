@@ -100,7 +100,8 @@ jobs:
           import os
           from scripts.agent.github_app import GitHubAppTokenBroker
           broker = GitHubAppTokenBroker.from_environment()
-          issued = broker.mint_supervisor_token()
+          # Publishing needs only contents:write and pull_requests:write.
+          issued = broker.mint_for_capabilities({"repo.write", "pull_request.create"})
           token = issued["token"]
           print(f"::add-mask::{token}")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
