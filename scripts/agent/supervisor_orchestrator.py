@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 from control_plane import SupervisorControlPlane
-from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS
+from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS, safe_repo_path
 from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length, rank_model_routes
 from acceptance_gate import FINAL_ACCEPTANCE_SCHEMA, validate_final_acceptance
 
@@ -235,6 +235,31 @@ def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str
         raise RuntimeError("Task branch synchronization/rebase failed: " + details[-4000:]) from exc
     print(f"TASK BRANCH SYNCHRONIZED — agent={agent_id}, branch={branch}")
 
+
+def current_change_diff(max_chars: int = 45000) -> str:
+    """Collect the actual task diff, including safe untracked files, for final acceptance."""
+    chunks: list[str] = []
+    diff = subprocess.run(
+        ["git", "diff", "--no-ext-diff", "origin/main...HEAD"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    ).stdout
+    if diff.strip():
+        chunks.append(diff)
+    untracked = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    for name in untracked:
+        try:
+            safe_repo_path(name)
+        except (ValueError, PermissionError):
+            continue
+        target = ROOT / name
+        if target.is_file() and target.stat().st_size <= 120000:
+            chunks.append(f"NEW FILE: {name}\\n" + target.read_text(encoding="utf-8"))
+        if sum(len(item) for item in chunks) >= max_chars:
+            break
+    return "\\n\\n".join(chunks)[:max_chars]
 
 def repository_changed_files() -> list[str]:
     changed = set()
@@ -797,6 +822,7 @@ APPROVED PLAN AND ACCEPTANCE CRITERIA:\n{plan}
 
 CURRENT HEAD SHA: {current_sha}
 CHANGED FILES: {json.dumps(repository_changed_files(), ensure_ascii=False)}
+CURRENT CHANGE DIFF:\n{current_change_diff()}
 SPECIALIST / CONTROL-PLANE AUDIT:\n{json.dumps(ORCHESTRATION_AUDIT, ensure_ascii=False, sort_keys=True)[:30000]}
 
 SUPERVISOR EXECUTION REPORT:\n{final_text}
