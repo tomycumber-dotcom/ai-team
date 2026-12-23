@@ -58,7 +58,7 @@ TRANSIENT_PROVIDER_MARKERS = (
     "429", "500", "502", "503", "504", "RESOURCE_EXHAUSTED",
     "UNAVAILABLE", "DEADLINE_EXCEEDED", "TOO MANY REQUESTS",
 )
-GEMINI_RETRY_DELAYS = (2, 4)
+GEMINI_RETRY_DELAYS = (5, 15, 30)
 
 
 def is_transient_provider_error(error: Exception) -> bool:
