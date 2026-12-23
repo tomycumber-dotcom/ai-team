@@ -14,6 +14,7 @@ from config import (
     discover_openrouter_free_routes,
     provider_secret_value,
     rank_model_routes,
+    route_supports_work_type,
     validate_task_length,
 )
 
@@ -331,6 +332,27 @@ class DynamicModelRegistryTests(unittest.TestCase):
         self.assertEqual(route.task_types, ("implementation", "review"))
         self.assertEqual(route.context_window, 128000)
         self.assertTrue(route.supports_tools)
+
+    def test_fallback_route_must_support_tools_and_all_task_capabilities(self) -> None:
+        implementation = ModelRoute(
+            "Coder", "P", "https://x", "coder", "CODER_API_KEY",
+            capabilities=("coding", "code_generation", "tool_calling"),
+            task_types=("implementation",),
+        )
+        review_only = ModelRoute(
+            "Reviewer", "P", "https://x", "reviewer", "REVIEW_API_KEY",
+            capabilities=("code_review", "reasoning", "security_review", "tool_calling"),
+            task_types=("review",),
+        )
+        no_tools = ModelRoute(
+            "Chat", "P", "https://x", "chat", "CHAT_API_KEY",
+            capabilities=("coding", "code_generation"),
+            task_types=("implementation",),
+            supports_tools=False,
+        )
+        self.assertTrue(route_supports_work_type(implementation, "implementation"))
+        self.assertFalse(route_supports_work_type(review_only, "implementation"))
+        self.assertFalse(route_supports_work_type(no_tools, "implementation"))
 
     def test_route_ranking_uses_declared_capabilities_and_task_fit(self) -> None:
         routes = {
