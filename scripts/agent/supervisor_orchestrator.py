@@ -169,7 +169,7 @@ DELEGATE_DECLARATION = {
             "task": {"type": "STRING"},
             "capabilities": {"type": "ARRAY", "items": {"type": "STRING"}},
             "ttl_seconds": {"type": "INTEGER"},
-            "work_type": {"type": "STRING", "enum": ["implementation", "review", "testing", "inspection", "operations", "release"]},
+            "work_type": {"type": "STRING", "description": "Free-form task category. Common values include implementation, review, testing, inspection, research, planning, visual_analysis, multimodal_analysis, data_analysis, architecture, security_audit, operations, and release. New categories are allowed; model selection uses declared route task_types and capabilities."},
         },
         "required": ["agent_id", "role", "work_type", "route", "task", "capabilities"],
     },
