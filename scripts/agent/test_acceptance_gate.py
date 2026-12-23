@@ -16,8 +16,8 @@ def decision(**overrides):
         "decision": "ACCEPT",
         "task_match": "PASS",
         "criteria_results": [
-            {"criterion": CRITERIA[0], "status": "PASS", "evidence": {"kind": "commit", "reference": "src/feature.py", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
-            {"criterion": CRITERIA[1], "status": "PASS", "evidence": {"kind": "test", "reference": "workflow-run-123", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+            {"criterion": CRITERIA[0], "status": "PASS", "evidence": {"kind": "artifact", "reference": "file:src/feature.py", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+            {"criterion": CRITERIA[1], "status": "PASS", "evidence": {"kind": "test", "reference": "test:workflow-run-123", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
         ],
         "findings": [],
         "unresolved_blockers": [],
