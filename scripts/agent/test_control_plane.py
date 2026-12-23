@@ -13,6 +13,7 @@ class FakeGitHubBroker:
     def __init__(self):
         self.minted = []
         self.revoked = []
+        self.fail_revocations = set()
 
     def mint_supervisor_token(self):
         return {
@@ -21,10 +22,10 @@ class FakeGitHubBroker:
             "permissions": dict(SUPERVISOR_APP_PERMISSIONS),
         }
 
-    def verify_repository_admin(self, token, repository):
+    def verify_repository_access(self, token, repository):
         if token != "root-token":
             raise AssertionError("Unexpected supervisor token.")
-        return {"repository": repository, "admin": True, "default_branch": "main"}
+        return {"repository": repository, "access_verified": True, "default_branch": "main"}
 
     def mint_for_capabilities(self, capabilities):
         token = "delegated-" + str(len(self.minted) + 1)
@@ -32,6 +33,8 @@ class FakeGitHubBroker:
         return {"token": token}
 
     def revoke_installation_token(self, token):
+        if token in self.fail_revocations:
+            raise RuntimeError("temporary revocation failure")
         self.revoked.append(token)
 
 
@@ -42,7 +45,7 @@ class ControlPlaneTests(unittest.TestCase):
         fake = FakeGitHubBroker()
         from_environment.return_value = fake
         plane = SupervisorControlPlane("owner/repo")
-        self.assertTrue(plane.initialize()["admin"])
+        self.assertTrue(plane.initialize()["access_verified"])
         grant = plane.delegate(
             task_id="TASK_201",
             agent_id="model-coder",
@@ -61,6 +64,51 @@ class ControlPlaneTests(unittest.TestCase):
         plane.close()
         self.assertIn("delegated-1", fake.revoked)
         self.assertIn("root-token", fake.revoked)
+
+    @patch.dict("os.environ", {"PERMISSION_SIGNING_KEY": "test-control-plane-signing-key-123456"})
+    @patch("control_plane.GitHubAppTokenBroker.from_environment")
+    def test_failed_token_revocation_is_retained_and_close_continues(self, from_environment):
+        fake = FakeGitHubBroker()
+        from_environment.return_value = fake
+        plane = SupervisorControlPlane("owner/repo")
+        plane.initialize()
+        grant = plane.delegate(
+            task_id="TASK_CLEANUP",
+            agent_id="worker-one",
+            role="reader",
+            capabilities={"repo.read"},
+        )
+        fake.fail_revocations.add("delegated-1")
+        self.assertFalse(plane.revoke(grant.grant_id))
+        self.assertIn(grant.grant_id, plane._delegations)
+        warnings = plane.close()
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("root-token", fake.revoked)
+        self.assertIn(grant.grant_id, plane._delegations)
+        fake.fail_revocations.clear()
+        self.assertEqual(plane.close(), [])
+        self.assertNotIn(grant.grant_id, plane._delegations)
+        self.assertEqual(fake.revoked.count("delegated-1"), 1)
+
+    @patch.dict("os.environ", {"PERMISSION_SIGNING_KEY": "test-control-plane-signing-key-123456"})
+    @patch("control_plane.GitHubAppTokenBroker.from_environment")
+    def test_close_attempts_root_token_even_when_delegated_revocation_fails(self, from_environment):
+        fake = FakeGitHubBroker()
+        from_environment.return_value = fake
+        plane = SupervisorControlPlane("owner/repo")
+        plane.initialize()
+        grant = plane.delegate(
+            task_id="TASK_CLEANUP_2",
+            agent_id="worker-two",
+            role="reader",
+            capabilities={"repo.read"},
+        )
+        fake.fail_revocations.add("delegated-1")
+        warnings = plane.close()
+        self.assertTrue(warnings)
+        self.assertIn("root-token", fake.revoked)
+        self.assertIsNone(plane.supervisor_token)
+        self.assertIn(grant.grant_id, plane._delegations)
 
 
 if __name__ == "__main__":
