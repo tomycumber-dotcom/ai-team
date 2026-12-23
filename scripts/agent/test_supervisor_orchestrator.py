@@ -244,10 +244,9 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 f"{declaration['name']} requires undefined properties: {set(required) - set(properties)}",
             )
         delegate = orchestrator.DELEGATE_DECLARATION["parameters"]
-        self.assertEqual(
-            delegate["properties"]["work_type"]["enum"],
-            ["implementation", "review", "testing", "inspection", "operations", "release"],
-        )
+        self.assertEqual(delegate["properties"]["work_type"]["type"], "STRING")
+        self.assertNotIn("enum", delegate["properties"]["work_type"])
+        self.assertIn("New categories are allowed", delegate["properties"]["work_type"]["description"])
 
     def test_tool_catalogue_preflight_rejects_undefined_required_parameters(self):
         malformed = [{
@@ -276,6 +275,52 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertFalse(orchestrator.is_transient_provider_error(RuntimeError("invalid API key")))
         self.assertTrue(orchestrator.is_transient_provider_error(RuntimeError("503 UNAVAILABLE")))
         self.assertTrue(orchestrator.is_transient_provider_error(RuntimeError("429 RESOURCE_EXHAUSTED")))
+
+
+    def test_reviewer_verdict_must_match_exact_head_sha(self):
+        report = "REVIEW_VERDICT: APPROVE\nREVIEWED_SHA: abcdef1234567890\n"
+        accepted, reason = orchestrator.validate_specialist_quality_report(
+            "review", report, "abcdef1234567890"
+        )
+        self.assertTrue(accepted, reason)
+        accepted, reason = orchestrator.validate_specialist_quality_report(
+            "review", report, "123456abcdef7890"
+        )
+        self.assertFalse(accepted)
+        self.assertIn("different HEAD SHA", reason)
+
+    def test_testing_verdict_requires_real_passing_test_record(self):
+        passed = (
+            "TEST_VERDICT: PASS\nTESTED_SHA: abcdef1234567890\n"
+            "## Checks\n- test: passed\n"
+        )
+        accepted, _ = orchestrator.validate_specialist_quality_report(
+            "testing", passed, "abcdef1234567890"
+        )
+        self.assertTrue(accepted)
+        skipped = passed.replace("- test: passed", "- test: skipped")
+        accepted, reason = orchestrator.validate_specialist_quality_report(
+            "testing", skipped, "abcdef1234567890"
+        )
+        self.assertFalse(accepted)
+        self.assertIn("successful recorded test check", reason)
+
+    def test_review_and_test_reports_without_verdict_are_not_accepted(self):
+        for work_type in ("review", "testing"):
+            accepted, reason = orchestrator.validate_specialist_quality_report(
+                work_type, "# report\nLooks good.", "abcdef1234567890"
+            )
+            self.assertFalse(accepted)
+            self.assertIn("missing", reason)
+
+
+
+    def test_work_type_is_extensible_beyond_fixed_role_categories(self):
+        properties = orchestrator.DELEGATE_DECLARATION["parameters"]["properties"]
+        self.assertEqual(properties["work_type"]["type"], "STRING")
+        self.assertNotIn("enum", properties["work_type"])
+        self.assertIn("New categories are allowed", properties["work_type"]["description"])
+
 
 
 if __name__ == "__main__":

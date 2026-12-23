@@ -13,6 +13,7 @@ from config import (
     configured_model_routes,
     discover_openrouter_free_routes,
     provider_secret_value,
+    rank_model_routes,
     validate_task_length,
 )
 
@@ -212,6 +213,79 @@ class DynamicModelRegistryTests(unittest.TestCase):
         self.assertIn("coder", routes)
         self.assertIn("custom-reviewer", routes)
         self.assertIsInstance(routes["custom-reviewer"], ModelRoute)
+
+
+    def test_custom_route_capabilities_and_task_types_are_loaded(self) -> None:
+        registry = {
+            "specialist": {
+                "provider": "Custom",
+                "base_url": "https://models.example/v1",
+                "model": "reasoning-coder",
+                "secret_name": "SPECIALIST_API_KEY",
+                "capabilities": ["coding", "reasoning", "tool_calling"],
+                "task_types": ["implementation", "review"],
+                "context_window": 128000,
+                "supports_tools": True,
+            }
+        }
+        with patch.dict(os.environ, {"MODEL_ROUTES_JSON": json.dumps(registry)}, clear=True):
+            route = configured_model_routes()["specialist"]
+        self.assertEqual(set(route.capabilities), {"coding", "reasoning", "tool_calling"})
+        self.assertEqual(route.task_types, ("implementation", "review"))
+        self.assertEqual(route.context_window, 128000)
+        self.assertTrue(route.supports_tools)
+
+    def test_route_ranking_uses_declared_capabilities_and_task_fit(self) -> None:
+        routes = {
+            "general": ModelRoute("General", "P", "https://x", "general", "A_API_KEY",
+                                  capabilities=("tool_calling",)),
+            "coder": ModelRoute("Coder", "P", "https://x", "coder", "B_API_KEY",
+                                capabilities=("coding", "code_generation", "tool_calling"),
+                                task_types=("implementation",)),
+            "reviewer": ModelRoute("Reviewer", "P", "https://x", "reviewer", "C_API_KEY",
+                                   capabilities=("code_review", "reasoning", "tool_calling"),
+                                   task_types=("review",)),
+        }
+        self.assertEqual(rank_model_routes("implementation", routes)[0][0], "coder")
+        self.assertEqual(rank_model_routes("review", routes)[0][0], "reviewer")
+
+    def test_non_tool_capable_configured_route_is_not_executable(self) -> None:
+        registry = {
+            "no-tools": {
+                "provider": "Custom",
+                "base_url": "https://models.example/v1",
+                "model": "chat-only",
+                "secret_name": "CHAT_ONLY_API_KEY",
+                "supports_tools": False,
+            }
+        }
+        with patch.dict(
+            os.environ,
+            {"MODEL_ROUTES_JSON": json.dumps(registry), "CHAT_ONLY_API_KEY": "available"},
+            clear=True,
+        ):
+            routes = available_executable_model_routes(discover=False)
+        self.assertNotIn("no-tools", routes)
+
+
+
+    def test_openrouter_route_exposes_tool_and_multimodal_capabilities(self) -> None:
+        payload = {
+            "data": [{
+                "id": "vendor/multimodal:free",
+                "name": "Multimodal",
+                "pricing": {"prompt": "0", "completion": "0"},
+                "supported_parameters": ["tools", "response_format", "reasoning"],
+                "context_length": 64000,
+                "architecture": {"input_modalities": ["text", "image"]},
+            }]
+        }
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}, clear=True):
+            with patch("config.urllib.request.urlopen", return_value=_FakeResponse(payload)):
+                route = discover_openrouter_free_routes()["openrouter/vendor/multimodal:free"]
+        self.assertTrue({"tool_calling", "structured_output", "reasoning", "image_input"}.issubset(route.capabilities))
+        self.assertEqual(route.context_window, 64000)
+
 
 
 if __name__ == "__main__":

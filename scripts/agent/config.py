@@ -22,6 +22,10 @@ class ModelRoute:
     base_url: str
     model: str
     secret_name: str
+    capabilities: tuple[str, ...] = ()
+    task_types: tuple[str, ...] = ()
+    context_window: int | None = None
+    supports_tools: bool = True
 
 
 ROUTES = {
@@ -99,12 +103,28 @@ def _route_from_record(route_id: str, record: dict[str, Any]) -> ModelRoute:
         raise ValueError(
             f"Model route {route_id!r} secret_name must be a dedicated *_API_KEY variable."
         )
+    capabilities = record.get("capabilities", [])
+    task_types = record.get("task_types", [])
+    if not isinstance(capabilities, list) or not all(isinstance(item, str) and item.strip() for item in capabilities):
+        raise ValueError(f"Model route {route_id!r} capabilities must be a list of non-empty strings.")
+    if not isinstance(task_types, list) or not all(isinstance(item, str) and item.strip() for item in task_types):
+        raise ValueError(f"Model route {route_id!r} task_types must be a list of non-empty strings.")
+    supports_tools = record.get("supports_tools", True)
+    if not isinstance(supports_tools, bool):
+        raise ValueError(f"Model route {route_id!r} supports_tools must be a boolean.")
+    context_window = record.get("context_window")
+    if context_window is not None and (not isinstance(context_window, int) or isinstance(context_window, bool) or context_window <= 0):
+        raise ValueError(f"Model route {route_id!r} context_window must be a positive integer.")
     return ModelRoute(
         role=str(record.get("role") or route_id),
         provider=record["provider"].strip(),
         base_url=record["base_url"].strip().rstrip("/"),
         model=record["model"].strip(),
         secret_name=secret_name,
+        capabilities=tuple(dict.fromkeys(item.strip().lower() for item in capabilities)),
+        task_types=tuple(dict.fromkeys(item.strip().lower() for item in task_types)),
+        context_window=context_window,
+        supports_tools=supports_tools,
     )
 
 
@@ -183,12 +203,31 @@ def discover_openrouter_free_routes(*, timeout: float = 12.0, limit: int = 80) -
             continue
         model_id = item["id"]
         route_id = "openrouter/" + model_id
+        capabilities = ["tool_calling"]
+        if "response_format" in supported:
+            capabilities.append("structured_output")
+        if "reasoning" in supported:
+            capabilities.append("reasoning")
+        architecture = item.get("architecture") or {}
+        modalities = architecture.get("input_modalities", []) if isinstance(architecture, dict) else []
+        if isinstance(modalities, list):
+            if "image" in modalities:
+                capabilities.append("image_input")
+            if "audio" in modalities:
+                capabilities.append("audio_input")
+        context_window = item.get("context_length")
+        raw_task_types = item.get("task_types", [])
+        task_types = raw_task_types if isinstance(raw_task_types, list) else []
         discovered[route_id] = ModelRoute(
             role=str(item.get("name") or model_id),
             provider="OpenRouter",
             base_url="https://openrouter.ai/api/v1",
             model=model_id,
             secret_name="OPENROUTER_API_KEY",
+            capabilities=tuple(capabilities),
+            task_types=tuple(str(value).lower() for value in task_types if isinstance(value, str)),
+            context_window=context_window if isinstance(context_window, int) and context_window > 0 else None,
+            supports_tools=True,
         )
         if len(discovered) >= limit:
             break
@@ -204,12 +243,45 @@ def available_model_routes(*, discover: bool = True) -> dict[str, ModelRoute]:
 
 
 def available_executable_model_routes(*, discover: bool = True) -> dict[str, ModelRoute]:
-    """Expose only routes with credentials available to the supervisor process."""
+    """Expose only credentialed routes capable of using the delegated tool interface."""
     return {
         route_id: route
         for route_id, route in available_model_routes(discover=discover).items()
-        if provider_secret_value(route.secret_name)
+        if route.supports_tools and provider_secret_value(route.secret_name)
     }
+
+
+WORK_TYPE_CAPABILITIES = {
+    "implementation": {"coding", "code_generation", "tool_calling"},
+    "review": {"code_review", "reasoning", "security_review", "tool_calling"},
+    "testing": {"testing", "test_analysis", "code_execution", "tool_calling"},
+    "inspection": {"analysis", "reasoning", "tool_calling"},
+    "research": {"analysis", "reasoning", "tool_calling"},
+    "planning": {"planning", "reasoning", "tool_calling"},
+    "visual_analysis": {"image_input", "reasoning", "tool_calling"},
+    "multimodal_analysis": {"image_input", "audio_input", "reasoning", "tool_calling"},
+    "data_analysis": {"data_analysis", "reasoning", "tool_calling"},
+    "architecture": {"architecture", "reasoning", "tool_calling"},
+    "security_audit": {"security_review", "code_review", "reasoning", "tool_calling"},
+    "operations": {"operations", "tool_calling"},
+    "release": {"release_management", "tool_calling"},
+}
+
+
+def rank_model_routes(work_type: str, routes: dict[str, ModelRoute]) -> list[tuple[str, int]]:
+    """Rank executable routes by declared task fit and capabilities, without fixed role bindings."""
+    task = work_type.strip().lower()
+    required = WORK_TYPE_CAPABILITIES.get(task, {"tool_calling"})
+    ranked = []
+    for route_id, route in routes.items():
+        capabilities = set(route.capabilities)
+        score = len(capabilities & required) * 10
+        if task in route.task_types:
+            score += 100
+        if "tool_calling" in capabilities:
+            score += 5
+        ranked.append((route_id, score))
+    return sorted(ranked, key=lambda item: (-item[1], item[0]))
 
 
 def validate_task_length(task: str, label: str = "Task input") -> None:

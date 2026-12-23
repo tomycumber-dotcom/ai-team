@@ -97,21 +97,29 @@ The existing provider secrets must also be configured for the selected routes:
 - `OPENROUTER_API_KEY` — OpenRouter discovery and fallback routes.
 - `MODEL_PROVIDER_KEYS_JSON` — optional JSON object mapping additional provider secret names to their values. Values remain in the trusted workflow/supervisor process and only the selected provider key is passed to its worker.
 
-To add providers without editing Python code, add a repository Actions **variable** named `MODEL_ROUTES_JSON`. Its value is a JSON object keyed by route ID. Each route defines `provider`, `base_url`, `model`, and `secret_name`, with optional `role`. Example:
+To add providers without editing Python code, add a repository Actions **variable** named `MODEL_ROUTES_JSON`. Its value is a JSON object keyed by route ID. Each route defines `provider`, `base_url`, `model`, and `secret_name`, with optional `role`, `capabilities`, `task_types`, `context_window`, and `supports_tools`. Example:
 
 ```json
 {
-  "mistral-coder": {
-    "provider": "Mistral",
-    "base_url": "https://api.mistral.ai/v1",
-    "model": "codestral-latest",
-    "secret_name": "MISTRAL_API_KEY",
-    "role": "Code implementation"
+  "specialist-route-a": {
+    "provider": "NVIDIA",
+    "base_url": "https://integrate.api.nvidia.com/v1",
+    "model": "provider/model-id",
+    "secret_name": "NVIDIA_API_KEY",
+    "role": "General reasoning and code analysis",
+    "capabilities": ["reasoning", "code_review", "tool_calling"],
+    "task_types": ["review", "security_audit"],
+    "context_window": 128000,
+    "supports_tools": true
   }
 }
 ```
 
-Add the corresponding key to `MODEL_PROVIDER_KEYS_JSON` as a secret. Do not put credentials in `MODEL_ROUTES_JSON`. When `OPENROUTER_API_KEY` is present, the supervisor also discovers currently available free models that advertise tool/function calling support. Gemini Helium receives the live route catalogue, chooses a primary model and ordered fallbacks, and records which route actually completed the task. A fallback is attempted only when the failed attempt leaves the repository unchanged; partial work is never handed to another model.
+Capability metadata is descriptive evidence, not a permanent role assignment. Gemini Helium may select any executable route for any task; the route's `role` is only a human-readable description. The supervisor ranks routes against the work type and declared capabilities, then selects the best fit and ordered fallbacks. If capability metadata is omitted, the route remains backward-compatible but its task-fit score is unknown; do not expect deterministic capability ranking until accurate metadata is supplied. Use truthful provider/model specifications—do not mark a model as tool-capable unless it actually supports the required tool-calling interface.
+
+Standard capability tags include `tool_calling`, `coding`, `code_generation`, `code_review`, `reasoning`, `security_review`, `testing`, `test_analysis`, `code_execution`, `analysis`, `planning`, `image_input`, `audio_input`, `data_analysis`, `architecture`, `operations`, and `release_management`. The `task_types` field is also extensible; common categories include implementation, review, testing, inspection, research, planning, visual_analysis, multimodal_analysis, data_analysis, architecture, security_audit, operations, and release.
+
+Add the corresponding key to `MODEL_PROVIDER_KEYS_JSON` as a secret. Do not put credentials in `MODEL_ROUTES_JSON`. When `OPENROUTER_API_KEY` is present, the supervisor also discovers currently available free models that advertise tool/function calling support and extracts advertised metadata such as structured output, reasoning, image/audio input, and context length. Gemini Helium receives the live route catalogue and per-work-type rankings, chooses a primary model and ordered fallbacks, and records which route actually completed the task. A fallback is attempted only when the failed attempt leaves the repository unchanged; partial work is never handed to another model.
 Never place any secret value in repository files, prompts, issue text, PR bodies, or logs. Repository secrets are not readable through this system. GitHub does not return stored Actions secret values through its API.
 
 ## Running a task
@@ -162,5 +170,6 @@ The specialist runner does not invoke `npm run` or execute scripts declared in `
 | lint | `node_modules/.bin/eslint` | `.` |
 | typecheck | `node_modules/.bin/tsc` | `--noEmit` |
 | test | `node_modules/.bin/vitest` | `run` |
+| python_tests | `python` | `-m unittest discover` in supported supervisor/Python test directories |
 
 The check subprocess receives no API keys, GitHub tokens, or secret-named environment variables. Missing local executables are reported as skipped; the runner does not install or execute a command supplied by the model.

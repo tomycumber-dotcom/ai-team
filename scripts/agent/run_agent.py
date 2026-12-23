@@ -46,7 +46,7 @@ SENSITIVE_SUFFIXES = (
     ".pem", ".p12", ".pfx", ".key", ".keystore",
     ".tfstate", ".tfvars", ".asc", ".gpg", ".p8",
 )
-CHECKS = ("build", "lint", "typecheck", "test")
+CHECKS = ("build", "lint", "typecheck", "test", "python_tests")
 # Never execute package.json scripts: they are repository-controlled shell commands.
 # Invoke only these fixed local tool binaries, with fixed arguments.
 CHECK_COMMANDS = {
@@ -62,6 +62,7 @@ PERMISSION_PUBLIC_KEY = ""
 ACTIVE_GRANT: TaskGrant | None = None
 TASK_AGENT_ID = ""
 PERMISSION_AUDIT: list[dict[str, Any]] = []
+CHECK_AUDIT: list[dict[str, Any]] = []
 GITHUB_OPERATION_BROKER: GitHubOperationBroker | None = None
 
 
@@ -137,6 +138,10 @@ def selected_agent_route() -> ModelRoute:
                 base_url=str(payload["base_url"]),
                 model=str(payload["model"]),
                 secret_name=str(payload["secret_name"]),
+                capabilities=tuple(payload.get("capabilities", [])),
+                task_types=tuple(payload.get("task_types", [])),
+                context_window=payload.get("context_window"),
+                supports_tools=payload.get("supports_tools", True),
             )
         except (KeyError, TypeError, json.JSONDecodeError, ValueError) as exc:
             raise RuntimeError("Gemini supplied an invalid specialist model route.") from exc
@@ -390,11 +395,37 @@ def prepare_project_dependencies() -> dict[str, Any]:
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300, check=False,
     )
     if result.returncode:
-        raise RuntimeError("Dependency installation failed:\\n" + (result.stdout or "")[-12000:])
+        raise RuntimeError("Dependency installation failed:\n" + (result.stdout or "")[-12000:])
     return {"status": "passed", "command": " ".join(command)}
 
 
 def run_check(name: str) -> dict[str, Any]:
+    if name not in CHECKS:
+        return {"error": "Unsupported check. Allowed checks: " + ", ".join(CHECKS)}
+    if name == "python_tests":
+        directories = [name for name in (".github/scripts", "scripts/agent") if (ROOT / name).is_dir()]
+        if not directories:
+            return {"check": name, "status": "skipped", "reason": "No supported Python test directory exists."}
+        safe_env = {
+            key: value for key, value in os.environ.items()
+            if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "SIGNING_KEY"))
+            and key.upper() not in {"GH_TOKEN", "GITHUB_TOKEN"}
+        }
+        safe_env.update({"CI": "true", "NO_COLOR": "1"})
+        outputs = []
+        for directory in directories:
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-m", "unittest", "discover", "-s", directory, "-p", "test_*.py", "-v"],
+                    cwd=ROOT, env=safe_env, text=True, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, timeout=300, check=False,
+                )
+            except subprocess.TimeoutExpired:
+                return {"check": name, "status": "failed", "output": f"Python tests timed out in {directory}."}
+            outputs.append(f"### {directory} (exit {result.returncode})\n{result.stdout or ''}")
+            if result.returncode:
+                return {"check": name, "status": "failed", "exit_code": result.returncode, "output": "\n".join(outputs)[-12000:]}
+        return {"check": name, "status": "passed", "command": "python -m unittest discover", "output": "\n".join(outputs)[-12000:]}
     if name not in CHECK_COMMANDS:
         return {"error": "Unsupported check. Allowed checks: " + ", ".join(CHECKS)}
     package_file = ROOT / "package.json"
@@ -543,7 +574,9 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if name == "write_file":
             return write_file(str(arguments.get("path", "")), str(arguments.get("content", "")))
         if name == "run_check":
-            return run_check(str(arguments.get("name", "")))
+            result = run_check(str(arguments.get("name", "")))
+            CHECK_AUDIT.append(result)
+            return result
         return {"error": "Unknown tool."}
     except Exception as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
@@ -568,13 +601,18 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
     specialist_work_type = os.environ.get("AGENT_WORK_TYPE", "implementation").strip()
     if specialist_work_type == "testing":
         role_instructions = (
-            f"You are the {specialist_role} testing specialist. Prioritize authorized checks and test evidence. "
+            f"You are the {specialist_role} testing specialist. You MUST run python_tests for Python/supervisor work and test for frontend work; "
+            "run both when both apply. Report actual tool results and never claim PASS for failed or skipped checks. "
+            "Conclude with exact machine-readable lines TEST_VERDICT: PASS or TEST_VERDICT: FAIL, and "
+            "TESTED_SHA: followed by the current HEAD SHA supplied in the task. "
             "Do not modify files unless repo.write is explicitly granted and the task requires it. "
         )
     elif specialist_work_type == "review":
         role_instructions = (
             f"You are the independent {specialist_role} reviewer. Inspect the actual task diff, identify correctness, "
             "security, maintainability, and regression risks, and submit a formal review only if pull_request.review is granted. "
+            "Conclude with exact machine-readable lines REVIEW_VERDICT: APPROVE or REVIEW_VERDICT: REQUEST_CHANGES, "
+            "and REVIEWED_SHA: followed by the current HEAD SHA supplied in the task. "
             "Do not modify files unless repo.write is explicitly granted and the task asks for repairs. "
         )
     elif READ_ONLY_TASK:
@@ -586,6 +624,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
         role_instructions = (
             f"You are the {specialist_role} implementation specialist for the LINGUA LEARNING repository. "
         )
+    current_head = git_output("rev-parse", "HEAD")
     system = (
         role_instructions
         + access_instructions
@@ -601,7 +640,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
         "Do not claim a check passed unless run_check returned passed. If requirements are ambiguous, "
         "state the blocker rather than inventing product behavior. Finish with a concise implementation summary."
     )
-    user = f"Task:\n{task}\n\nApproved plan:\n{plan}"
+    user = f"Task:\n{task}\n\nApproved plan:\n{plan}\n\nCurrent HEAD SHA: {current_head}"
     if review_notes:
         user += f"\n\nIndependent review findings to address:\n{review_notes}"
     messages: list[dict[str, Any]] = [
@@ -727,15 +766,15 @@ def get_diff() -> str:
                 parts.append(value)
         except RuntimeError:
             pass
-    diff = "\\n\\n".join(parts)
+    diff = "\n\n".join(parts)
     untracked = git_output("ls-files", "--others", "--exclude-standard").splitlines()
     blocks = []
     for name in untracked:
         target = resolve_read_path(name)
         if target.is_file() and target.stat().st_size <= MAX_FILE_BYTES:
-            blocks.append(f"NEW FILE: {name}\\n" + target.read_text(encoding="utf-8"))
+            blocks.append(f"NEW FILE: {name}\n" + target.read_text(encoding="utf-8"))
     if blocks:
-        diff = (diff + "\\n\\n" + "\\n\\n".join(blocks)).strip()
+        diff = (diff + "\n\n" + "\n\n".join(blocks)).strip()
     return diff[:MAX_REVIEW_DIFF_CHARS]
 
 
@@ -811,6 +850,7 @@ def write_report(task: str, plan: str, coder_summary: str, checks: list[dict[str
         )
     else:
         sections.append("- No delegated capability events were recorded.")
+    sections.extend(["## Specialist revision", f"- HEAD SHA: {git_output('rev-parse', 'HEAD')}"])
     sections.extend(["## Changed files", *[f"- {name}" for name in changed]])
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text("\n\n".join(sections) + "\n", encoding="utf-8")
@@ -874,7 +914,7 @@ def main() -> int:
         uncommitted = git_output("status", "--porcelain", "--untracked-files=all")
         if READ_ONLY_TASK and uncommitted:
             raise RuntimeError("Read-only specialist created uncommitted repository changes: " + uncommitted[:2000])
-        write_report(task, plan, coder_summary, [], {}, changed)
+        write_report(task, plan, coder_summary, CHECK_AUDIT, {}, changed)
         print(f"DELEGATED SPECIALIST COMPLETE — {specialist_role}; changed_files={changed}")
         return 0
 
