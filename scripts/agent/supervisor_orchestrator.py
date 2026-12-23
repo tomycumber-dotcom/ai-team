@@ -249,6 +249,32 @@ def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str
     print(f"TASK BRANCH SYNCHRONIZED — agent={agent_id}, branch={branch}")
 
 
+def verified_acceptance_evidence(current_sha: str) -> dict[str, str]:
+    """Build the exact set of evidence references backed by this run's real outputs."""
+    manifest: dict[str, str] = {f"commit:{current_sha}": "commit"}
+    changed_files = repository_changed_files()
+    for path in changed_files:
+        manifest[f"file:{path}"] = "artifact"
+    if current_change_diff().strip():
+        manifest[f"diff:{current_sha}"] = "artifact"
+    run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
+    if run_id:
+        manifest[f"runtime:{run_id}"] = "runtime"
+    for index, event in enumerate(ORCHESTRATION_AUDIT):
+        manifest[f"audit:{index}"] = "runtime"
+        if (
+            event.get("event") == "delegation_result_received"
+            and event.get("quality_accepted") is True
+        ):
+            agent_id = str(event.get("agent_id", "")).strip()
+            work_type = str(event.get("work_type", "")).strip()
+            if agent_id and work_type == "review" and LAST_REVIEWED_SHA == current_sha:
+                manifest[f"review:{agent_id}:{current_sha}"] = "review"
+            if agent_id and work_type == "testing" and LAST_TESTED_SHA == current_sha:
+                manifest[f"test:{agent_id}:{current_sha}"] = "test"
+    return manifest
+
+
 def current_change_diff(max_chars: int = 45000) -> str:
     """Collect the actual task diff, including safe untracked files, for final acceptance."""
     chunks: list[str] = []
@@ -858,6 +884,7 @@ CURRENT HEAD SHA: {current_sha}
 CHANGED FILES: {json.dumps(repository_changed_files(), ensure_ascii=False)}
 CURRENT CHANGE DIFF:\n{current_change_diff()}
 SPECIALIST / CONTROL-PLANE AUDIT:\n{json.dumps(ORCHESTRATION_AUDIT, ensure_ascii=False, sort_keys=True)[:30000]}
+VERIFIED EVIDENCE MANIFEST (reference -> kind):\n{json.dumps(verified_acceptance_evidence(current_sha), ensure_ascii=False, sort_keys=True)}
 
 SUPERVISOR EXECUTION REPORT:\n{final_text}
 
@@ -876,6 +903,7 @@ Return only the required structured decision. Every plan criterion must be liste
                 acceptance_response.text or "",
                 json.loads(plan)["acceptance_criteria"],
                 expected_sha=current_sha,
+                verified_evidence=verified_acceptance_evidence(current_sha),
             )
             ORCHESTRATION_AUDIT.append({
                 "event": "final_acceptance_review",
