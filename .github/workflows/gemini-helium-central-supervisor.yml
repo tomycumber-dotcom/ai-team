@@ -3,7 +3,7 @@ name: "Gemini Helium Central Supervisor"
 on:
   push:
     branches:
-      - fix/gemini-helium-workflow-preflight-20261223
+      - "fix/**"
   pull_request:
     branches:
       - main

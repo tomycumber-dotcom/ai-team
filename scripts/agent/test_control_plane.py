@@ -25,6 +25,8 @@ class FakeGitHubBroker:
     def verify_repository_access(self, token, repository):
         if token != "root-token":
             raise AssertionError("Unexpected supervisor token.")
+        if getattr(self, "fail_repository_verification", False):
+            raise RuntimeError("repository verification failed")
         return {"repository": repository, "access_verified": True, "default_branch": "main"}
 
     def mint_for_capabilities(self, capabilities):
@@ -89,6 +91,42 @@ class ControlPlaneTests(unittest.TestCase):
         self.assertEqual(plane.close(), [])
         self.assertNotIn(grant.grant_id, plane._delegations)
         self.assertEqual(fake.revoked.count("delegated-1"), 1)
+
+    @patch.dict("os.environ", {"PERMISSION_SIGNING_KEY": "test-control-plane-signing-key-123456"})
+    @patch("control_plane.GitHubAppTokenBroker.from_environment")
+    def test_initialize_failure_attempts_immediate_token_revocation(self, from_environment):
+        fake = FakeGitHubBroker()
+        fake.fail_repository_verification = True
+        from_environment.return_value = fake
+        plane = SupervisorControlPlane("owner/repo")
+        with self.assertRaisesRegex(RuntimeError, "repository verification failed"):
+            plane.initialize()
+        self.assertIn("root-token", fake.revoked)
+        self.assertIsNone(plane.supervisor_token)
+        self.assertIn(
+            "initialization_token_revoked_after_failure",
+            [item["event"] for item in plane.audit_events],
+        )
+
+    @patch.dict("os.environ", {"PERMISSION_SIGNING_KEY": "test-control-plane-signing-key-123456"})
+    @patch("control_plane.GitHubAppTokenBroker.from_environment")
+    def test_initialize_revocation_failure_is_audited_and_retained_for_retry(self, from_environment):
+        fake = FakeGitHubBroker()
+        fake.fail_repository_verification = True
+        fake.fail_revocations.add("root-token")
+        from_environment.return_value = fake
+        plane = SupervisorControlPlane("owner/repo")
+        with self.assertRaisesRegex(RuntimeError, "repository verification failed"):
+            plane.initialize()
+        self.assertEqual(plane.supervisor_token, "root-token")
+        self.assertIn(
+            "initialization_token_revocation_failed",
+            [item["event"] for item in plane.audit_events],
+        )
+        fake.fail_revocations.clear()
+        self.assertEqual(plane.close(), [])
+        self.assertIsNone(plane.supervisor_token)
+        self.assertIn("root-token", fake.revoked)
 
     @patch.dict("os.environ", {"PERMISSION_SIGNING_KEY": "test-control-plane-signing-key-123456"})
     @patch("control_plane.GitHubAppTokenBroker.from_environment")
