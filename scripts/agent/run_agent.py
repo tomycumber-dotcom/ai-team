@@ -46,7 +46,7 @@ SENSITIVE_SUFFIXES = (
     ".pem", ".p12", ".pfx", ".key", ".keystore",
     ".tfstate", ".tfvars", ".asc", ".gpg", ".p8",
 )
-CHECKS = ("build", "lint", "typecheck", "test")
+CHECKS = ("build", "lint", "typecheck", "test", "python_tests")
 # Never execute package.json scripts: they are repository-controlled shell commands.
 # Invoke only these fixed local tool binaries, with fixed arguments.
 CHECK_COMMANDS = {
@@ -400,6 +400,32 @@ def prepare_project_dependencies() -> dict[str, Any]:
 
 
 def run_check(name: str) -> dict[str, Any]:
+    if name not in CHECKS:
+        return {"error": "Unsupported check. Allowed checks: " + ", ".join(CHECKS)}
+    if name == "python_tests":
+        directories = [name for name in (".github/scripts", "scripts/agent") if (ROOT / name).is_dir()]
+        if not directories:
+            return {"check": name, "status": "skipped", "reason": "No supported Python test directory exists."}
+        safe_env = {
+            key: value for key, value in os.environ.items()
+            if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "SIGNING_KEY"))
+            and key.upper() not in {"GH_TOKEN", "GITHUB_TOKEN"}
+        }
+        safe_env.update({"CI": "true", "NO_COLOR": "1"})
+        outputs = []
+        for directory in directories:
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-m", "unittest", "discover", "-s", directory, "-p", "test_*.py", "-v"],
+                    cwd=ROOT, env=safe_env, text=True, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, timeout=300, check=False,
+                )
+            except subprocess.TimeoutExpired:
+                return {"check": name, "status": "failed", "output": f"Python tests timed out in {directory}."}
+            outputs.append(f"### {directory} (exit {result.returncode})\\n{result.stdout or ''}")
+            if result.returncode:
+                return {"check": name, "status": "failed", "exit_code": result.returncode, "output": "\\n".join(outputs)[-12000:]}
+        return {"check": name, "status": "passed", "command": "python -m unittest discover", "output": "\\n".join(outputs)[-12000:]}
     if name not in CHECK_COMMANDS:
         return {"error": "Unsupported check. Allowed checks: " + ", ".join(CHECKS)}
     package_file = ROOT / "package.json"
