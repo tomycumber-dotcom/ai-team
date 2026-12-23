@@ -1,0 +1,71 @@
+name: Supervisor Runner Diagnostics
+
+on:
+  push:
+    branches:
+      - fix/central-supervisor-startup-diagnostics-20261223
+    paths:
+      - .github/workflows/supervisor-runner-diagnostics.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supervisor-runner-diagnostics
+  cancel-in-progress: true
+
+jobs:
+  runner-diagnostics:
+    name: Verify GitHub Actions runner provisioning
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Report runner context
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "RUNNER_OS=$RUNNER_OS"
+          echo "RUNNER_ARCH=$RUNNER_ARCH"
+          echo "GITHUB_EVENT_NAME=$GITHUB_EVENT_NAME"
+          echo "GITHUB_REF=$GITHUB_REF"
+          echo "GITHUB_SHA=$GITHUB_SHA"
+          echo "Runner provisioning reached a job step."
+
+      - name: Check out diagnostic branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify Python runtime
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate repository supervisor sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+
+          paths = [
+              ".github/scripts/supervisor.py",
+              "scripts/agent/config.py",
+              "scripts/agent/run_agent.py",
+              "scripts/agent/supervisor_orchestrator.py",
+              "scripts/agent/acceptance_gate.py",
+              "scripts/agent/permissions.py",
+              "scripts/agent/github_app.py",
+              "scripts/agent/control_plane.py",
+              "scripts/agent/github_tools.py",
+              "scripts/agent/smoke_test.py",
+          ]
+          missing = [path for path in paths if not Path(path).is_file()]
+          if missing:
+              raise SystemExit("Missing expected supervisor sources: " + ", ".join(missing))
+          for path in paths:
+              ast.parse(Path(path).read_text(encoding="utf-8"), filename=path)
+          print(f"Validated Python syntax for {len(paths)} supervisor source files.")
+          PY
