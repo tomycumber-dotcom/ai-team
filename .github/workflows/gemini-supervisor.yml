@@ -64,6 +64,7 @@ jobs:
           NVIDIA_MODELS: ${{ vars.NVIDIA_MODELS }}
           OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL }}
           OPENROUTER_MODElS: ${{ vars.OPENROUTER_MODElS }}
+          OPENROUTER_MODELS: ${{ vars.OPENROUTER_MODELS }}
           XKIRO_BASE_URL: ${{ vars.XKIRO_BASE_URL }}
           XKIRO_QWEN3_CODE_PLUS: ${{ vars.XKIRO_QWEN3_CODE_PLUS }}
           MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
@@ -94,6 +95,7 @@ jobs:
           NVIDIA_MODELS: ${{ vars.NVIDIA_MODELS }}
           OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL }}
           OPENROUTER_MODElS: ${{ vars.OPENROUTER_MODElS }}
+          OPENROUTER_MODELS: ${{ vars.OPENROUTER_MODELS }}
           XKIRO_BASE_URL: ${{ vars.XKIRO_BASE_URL }}
           XKIRO_QWEN3_CODE_PLUS: ${{ vars.XKIRO_QWEN3_CODE_PLUS }}
           MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
