@@ -477,7 +477,7 @@ def run_delegated_specialist(
             "expires_at": grant.expires_at,
         })
         print(f"DELEGATION STARTED — agent={agent_id}, role={role}, work_type={work_type}, primary={selected_route.provider}/{selected_route.model}, capabilities={sorted(capabilities)}")
-lt = None
+        result = None
         route_failures: list[str] = []
         for attempt_index, candidate_id in enumerate(candidate_ids):
             attempt_route = available_routes[candidate_id]
