@@ -57,6 +57,18 @@ class SupervisorAuthorityTests(unittest.TestCase):
             "delegate_specialist",
             {item.name for item in tool.function_declarations},
         )
+        for declaration in declarations:
+            properties = declaration["parameters"].get("properties", {})
+            required = declaration["parameters"].get("required", [])
+            self.assertTrue(
+                set(required).issubset(properties),
+                f"{declaration['name']} requires undefined properties: {set(required) - set(properties)}",
+            )
+        delegate = orchestrator.DELEGATE_DECLARATION["parameters"]
+        self.assertEqual(
+            delegate["properties"]["work_type"]["enum"],
+            ["implementation", "review", "testing", "inspection", "operations", "release"],
+        )
 
     def test_transient_error_classifier(self):
         self.assertFalse(orchestrator.is_transient_provider_error(RuntimeError("invalid API key")))
