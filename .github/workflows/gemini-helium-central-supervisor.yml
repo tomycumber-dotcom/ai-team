@@ -57,6 +57,7 @@ jobs:
 
   live-preflight:
     name: One-shot live Gemini Helium preflight and full supervisor E2E
+    # Final attempt: transient Gemini retry and credential-audit evidence are enabled.
     # Final live verification: current retry, route-profile, and NVIDIA endpoint fixes.
     if: "github.event_name == 'push' && github.event.head_commit.message == 'ci: run one-shot live Gemini preflight'"
     runs-on: ubuntu-latest
