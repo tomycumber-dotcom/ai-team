@@ -805,6 +805,8 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
 def close_control_plane_or_raise(control_plane: SupervisorControlPlane) -> None:
     """Require verified credential cleanup before a run can be reported as successful."""
     warnings = control_plane.close()
+    ORCHESTRATION_AUDIT.extend(control_plane.audit_events)
+    control_plane.audit_events.clear()
     if warnings:
         ORCHESTRATION_AUDIT.append({
             "event": "credential_cleanup_incomplete",
@@ -1209,6 +1211,8 @@ def main() -> int:
         return 0
     finally:
         cleanup_warnings = control_plane.close()
+        ORCHESTRATION_AUDIT.extend(control_plane.audit_events)
+        control_plane.audit_events.clear()
         for warning in cleanup_warnings:
             print(f"CREDENTIAL CLEANUP WARNING — {warning}", file=sys.stderr)
 
