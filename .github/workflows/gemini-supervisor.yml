@@ -53,11 +53,19 @@ jobs:
 
       - name: Live preflight for Gemini Helium and configured specialist routes
         env:
-          GEMINI_MODEL: gemini-helium
+          GEMINI_MODEL: ${{ vars.GEMINI_SUPERVISOR_MODEL || 'gemini-helium' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
+          GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
+          NVIDIA_BASE_URL: ${{ vars.NVIDIA_BASE_URL }}
+          NVIDIA_MODELS: ${{ vars.NVIDIA_MODELS }}
+          OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL }}
+          OPENROUTER_MODElS: ${{ vars.OPENROUTER_MODElS }}
+          XKIRO_BASE_URL: ${{ vars.XKIRO_BASE_URL }}
+          XKIRO_QWEN3_CODE_PLUS: ${{ vars.XKIRO_QWEN3_CODE_PLUS }}
           MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
           MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
           MODEL_PREFLIGHT_DISCOVERED_LIMIT: "8"
@@ -75,11 +83,19 @@ jobs:
       - name: Run Gemini Helium central orchestration
         env:
           TASK_TEXT: ${{ inputs.prompt }}
-          GEMINI_MODEL: gemini-helium
+          GEMINI_MODEL: ${{ vars.GEMINI_SUPERVISOR_MODEL || 'gemini-helium' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
+          GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
+          NVIDIA_BASE_URL: ${{ vars.NVIDIA_BASE_URL }}
+          NVIDIA_MODELS: ${{ vars.NVIDIA_MODELS }}
+          OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL }}
+          OPENROUTER_MODElS: ${{ vars.OPENROUTER_MODElS }}
+          XKIRO_BASE_URL: ${{ vars.XKIRO_BASE_URL }}
+          XKIRO_QWEN3_CODE_PLUS: ${{ vars.XKIRO_QWEN3_CODE_PLUS }}
           MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
           MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
           GITHUB_REPOSITORY: ${{ github.repository }}
