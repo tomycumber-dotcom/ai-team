@@ -5,7 +5,7 @@ import unittest
 from acceptance_gate import validate_final_acceptance
 
 
-VERIFIED = {"file:src/feature.py": "artifact", "test:workflow-run-123": "test"}
+VERIFIED = {"file:src/feature.py": "artifact", "file:other.py": "artifact", "test:workflow-run-123": "test"}
 
 
 CRITERIA = ["Every requested file is updated.", "All required tests pass."]
@@ -58,7 +58,9 @@ class FinalAcceptanceGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown acceptance criterion"):
             validate_final_acceptance(json.dumps(payload), CRITERIA, expected_sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", verified_evidence=VERIFIED)
         payload = json.loads(decision())
-        payload["criteria_results"].append(payload["criteria_results"][0])
+        duplicate = payload["criteria_results"][0].copy()
+        duplicate["evidence"] = {**duplicate["evidence"], "reference": "file:other.py"}
+        payload["criteria_results"].append(duplicate)
         with self.assertRaisesRegex(ValueError, "duplicated an acceptance criterion"):
             validate_final_acceptance(json.dumps(payload), CRITERIA, expected_sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", verified_evidence=VERIFIED)
 
