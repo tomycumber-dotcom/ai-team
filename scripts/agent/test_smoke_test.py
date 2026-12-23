@@ -2,10 +2,13 @@
 import unittest
 from unittest.mock import patch
 
-from smoke_test import is_transient_preflight_failure, probe_with_retries
+from smoke_test import PREFLIGHT_RETRY_DELAYS, is_transient_preflight_failure, probe_with_retries
 
 
 class PreflightRetryTests(unittest.TestCase):
+    def test_default_retry_window_allows_provider_capacity_recovery(self):
+        self.assertEqual(PREFLIGHT_RETRY_DELAYS, (5, 15, 30))
+
     def test_recognizes_transient_provider_failures(self):
         for detail in (
             "ServerError: 503 UNAVAILABLE",
