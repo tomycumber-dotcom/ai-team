@@ -333,7 +333,7 @@ def validate_specialist_quality_report(work_type: str, report: str, expected_sha
     if work_type == "testing":
         verdict = re.search(r"(?m)^TEST_VERDICT:\s*(PASS|FAIL)\s*$", report)
         tested_sha = re.search(r"(?m)^TESTED_SHA:\s*([0-9a-f]{7,40})\s*$", report, re.IGNORECASE)
-        test_passed = re.search(r"(?mi)^- test: passed(?:\s|$)", report)
+        test_passed = re.search(r"(?mi)^- (?:test|python_tests): passed(?:\s|$)", report)
         if not verdict or not tested_sha:
             return False, "Testing report is missing the required verdict or tested SHA."
         if tested_sha.group(1).lower() != expected_sha.lower():
