@@ -14,7 +14,7 @@ from config import available_model_routes, configured_model_routes, provider_sec
 
 # Retry only transient provider-capacity/network failures. Authentication, model-name,
 # schema, and permission errors remain immediate failures.
-PREFLIGHT_RETRY_DELAYS = (2, 5)
+PREFLIGHT_RETRY_DELAYS = (5, 15, 30)
 TRANSIENT_FAILURE_MARKERS = (
     "429", "408", "500", "502", "503", "504", "529",
     "RESOURCE_EXHAUSTED", "UNAVAILABLE", "DEADLINE_EXCEEDED",
