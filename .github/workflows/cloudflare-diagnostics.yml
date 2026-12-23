@@ -30,6 +30,10 @@ jobs:
             echo "::error::Repository variable CLOUDFLARE_ACCOUNT_ID is missing or empty."
             exit 1
           fi
+          if [[ ! "$CF_ACCOUNT_ID" =~ ^[[:xdigit:]]{32}$ ]]; then
+            echo "::error::CLOUDFLARE_ACCOUNT_ID must be a 32-character hexadecimal Cloudflare account ID."
+            exit 1
+          fi
           echo "Required Cloudflare secret and account variable are present."
 
       - name: Verify API token status
@@ -39,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           response_file="$RUNNER_TEMP/cf-token-verify.json"
-          http_code="$(curl --silent --show-error --output "$response_file" --write-out '%{http_code}' \
+          http_code="$(curl --silent --show-error --connect-timeout 10 --max-time 30 --output "$response_file" --write-out '%{http_code}' \
             --request GET "https://api.cloudflare.com/client/v4/user/tokens/verify" \
             --header "Authorization: Bearer $CF_API_TOKEN" \
             --header "Content-Type: application/json")"
