@@ -40,12 +40,24 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 orchestrator.build_plan("Inspect the repository.")
         gemini.assert_called_once()
 
-    def test_function_response_uses_supported_user_role(self):
+    def test_function_responses_are_grouped_in_one_supported_user_turn(self):
         content = orchestrator.build_function_response_content(
-            types, "read_repository_file", {"content": "ok"}
+            types,
+            [
+                ("read_repository_file", {"content": "ok"}),
+                ("list_repository_files", {"files": ["README.md"]}),
+            ],
         )
         self.assertEqual(content.role, "user")
-        self.assertEqual(content.parts[0].function_response.name, "read_repository_file")
+        self.assertEqual(
+            [part.function_response.name for part in content.parts],
+            ["read_repository_file", "list_repository_files"],
+        )
+        self.assertEqual(len(content.parts), 2)
+
+    def test_function_response_builder_rejects_empty_responses(self):
+        with self.assertRaisesRegex(ValueError, "At least one"):
+            orchestrator.build_function_response_content(types, [])
 
     def test_gemini_function_tool_catalogue_is_valid_google_genai_schema(self):
         declarations = [*TOOL_DECLARATIONS, orchestrator.DELEGATE_DECLARATION]
