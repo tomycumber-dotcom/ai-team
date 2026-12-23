@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from config import (
     ModelRoute,
+    available_executable_model_routes,
     available_model_routes,
     configured_model_routes,
     discover_openrouter_free_routes,
