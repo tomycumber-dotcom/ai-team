@@ -377,6 +377,7 @@ class DynamicModelRegistryTests(unittest.TestCase):
         self.assertEqual(rank_model_routes("implementation", routes)[0][0], "coder")
         self.assertEqual(rank_model_routes("planning", routes)[0][0], "planner")
         self.assertEqual(rank_model_routes("security_audit", routes)[0][0], "architect")
+        self.assertTrue(route_supports_work_type(routes["coder"], "testing"))
 
     def test_non_tool_capable_configured_route_is_not_executable(self) -> None:
         registry = {
