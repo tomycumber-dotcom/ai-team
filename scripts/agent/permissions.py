@@ -144,8 +144,12 @@ class PermissionBroker:
                 "Requested capability is not supported by the installed broker: "
                 + ", ".join(sorted(unknown))
             )
-        if not 1 <= ttl_seconds <= 3600:
-            raise ValueError("Grant lifetime must be between 1 and 3600 seconds.")
+        if (
+            not isinstance(ttl_seconds, int)
+            or isinstance(ttl_seconds, bool)
+            or not 1 <= ttl_seconds <= 3600
+        ):
+            raise ValueError("Grant lifetime must be an integer between 1 and 3600 seconds.")
         payload: dict[str, object] = {
             "grant_id": secrets.token_urlsafe(18),
             "task_id": task_id,
