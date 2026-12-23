@@ -13,7 +13,7 @@ from pathlib import Path
 
 from control_plane import SupervisorControlPlane
 from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS, safe_repo_path
-from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length, rank_model_routes
+from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length, rank_model_routes, route_supports_work_type
 from acceptance_gate import FINAL_ACCEPTANCE_SCHEMA, validate_final_acceptance
 
 
@@ -25,6 +25,20 @@ DELEGATED_WORK_TYPES: list[str] = []
 REMOTE_FILE_WRITES = 0
 LAST_REVIEWED_SHA: str | None = None
 LAST_TESTED_SHA: str | None = None
+
+
+def redact_sensitive_text(value: object) -> str:
+    """Remove credential values from exception text and audit output."""
+    message = str(value)
+    for name, secret in os.environ.items():
+        upper = name.upper()
+        sensitive = (
+            upper.endswith("_API_KEY")
+            or any(marker in upper for marker in ("TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "SIGNING_KEY"))
+        )
+        if sensitive and len(secret) >= 8:
+            message = message.replace(secret, "[REDACTED]")
+    return message
 
 
 def required_env(name: str) -> str:
@@ -106,6 +120,17 @@ def validate_plan(raw: str, source: str) -> str:
         raise RuntimeError(f"{source} returned invalid plan JSON.") from exc
     if not isinstance(plan, dict):
         raise RuntimeError(f"{source} plan must be a JSON object.")
+    expected_keys = {
+        "objective", "task_type", "implementation_plan", "acceptance_criteria",
+        "likely_files", "delegation", "risks_and_gates",
+    }
+    if set(plan) != expected_keys:
+        missing = sorted(expected_keys - set(plan))
+        extra = sorted(set(plan) - expected_keys)
+        raise RuntimeError(
+            f"{source} plan must contain exactly the seven required keys "
+            f"(missing={missing}, extra={extra})."
+        )
     for key in ("objective", "task_type"):
         if not isinstance(plan.get(key), str) or not plan[key].strip():
             raise RuntimeError(f"{source} plan is missing {key}.")
@@ -119,8 +144,12 @@ def validate_plan(raw: str, source: str) -> str:
 
 def build_plan_with_gemini(task: str) -> str:
     from google import genai
+    from google.genai import types
 
-    client = genai.Client(api_key=required_env("GEMINI_API_KEY"))
+    client = genai.Client(
+        api_key=required_env("GEMINI_API_KEY"),
+        http_options=types.HttpOptions(timeout=120000),
+    )
     response = client.models.generate_content(
         model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
         contents=plan_prompt(task),
@@ -197,7 +226,58 @@ def reconcile_failed_specialist_attempt(
     """Fetch remote worker commits before deciding whether model fallback is safe."""
     synchronize_task_branch(control_plane, agent_id)
     after_sha = current_head_sha()
-    return after_sha, after_sha != before_sha or bool(repository_changed_files())
+    return after_sha, after_sha != before_sha
+
+
+def rollback_failed_specialist_attempt(
+    control_plane: SupervisorControlPlane,
+    agent_id: str,
+    before_sha: str,
+    failed_sha: str,
+) -> str:
+    """Revert a failed worker's commits and push the rollback without force-pushing."""
+    branch = os.environ.get("SUPERVISOR_BRANCH", "").strip()
+    token = control_plane.supervisor_token
+    if not branch or not token:
+        raise RuntimeError("Cannot roll back specialist changes without the task branch and supervisor token.")
+    if not re.fullmatch(r"[0-9a-fA-F]{40}", before_sha) or not re.fullmatch(r"[0-9a-fA-F]{40}", failed_sha):
+        raise RuntimeError("Cannot safely roll back specialist changes without full commit SHAs.")
+    env = {
+        key: value for key, value in os.environ.items()
+        if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY"))
+        and key.upper() not in {"PERMISSION_SIGNING_KEY", "GITHUB_APP_PRIVATE_KEY"}
+    }
+    auth = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+    env["GIT_CONFIG_COUNT"] = "1"
+    env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
+    env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {auth}"
+    ancestor = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", before_sha, failed_sha],
+        cwd=ROOT, env=env, capture_output=True, text=True, check=False,
+    )
+    if ancestor.returncode != 0:
+        raise RuntimeError("Failed specialist commit is not a descendant of the pre-attempt SHA; rollback is unsafe.")
+    revert = subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "revert", "--no-edit", f"{before_sha}..{failed_sha}"],
+        cwd=ROOT, env=env, capture_output=True, text=True, check=False,
+    )
+    if revert.returncode != 0:
+        subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", "revert", "--abort"],
+            cwd=ROOT, env=env, capture_output=True, text=True, check=False,
+        )
+        detail = (revert.stdout or "") + "\n" + (revert.stderr or "")
+        raise RuntimeError("Failed specialist rollback conflicted and was aborted: " + detail[-3000:])
+    push = subprocess.run(
+        ["git", "push", "origin", f"HEAD:refs/heads/{branch}"],
+        cwd=ROOT, env=env, capture_output=True, text=True, check=False,
+    )
+    if push.returncode != 0:
+        detail = (push.stdout or "") + "\n" + (push.stderr or "")
+        raise RuntimeError("Failed specialist rollback could not be published without force: " + detail[-3000:])
+    rollback_sha = current_head_sha()
+    print(f"SPECIALIST ROLLBACK VERIFIED — agent={agent_id}, failed_sha={failed_sha}, rollback_sha={rollback_sha}")
+    return rollback_sha
 
 
 def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str) -> None:
@@ -247,6 +327,32 @@ def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str
         details = (exc.stdout or "") + "\n" + (exc.stderr or "")
         raise RuntimeError("Task branch synchronization/rebase failed: " + details[-4000:]) from exc
     print(f"TASK BRANCH SYNCHRONIZED — agent={agent_id}, branch={branch}")
+
+
+def verified_acceptance_evidence(current_sha: str) -> dict[str, str]:
+    """Build the exact set of evidence references backed by this run's real outputs."""
+    manifest: dict[str, str] = {f"commit:{current_sha}": "commit"}
+    changed_files = repository_changed_files()
+    for path in changed_files:
+        manifest[f"file:{path}"] = "artifact"
+    if current_change_diff().strip():
+        manifest[f"diff:{current_sha}"] = "artifact"
+    run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
+    if run_id:
+        manifest[f"runtime:{run_id}"] = "runtime"
+    for index, event in enumerate(ORCHESTRATION_AUDIT):
+        manifest[f"audit:{index}"] = "runtime"
+        if (
+            event.get("event") == "delegation_result_received"
+            and event.get("quality_accepted") is True
+        ):
+            agent_id = str(event.get("agent_id", "")).strip()
+            work_type = str(event.get("work_type", "")).strip()
+            if agent_id and work_type == "review" and LAST_REVIEWED_SHA == current_sha:
+                manifest[f"review:{agent_id}:{current_sha}"] = "review"
+            if agent_id and work_type == "testing" and LAST_TESTED_SHA == current_sha:
+                manifest[f"test:{agent_id}:{current_sha}"] = "test"
+    return manifest
 
 
 def current_change_diff(max_chars: int = 45000) -> str:
@@ -384,15 +490,20 @@ def run_delegated_specialist(
     fallback_ids = arguments.get("fallback_routes", [])
     if not isinstance(fallback_ids, list) or not all(isinstance(item, str) for item in fallback_ids):
         raise ValueError("fallback_routes must be a list of route IDs.")
-    candidate_ids = list(dict.fromkeys([route, *fallback_ids]))[:4]
-    for candidate_id in candidate_ids:
-        if candidate_id not in available_routes:
-            raise PermissionError(f"Gemini selected an unavailable fallback route: {candidate_id}")
     if not subtask or len(subtask) > 6000:
         raise ValueError("A bounded specialist task of 1–6000 characters is required.")
-    if not isinstance(raw_capabilities, list) or not all(isinstance(item, str) for item in raw_capabilities):
-        raise ValueError("capabilities must be a list of strings.")
+    if not isinstance(raw_capabilities, list) or not all(isinstance(item, str) and item.strip() for item in raw_capabilities):
+        raise ValueError("capabilities must be a list of non-empty strings.")
     capabilities = set(raw_capabilities)
+    candidate_ids = list(dict.fromkeys([route, *fallback_ids]))[:4]
+    for candidate_id in candidate_ids:
+        candidate = available_routes.get(candidate_id)
+        if candidate is None:
+            raise PermissionError(f"Gemini selected an unavailable fallback route: {candidate_id}")
+        if not route_supports_work_type(candidate, work_type):
+            raise PermissionError(
+                f"Model route {candidate_id} does not support tools and the capabilities required for {work_type}."
+            )
     ttl = max(1, min(int(arguments.get("ttl_seconds", 1800)), 3600))
     synchronize_task_branch(control_plane, agent_id + "-pre")
     before_agent_sha = current_head_sha()
@@ -404,48 +515,48 @@ def run_delegated_specialist(
         capabilities=capabilities,
         ttl_seconds=max(1, min(ttl, 3600)),
     )
-    report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
-    env = specialist_environment()
-    env.update({
-        "TASK_TEXT": subtask,
-        "TASK_AGENT_ID": agent_id,
-        "TASK_GRANT_JSON": json.dumps(grant.to_wire()),
-        "PERMISSION_VERIFY_KEY": control_plane.permissions.public_key,
-        "DELEGATED_GITHUB_TOKEN": control_plane.delegated_token(grant.grant_id),
-        "AGENT_ROLE": role,
-        "AGENT_WORK_TYPE": work_type,
-        "DELEGATED_SPECIALIST_MODE": "true",
-        "SUPERVISOR_PLAN": json.dumps({
-            "objective": subtask[:500],
-            "task_type": (
-                "inspection" if work_type in {"review", "inspection", "operations"}
-                else "testing" if work_type == "testing"
-                else "implementation"
-            ),
-            "implementation_plan": ["Execute only the assigned subtask."],
-            "acceptance_criteria": ["Report actual results and changed files."],
-            "likely_files": [],
-            "delegation": [],
-            "risks_and_gates": ["Capabilities are limited to the signed task grant."],
-        }),
-        "AGENT_REPORT_PATH": str(report_path),
-        "GITHUB_REPOSITORY": control_plane.repository,
-    })
-    runner = ROOT / "scripts" / "agent" / "run_agent.py"
-    ORCHESTRATION_AUDIT.append({
-        "event": "delegation_issued",
-        "agent_id": agent_id,
-        "role": role,
-        "work_type": work_type,
-        "route": route,
-        "provider": selected_route.provider,
-        "model": selected_route.model,
-        "capabilities": sorted(capabilities),
-        "grant_id": grant.grant_id,
-        "expires_at": grant.expires_at,
-    })
-    print(f"DELEGATION STARTED — agent={agent_id}, role={role}, work_type={work_type}, primary={selected_route.provider}/{selected_route.model}, capabilities={sorted(capabilities)}")
     try:
+        report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
+        env = specialist_environment()
+        env.update({
+            "TASK_TEXT": subtask,
+            "TASK_AGENT_ID": agent_id,
+            "TASK_GRANT_JSON": json.dumps(grant.to_wire()),
+            "PERMISSION_VERIFY_KEY": control_plane.permissions.public_key,
+            "DELEGATED_GITHUB_TOKEN": control_plane.delegated_token(grant.grant_id),
+            "AGENT_ROLE": role,
+            "AGENT_WORK_TYPE": work_type,
+            "DELEGATED_SPECIALIST_MODE": "true",
+            "SUPERVISOR_PLAN": json.dumps({
+                "objective": subtask[:500],
+                "task_type": (
+                    "inspection" if work_type in {"review", "inspection", "operations"}
+                    else "testing" if work_type == "testing"
+                    else "implementation"
+                ),
+                "implementation_plan": ["Execute only the assigned subtask."],
+                "acceptance_criteria": ["Report actual results and changed files."],
+                "likely_files": [],
+                "delegation": [],
+                "risks_and_gates": ["Capabilities are limited to the signed task grant."],
+            }),
+            "AGENT_REPORT_PATH": str(report_path),
+            "GITHUB_REPOSITORY": control_plane.repository,
+        })
+        runner = ROOT / "scripts" / "agent" / "run_agent.py"
+        ORCHESTRATION_AUDIT.append({
+            "event": "delegation_issued",
+            "agent_id": agent_id,
+            "role": role,
+            "work_type": work_type,
+            "route": route,
+            "provider": selected_route.provider,
+            "model": selected_route.model,
+            "capabilities": sorted(capabilities),
+            "grant_id": grant.grant_id,
+            "expires_at": grant.expires_at,
+        })
+        print(f"DELEGATION STARTED — agent={agent_id}, role={role}, work_type={work_type}, primary={selected_route.provider}/{selected_route.model}, capabilities={sorted(capabilities)}")
         result = None
         route_failures: list[str] = []
         for attempt_index, candidate_id in enumerate(candidate_ids):
@@ -491,7 +602,7 @@ def run_delegated_specialist(
                 route = candidate_id
                 break
             route_failures.append(
-                f"{candidate_id}: exit={attempt.returncode if attempt is not None else -1}; {(errors or output)[-1200:]}"
+                f"{candidate_id}: exit={attempt.returncode if attempt is not None else -1}; {redact_sensitive_text((errors or output)[-1200:])}"
             )
             # Reconcile remote GitHub-API writes before deciding whether fallback is safe.
             # A worker may commit remotely and fail before returning its report; local HEAD
@@ -500,19 +611,40 @@ def run_delegated_specialist(
                 control_plane, agent_id + "-" + candidate_id + "-failed", before_agent_sha
             )
             if failed_attempt_changed:
+                try:
+                    rollback_sha = rollback_failed_specialist_attempt(
+                        control_plane,
+                        agent_id + "-" + candidate_id + "-rollback",
+                        before_agent_sha,
+                        failed_attempt_sha,
+                    )
+                except Exception as rollback_error:
+                    ORCHESTRATION_AUDIT.append({
+                        "event": "fallback_blocked_after_rollback_failure",
+                        "agent_id": agent_id,
+                        "route": candidate_id,
+                        "before_sha": before_agent_sha,
+                        "failed_sha": failed_attempt_sha,
+                        "error_type": type(rollback_error).__name__,
+                    })
+                    raise RuntimeError(
+                        f"Specialist {candidate_id} failed after partial changes and rollback failed; "
+                        "fallback was stopped to protect the task branch. "
+                        + route_failures[-1]
+                    ) from rollback_error
                 ORCHESTRATION_AUDIT.append({
-                    "event": "fallback_blocked_after_partial_remote_or_local_changes",
+                    "event": "specialist_partial_changes_rolled_back",
                     "agent_id": agent_id,
                     "route": candidate_id,
+                    "provider": attempt_route.provider,
+                    "model": attempt_route.model,
                     "before_sha": before_agent_sha,
-                    "after_sha": failed_attempt_sha,
+                    "failed_sha": failed_attempt_sha,
+                    "rollback_sha": rollback_sha,
+                    "reason": route_failures[-1],
                 })
-                raise RuntimeError(
-                    f"Specialist {candidate_id} failed after changing the task branch; "
-                    "fallback was stopped to protect partial work. "
-                    + route_failures[-1]
-                )
-            print(f"MODEL FALLBACK — {candidate_id} failed without repository changes; trying the next candidate.")
+                before_agent_sha = rollback_sha
+            print(f"MODEL FALLBACK — {candidate_id} failed; partial changes reconciled and rolled back before trying the next candidate.")
         if result is None:
             raise RuntimeError("All selected model routes failed: " + " | ".join(route_failures))
         output = (result.stdout or "")[-12000:]
@@ -584,7 +716,7 @@ def run_delegated_specialist(
             "role": role,
             "work_type": work_type,
             "grant_id": grant.grant_id,
-            "error": f"{type(exc).__name__}: {str(exc)[:1000]}",
+            "error": f"{type(exc).__name__}: {redact_sensitive_text(str(exc))[:1000]}",
         })
         raise
     finally:
@@ -673,6 +805,10 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
 def close_control_plane_or_raise(control_plane: SupervisorControlPlane) -> None:
     """Require verified credential cleanup before a run can be reported as successful."""
     warnings = control_plane.close()
+    control_plane_events = getattr(control_plane, "audit_events", None)
+    if control_plane_events:
+        ORCHESTRATION_AUDIT.extend(control_plane_events)
+        control_plane_events.clear()
     if warnings:
         ORCHESTRATION_AUDIT.append({
             "event": "credential_cleanup_incomplete",
@@ -687,6 +823,40 @@ def close_control_plane_or_raise(control_plane: SupervisorControlPlane) -> None:
         "event": "credential_cleanup_completed",
         "status": "VERIFIED",
     })
+
+
+def generate_gemini_with_retries(
+    client: Any,
+    *,
+    model: str,
+    contents: Any,
+    config: Any,
+    stage: str,
+) -> Any:
+    """Retry transient Gemini Helium errors without transferring supervisor authority."""
+    last_error: Exception | None = None
+    for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
+        try:
+            return client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config,
+            )
+        except Exception as exc:
+            last_error = exc
+            if not is_transient_provider_error(exc):
+                raise
+            if attempt < len(GEMINI_RETRY_DELAYS):
+                delay = GEMINI_RETRY_DELAYS[attempt]
+                print(
+                    f"Gemini Helium {stage} transient failure; retrying in {delay} seconds "
+                    f"({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
+                )
+                time.sleep(delay)
+    raise RuntimeError(
+        f"Gemini Helium {stage} remained unavailable after bounded retries: "
+        f"{type(last_error).__name__}: {redact_sensitive_text(last_error)}"
+    ) from last_error
 
 
 def run_gemini_supervisor(
@@ -716,7 +886,10 @@ def run_gemini_supervisor(
             for item in declarations
         ]
     )
-    client = genai.Client(api_key=required_env("GEMINI_API_KEY"))
+    client = genai.Client(
+        api_key=required_env("GEMINI_API_KEY"),
+        http_options=types.HttpOptions(timeout=120000),
+    )
     branch = os.environ.get("SUPERVISOR_BRANCH", "supervisor/task-branch")
     plan = build_plan(task)
     system = f"""You are GEMINI HELIUM — the lead engineer, architect, execution manager, and central supervisor of the LINGUA LEARNING repository.
@@ -789,7 +962,8 @@ Use tools until the work is actually complete. Review every specialist report an
     final_review_rounds = 0
     max_final_review_rounds = 3
     while tool_calls < max_tool_calls:
-        response = client.models.generate_content(
+        response = generate_gemini_with_retries(
+            client,
             model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
             contents=history,
             config=types.GenerateContentConfig(
@@ -798,6 +972,7 @@ Use tools until the work is actually complete. Review every specialist report an
                 temperature=0.1,
                 max_output_tokens=7000,
             ),
+            stage="supervisor control loop",
         )
         candidate = response.candidates[0].content if response.candidates else None
         if candidate is None:
@@ -853,6 +1028,7 @@ CURRENT HEAD SHA: {current_sha}
 CHANGED FILES: {json.dumps(repository_changed_files(), ensure_ascii=False)}
 CURRENT CHANGE DIFF:\n{current_change_diff()}
 SPECIALIST / CONTROL-PLANE AUDIT:\n{json.dumps(ORCHESTRATION_AUDIT, ensure_ascii=False, sort_keys=True)[:30000]}
+VERIFIED EVIDENCE MANIFEST (reference -> kind):\n{json.dumps(verified_acceptance_evidence(current_sha), ensure_ascii=False, sort_keys=True)}
 
 SUPERVISOR EXECUTION REPORT:\n{final_text}
 
@@ -871,6 +1047,7 @@ Return only the required structured decision. Every plan criterion must be liste
                 acceptance_response.text or "",
                 json.loads(plan)["acceptance_criteria"],
                 expected_sha=current_sha,
+                verified_evidence=verified_acceptance_evidence(current_sha),
             )
             ORCHESTRATION_AUDIT.append({
                 "event": "final_acceptance_review",
@@ -946,7 +1123,7 @@ def write_failure_report(error: Exception) -> None:
         "## Task\n\n"
         + task[:8000]
         + "\n\n## Failure\n\n"
-        + f"{type(error).__name__}: {error}"[:4000]
+        + f"{type(error).__name__}: {redact_sensitive_text(error)}"[:4000]
         + "\n\n## Machine-recorded execution audit\n\n"
         + "\n".join("- " + json.dumps(item, ensure_ascii=False, sort_keys=True) for item in ORCHESTRATION_AUDIT)
         + "\n\n## Recovery\n\n"
@@ -1036,6 +1213,10 @@ def main() -> int:
         return 0
     finally:
         cleanup_warnings = control_plane.close()
+        control_plane_events = getattr(control_plane, "audit_events", None)
+        if control_plane_events:
+            ORCHESTRATION_AUDIT.extend(control_plane_events)
+            control_plane_events.clear()
         for warning in cleanup_warnings:
             print(f"CREDENTIAL CLEANUP WARNING — {warning}", file=sys.stderr)
 
@@ -1048,5 +1229,5 @@ if __name__ == "__main__":
             write_failure_report(exc)
         except Exception as report_error:
             print(f"Could not write failure report: {type(report_error).__name__}: {report_error}", file=sys.stderr)
-        print(f"GEMINI HELIUM SUPERVISOR FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"GEMINI HELIUM SUPERVISOR FAILED: {type(exc).__name__}: {redact_sensitive_text(exc)}", file=sys.stderr)
         raise SystemExit(1)

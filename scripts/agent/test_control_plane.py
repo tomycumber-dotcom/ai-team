@@ -92,6 +92,27 @@ class ControlPlaneTests(unittest.TestCase):
 
     @patch.dict("os.environ", {"PERMISSION_SIGNING_KEY": "test-control-plane-signing-key-123456"})
     @patch("control_plane.GitHubAppTokenBroker.from_environment")
+    def test_cleanup_emits_auditable_token_revocation_evidence(self, from_environment):
+        fake = FakeGitHubBroker()
+        from_environment.return_value = fake
+        plane = SupervisorControlPlane("owner/repo")
+        plane.initialize()
+        grant = plane.delegate(
+            task_id="TASK_AUDIT",
+            agent_id="worker-audit",
+            role="coder",
+            capabilities={"repo.read"},
+        )
+        warnings = plane.close()
+        self.assertEqual(warnings, [])
+        events = [item["event"] for item in plane.audit_events]
+        self.assertIn("delegated_token_revoked", events)
+        self.assertIn("supervisor_token_revoked", events)
+        self.assertEqual(len(plane._delegations), 0)
+        self.assertIsNone(plane.supervisor_token)
+
+    @patch.dict("os.environ", {"PERMISSION_SIGNING_KEY": "test-control-plane-signing-key-123456"})
+    @patch("control_plane.GitHubAppTokenBroker.from_environment")
     def test_close_attempts_root_token_even_when_delegated_revocation_fails(self, from_environment):
         fake = FakeGitHubBroker()
         from_environment.return_value = fake

@@ -1,6 +1,7 @@
 """Gemini Helium control plane: root authority, delegated grants, and revocation."""
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from typing import Any
@@ -25,6 +26,12 @@ class SupervisorControlPlane:
         self._delegations: dict[str, ActiveDelegation] = {}
         self.supervisor_token: str | None = None
         self.repository_access: dict[str, Any] | None = None
+        self.audit_events: list[dict[str, Any]] = []
+
+    def _audit(self, event: str, **fields: Any) -> None:
+        record = {"event": event, **fields}
+        self.audit_events.append(record)
+        print("CONTROL_PLANE_AUDIT " + json.dumps(record, sort_keys=True))
 
     def initialize(self) -> dict[str, Any]:
         """Mint the supervisor's maximum configured App token and verify repository access and the effective App permission scope."""
@@ -100,6 +107,12 @@ class SupervisorControlPlane:
             try:
                 self.github.revoke_installation_token(delegation.github_token)
             except Exception as exc:
+                self._audit(
+                    "delegated_token_revocation_failed",
+                    grant_id=grant_id,
+                    agent_id=delegation.grant.agent_id,
+                    error_type=type(exc).__name__,
+                )
                 self.permissions.audit.append({
                     "event": "github_token_revocation_failed",
                     "grant_id": grant_id,
@@ -108,6 +121,11 @@ class SupervisorControlPlane:
                 })
                 return False
         self._delegations.pop(grant_id, None)
+        self._audit(
+            "delegated_token_revoked",
+            grant_id=grant_id,
+            agent_id=delegation.grant.agent_id,
+        )
         return True
 
     def close(self) -> list[str]:
@@ -120,7 +138,28 @@ class SupervisorControlPlane:
             try:
                 self.github.revoke_installation_token(self.supervisor_token)
             except Exception as exc:
+                self._audit("supervisor_token_revocation_failed", error_type=type(exc).__name__)
                 errors.append(f"Supervisor token revocation failed ({type(exc).__name__}).")
             else:
                 self.supervisor_token = None
+                self._audit("supervisor_token_revoked")
+        retry_pending = getattr(self.github, "retry_pending_revocations", None)
+        if callable(retry_pending):
+            pending_errors = retry_pending()
+            if pending_errors:
+                for error_type in pending_errors:
+                    self._audit("pending_token_revocation_failed", error_type=error_type)
+                    errors.append(f"Previously failed token revocation remains pending ({error_type}).")
+            else:
+                self._audit("pending_token_revocations_checked", failures=0)
+        if errors:
+            print("CREDENTIAL_CLEANUP_INCOMPLETE " + json.dumps({"warnings": errors}, sort_keys=True))
+        else:
+            print(
+                "CREDENTIAL_CLEANUP_VERIFIED "
+                + json.dumps({
+                    "delegations_remaining": len(self._delegations),
+                    "supervisor_token_remaining": self.supervisor_token is not None,
+                }, sort_keys=True)
+            )
         return errors

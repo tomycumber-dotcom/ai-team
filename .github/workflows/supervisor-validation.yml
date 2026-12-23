@@ -14,7 +14,7 @@ on:
       - "scripts/agent/**"
       - "docs/agent-setup.md"
   push:
-    branches: [main]
+    branches: [main, "fix/**"]
     paths:
       - ".github/scripts/supervisor.py"
       - ".github/scripts/test_supervisor.py"

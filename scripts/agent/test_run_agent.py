@@ -9,10 +9,31 @@ from unittest.mock import patch
 
 import run_agent
 from permissions import PermissionBroker
-from config import MAX_TASK_CHARS, validate_task_length
+from config import MAX_TASK_CHARS, ModelRoute, validate_task_length
 
 
 class AgentTaskModeTests(unittest.TestCase):
+    def test_record_usage_prefers_provider_returned_model_name(self):
+        route = ModelRoute(
+            role="free route",
+            provider="OpenRouter",
+            base_url="https://openrouter.example/v1",
+            model="openrouter/free",
+            secret_name="OPENROUTER_API_KEY",
+        )
+        response = type("Response", (), {
+            "model": "vendor/actual-free-model",
+            "usage": type("Usage", (), {
+                "prompt_tokens": 10,
+                "completion_tokens": 5,
+                "total_tokens": 15,
+            })(),
+        })()
+        with patch("run_agent.USAGE", []):
+            run_agent.record_usage(route, response)
+            self.assertEqual(run_agent.USAGE[0]["model"], "vendor/actual-free-model")
+            self.assertEqual(run_agent.USAGE[0]["configured_model"], "openrouter/free")
+
     def test_shared_task_limit_accepts_long_audit_and_rejects_oversize_input(self):
         validate_task_length("x" * MAX_TASK_CHARS)
         with self.assertRaisesRegex(ValueError, "24,000-character limit"):

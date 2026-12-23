@@ -1,8 +1,10 @@
 """Tests that Gemini Helium remains the sole central supervisor."""
 from __future__ import annotations
 
+import json
+import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import supervisor_orchestrator as orchestrator
 from google.genai import types
@@ -10,6 +12,53 @@ from github_tools import TOOL_DECLARATIONS
 
 
 class SupervisorAuthorityTests(unittest.TestCase):
+    def test_gemini_control_loop_retries_transient_429_without_model_fallback(self):
+        class QuotaError(Exception):
+            code = 429
+        response = object()
+        client = type("Client", (), {
+            "models": type("Models", (), {
+                "generate_content": Mock(side_effect=[QuotaError("RESOURCE_EXHAUSTED"), response])
+            })()
+        })()
+        with patch.object(orchestrator.time, "sleep") as sleep:
+            result = orchestrator.generate_gemini_with_retries(
+                client, model="gemini-helium", contents=[], config={}, stage="test"
+            )
+        self.assertIs(result, response)
+        self.assertEqual(client.models.generate_content.call_count, 2)
+        sleep.assert_called_once_with(5)
+
+    def test_gemini_control_loop_does_not_retry_fatal_authentication_errors(self):
+        class AuthError(Exception):
+            code = 401
+        client = type("Client", (), {
+            "models": type("Models", (), {
+                "generate_content": Mock(side_effect=AuthError("invalid credential"))
+            })()
+        })()
+        with patch.object(orchestrator.time, "sleep") as sleep:
+            with self.assertRaisesRegex(AuthError, "invalid credential"):
+                orchestrator.generate_gemini_with_retries(
+                    client, model="gemini-helium", contents=[], config={}, stage="test"
+                )
+        sleep.assert_not_called()
+
+    def test_plan_requires_exactly_the_seven_contract_keys(self):
+        payload = {
+            "objective": "Improve supervisor safety",
+            "task_type": "implementation",
+            "implementation_plan": ["Add strict validation"],
+            "acceptance_criteria": ["Tests pass"],
+            "likely_files": ["scripts/agent/config.py"],
+            "delegation": ["coder"],
+            "risks_and_gates": ["No direct main writes"],
+        }
+        self.assertIn("objective", orchestrator.validate_plan(json.dumps(payload), "Gemini Helium"))
+        payload["unapproved_extra"] = "must be rejected"
+        with self.assertRaisesRegex(RuntimeError, "exactly the seven required keys"):
+            orchestrator.validate_plan(json.dumps(payload), "Gemini Helium")
+
     def test_gemini_retry_window_allows_provider_capacity_recovery(self):
         self.assertEqual(orchestrator.GEMINI_RETRY_DELAYS, (5, 15, 30))
 
@@ -333,7 +382,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
 
 
-    def test_failed_specialist_attempt_reconciles_remote_branch_before_fallback(self):
+    def test_failed_specialist_attempt_detects_remote_branch_changes_before_rollback(self):
         control_plane = object()
         with (
             patch.object(orchestrator, "synchronize_task_branch") as sync,
@@ -346,6 +395,64 @@ class SupervisorAuthorityTests(unittest.TestCase):
         sync.assert_called_once_with(control_plane, "worker-failed")
         self.assertEqual(after_sha, "remote-commit-sha")
         self.assertTrue(changed)
+
+    def test_task_branch_rebase_conflict_is_aborted_and_reported(self):
+        control_plane = type("ControlPlane", (), {"supervisor_token": "scoped-root-token"})()
+        calls = []
+        def run(command, **kwargs):
+            calls.append(command)
+            if "rebase" in command and "--abort" not in command:
+                raise orchestrator.subprocess.CalledProcessError(1, command, output="conflict", stderr="rebase conflict")
+            return type("Result", (), {"returncode": 0, "stdout": ""})()
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_BRANCH": "supervisor/test"}),
+            patch.object(orchestrator.subprocess, "run", side_effect=run),
+            self.assertRaisesRegex(RuntimeError, "Task branch synchronization/rebase failed"),
+        ):
+            orchestrator.synchronize_task_branch(control_plane, "worker-rebase")
+        self.assertTrue(any(command[-1] == "--abort" for command in calls))
+
+    def test_failed_specialist_attempt_rolls_back_with_non_force_push(self):
+        before = "a" * 40
+        failed = "b" * 40
+        rollback = "c" * 40
+        commands = []
+        def run(command, **kwargs):
+            commands.append(command)
+            return type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        control_plane = type("ControlPlane", (), {"supervisor_token": "scoped-root-token"})()
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_BRANCH": "supervisor/test"}),
+            patch.object(orchestrator.subprocess, "run", side_effect=run),
+            patch.object(orchestrator, "current_head_sha", return_value=rollback),
+        ):
+            result = orchestrator.rollback_failed_specialist_attempt(
+                control_plane, "worker-rollback", before, failed
+            )
+        self.assertEqual(result, rollback)
+        self.assertTrue(any(command[:3] == ["git", "merge-base", "--is-ancestor"] for command in commands))
+        self.assertTrue(any("revert" in command for command in commands))
+        push = next(command for command in commands if command[:2] == ["git", "push"])
+        self.assertEqual(push, ["git", "push", "origin", "HEAD:refs/heads/supervisor/test"])
+        self.assertNotIn("--force", push)
+
+    def test_failed_specialist_rollback_stops_when_revert_conflicts(self):
+        calls = []
+        def run(command, **kwargs):
+            calls.append(command)
+            code = 1 if "revert" in command else 0
+            return type("Result", (), {"returncode": code, "stdout": "", "stderr": "conflict"})()
+        control_plane = type("ControlPlane", (), {"supervisor_token": "scoped-root-token"})()
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_BRANCH": "supervisor/test"}),
+            patch.object(orchestrator.subprocess, "run", side_effect=run),
+            self.assertRaisesRegex(RuntimeError, "rollback conflicted"),
+        ):
+            orchestrator.rollback_failed_specialist_attempt(
+                control_plane, "worker-rollback", "a" * 40, "b" * 40
+            )
+        self.assertFalse(any(command[:2] == ["git", "push"] for command in calls))
+        self.assertTrue(any(command[-1] == "--abort" for command in calls))
 
     def test_failed_specialist_attempt_allows_fallback_only_when_remote_and_local_are_unchanged(self):
         control_plane = object()

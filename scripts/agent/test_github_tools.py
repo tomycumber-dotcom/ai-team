@@ -4,10 +4,19 @@ from __future__ import annotations
 import unittest
 from unittest.mock import Mock, patch
 
-from github_tools import GitHubOperationBroker, openai_tool_declarations, safe_repo_path
+from github_tools import GitHubOperationBroker, TOOL_CAPABILITIES, TOOL_DECLARATIONS, TOOL_REQUIRED_CAPABILITIES, openai_tool_declarations, safe_repo_path
+from permissions import SUPERVISOR_CAPABILITIES
 
 
 class GitHubToolSafetyTests(unittest.TestCase):
+    def test_every_declared_tool_has_a_known_capability_contract(self):
+        declared = {item["name"] for item in TOOL_DECLARATIONS}
+        self.assertEqual(declared, set(TOOL_CAPABILITIES))
+        self.assertTrue(set(TOOL_REQUIRED_CAPABILITIES).issubset(declared))
+        self.assertTrue(set(TOOL_CAPABILITIES.values()).issubset(SUPERVISOR_CAPABILITIES))
+        for required in TOOL_REQUIRED_CAPABILITIES.values():
+            self.assertTrue(required.issubset(SUPERVISOR_CAPABILITIES))
+
     def test_safe_paths_accept_repository_relative_source(self):
         self.assertEqual(safe_repo_path("src/app/main.ts"), "src/app/main.ts")
 

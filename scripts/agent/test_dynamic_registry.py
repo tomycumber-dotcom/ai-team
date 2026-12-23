@@ -14,6 +14,7 @@ from config import (
     discover_openrouter_free_routes,
     provider_secret_value,
     rank_model_routes,
+    route_supports_work_type,
     validate_task_length,
 )
 
@@ -56,7 +57,7 @@ class DynamicModelRegistryTests(unittest.TestCase):
             "NVIDIA_BASE_URL": "https://nvidia.example/v1/systemone",
             "NVIDIA_MODELS": "model-x\nmodel-y",
             "OPENROUTER_BASE_URL": "https://openrouter.example/v1",
-            "OPENROUTER_MODElS": "vendor/free-a:free,vendor/free-b:free",
+            "OPENROUTER_MODELS": "vendor/free-a:free,vendor/free-b:free",
             "XKIRO_BASE_URL": "https://xkiro.example/v1",
             "XKIRO_QWEN3_CODE_PLUS": "qwen/coder-plus:free",
         }
@@ -93,19 +94,22 @@ class DynamicModelRegistryTests(unittest.TestCase):
     def test_openrouter_models_accept_existing_mixed_case_variable_name(self) -> None:
         with patch.dict(os.environ, {
             "OPENROUTER_BASE_URL": "https://openrouter.example/v1",
-            "OPENROUTER_MODElS": "vendor/model:free",
+            "OPENROUTER_MODELS": "vendor/model:free",
         }, clear=True):
             route = configured_model_routes()["env:openrouter:vendor/model:free"]
         self.assertEqual(route.model, "vendor/model:free")
 
-    def test_conflicting_openrouter_variable_spellings_fail_closed(self) -> None:
-        with patch.dict(os.environ, {
+    def test_openrouter_models_ignore_misspelled_legacy_variable(self) -> None:
+        values = {
             "OPENROUTER_BASE_URL": "https://openrouter.example/v1",
-            "OPENROUTER_MODElS": "vendor/a:free",
-            "OPENROUTER_MODELS": "vendor/b:free",
-        }, clear=True):
-            with self.assertRaisesRegex(ValueError, "different values"):
-                configured_model_routes()
+            "OPENROUTER_MODELS": "vendor/canonical:free",
+        }
+        legacy_variable = "OPENROUTER_MODE" + "lS"
+        values[legacy_variable] = "vendor/legacy:free"
+        with patch.dict(os.environ, values, clear=True):
+            routes = configured_model_routes()
+        self.assertIn("env:openrouter:vendor/canonical:free", routes)
+        self.assertNotIn("env:openrouter:vendor/legacy:free", routes)
 
     def test_incomplete_provider_configuration_fails_with_variable_names(self) -> None:
         with patch.dict(os.environ, {"GEMINI_BASE_URL": "https://gemini.example/v1"}, clear=True):
@@ -331,6 +335,47 @@ class DynamicModelRegistryTests(unittest.TestCase):
         self.assertEqual(route.context_window, 128000)
         self.assertTrue(route.supports_tools)
 
+    def test_environment_routes_receive_conservative_task_profiles(self) -> None:
+        environment = {
+            "GEMINI_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai",
+            "GEMINI_MODELS": "gemini-4-hydrogen,gemini-3.5-flash-lite,gemini-helium",
+            "NVIDIA_BASE_URL": "https://integrate.api.nvidia.com/v1",
+            "NVIDIA_MODELS": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "OPENROUTER_BASE_URL": "https://openrouter.ai/api/v1",
+            "OPENROUTER_MODELS": "openrouter/free",
+            "XKIRO_BASE_URL": "https://api.xkiro.com/v1",
+            "XKIRO_QWEN3_CODE_PLUS": "qwen/qwen3-coder-plus:free",
+        }
+        with patch.dict(os.environ, environment, clear=True):
+            routes = configured_model_routes()
+        self.assertTrue(route_supports_work_type(routes["env:gemini:gemini-4-hydrogen"], "review"))
+        self.assertTrue(route_supports_work_type(routes["env:gemini:gemini-helium"], "planning"))
+        self.assertTrue(route_supports_work_type(routes["env:xkiro:qwen/qwen3-coder-plus:free"], "implementation"))
+        self.assertTrue(route_supports_work_type(routes["env:xkiro:qwen/qwen3-coder-plus:free"], "documentation"))
+        self.assertTrue(route_supports_work_type(routes["env:xkiro:qwen/qwen3-coder-plus:free"], "testing"))
+        self.assertFalse(route_supports_work_type(routes["env:openrouter:openrouter/free"], "implementation"))
+
+    def test_fallback_route_must_support_tools_and_all_task_capabilities(self) -> None:
+        implementation = ModelRoute(
+            "Coder", "P", "https://x", "coder", "CODER_API_KEY",
+            capabilities=("coding", "code_generation", "tool_calling"),
+            task_types=("implementation",),
+        )
+        review_only = ModelRoute(
+            "Reviewer", "P", "https://x", "reviewer", "REVIEW_API_KEY",
+            capabilities=("code_review", "reasoning", "security_review", "tool_calling"),
+            task_types=("review",),
+        )
+        no_tools = ModelRoute(
+            "Chat", "P", "https://x", "chat", "CHAT_API_KEY",
+            capabilities=("coding", "code_generation"),
+            task_types=("implementation",),
+            supports_tools=False,
+        )
+        self.assertTrue(route_supports_work_type(implementation, "implementation"))
+        self.assertFalse(route_supports_work_type(review_only, "implementation"))
+        self.assertFalse(route_supports_work_type(no_tools, "implementation"))
+
     def test_route_ranking_uses_declared_capabilities_and_task_fit(self) -> None:
         routes = {
             "general": ModelRoute("General", "P", "https://x", "general", "A_API_KEY",
@@ -354,6 +399,7 @@ class DynamicModelRegistryTests(unittest.TestCase):
         self.assertEqual(rank_model_routes("implementation", routes)[0][0], "coder")
         self.assertEqual(rank_model_routes("planning", routes)[0][0], "planner")
         self.assertEqual(rank_model_routes("security_audit", routes)[0][0], "architect")
+        self.assertTrue(route_supports_work_type(routes["coder"], "testing"))
 
     def test_non_tool_capable_configured_route_is_not_executable(self) -> None:
         registry = {

@@ -44,8 +44,8 @@ ROUTES = {
         base_url="https://api.xkiro.com/v1",
         model="qwen/qwen3-coder-plus:free",
         secret_name="XKIRO_API_KEY",
-        capabilities=("coding", "code_generation", "reasoning", "tool_calling"),
-        task_types=("implementation", "testing"),
+        capabilities=("coding", "code_generation", "reasoning", "tool_calling", "testing", "test_analysis", "code_execution"),
+        task_types=("implementation", "documentation", "testing"),
     ),
     "architect": ModelRoute(
         role="Architecture and implementation reviewer",
@@ -147,6 +147,46 @@ def _split_model_list(raw: str, variable_name: str) -> list[str]:
     return values
 
 
+def _environment_route_profile(provider: str, model: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Assign conservative task-fit metadata to explicitly configured provider models.
+
+    These profiles guide routing only; every route still must pass live function-calling preflight.
+    """
+    provider_key = provider.casefold()
+    model_key = model.casefold()
+    planner = (
+        ("planning", "reasoning", "tool_calling", "structured_output"),
+        ("planning", "inspection", "research"),
+    )
+    coder = (
+        ("coding", "code_generation", "reasoning", "tool_calling", "testing", "test_analysis", "code_execution"),
+        ("implementation", "documentation", "testing"),
+    )
+    reviewer = (
+        ("reasoning", "code_review", "security_review", "tool_calling", "structured_output"),
+        ("review", "security_audit", "testing"),
+    )
+    architect = (
+        ("architecture", "reasoning", "code_review", "security_review", "tool_calling", "structured_output"),
+        ("architecture", "review", "security_audit", "inspection"),
+    )
+    if provider_key == "xkiro":
+        return coder
+    if provider_key == "gemini":
+        if "hydrogen" in model_key:
+            return architect
+        if "3.8" in model_key or "3.6" in model_key:
+            return reviewer
+        return planner
+    if provider_key == "nvidia":
+        if "super-vl" in model_key:
+            return architect
+        return coder
+    # Explicit OpenRouter model lists do not carry verified task-fit metadata.
+    # Keep them tool-callable but do not overstate coding/review capabilities.
+    return (("tool_calling",), ())
+
+
 def _environment_provider_routes() -> dict[str, ModelRoute]:
     """Build provider routes from repository Actions variables on every workflow run."""
     providers = (
@@ -159,14 +199,8 @@ def _environment_provider_routes() -> dict[str, ModelRoute]:
     for provider, base_name, models_name, secret_name in providers:
         base_url = os.environ.get(base_name, "").strip()
         if provider == "OpenRouter":
-            legacy_models = os.environ.get("OPENROUTER_MODElS", "").strip()
-            canonical_models = os.environ.get("OPENROUTER_MODELS", "").strip()
-            if legacy_models and canonical_models and legacy_models != canonical_models:
-                raise ValueError(
-                    "OPENROUTER_MODElS and OPENROUTER_MODELS are both set with different values."
-                )
-            raw_models = legacy_models or canonical_models
-            models_variable = "OPENROUTER_MODElS" if legacy_models else "OPENROUTER_MODELS"
+            raw_models = os.environ.get("OPENROUTER_MODELS", "").strip()
+            models_variable = "OPENROUTER_MODELS"
         else:
             raw_models = os.environ.get(models_name or "", "").strip()
             models_variable = models_name or ""
@@ -183,12 +217,15 @@ def _environment_provider_routes() -> dict[str, ModelRoute]:
             raise ValueError(f"{models_variable} must contain at least one model ID.")
         for model in models:
             route_id = f"env:{provider.lower()}:{model}"
+            capabilities, task_types = _environment_route_profile(provider, model)
             routes[route_id] = ModelRoute(
                 role=f"{provider} configured specialist ({model})",
                 provider=provider,
                 base_url=base_url.rstrip("/"),
                 model=model,
                 secret_name=secret_name,
+                capabilities=capabilities,
+                task_types=task_types,
             )
     return routes
 
@@ -339,6 +376,7 @@ def available_executable_model_routes(*, discover: bool = True) -> dict[str, Mod
 
 WORK_TYPE_CAPABILITIES = {
     "implementation": {"coding", "code_generation", "tool_calling"},
+    "documentation": {"code_generation", "reasoning", "tool_calling"},
     "review": {"code_review", "reasoning", "security_review", "tool_calling"},
     "testing": {"testing", "test_analysis", "code_execution", "tool_calling"},
     "inspection": {"analysis", "reasoning", "tool_calling"},
@@ -352,6 +390,18 @@ WORK_TYPE_CAPABILITIES = {
     "operations": {"operations", "tool_calling"},
     "release": {"release_management", "tool_calling"},
 }
+
+
+def route_supports_work_type(route: ModelRoute, work_type: str) -> bool:
+    """Fail closed unless a route supports tools and every declared task capability."""
+    task = work_type.strip().lower()
+    required = WORK_TYPE_CAPABILITIES.get(task, {"tool_calling"})
+    capabilities = set(route.capabilities)
+    if not route.supports_tools or not required.issubset(capabilities):
+        return False
+    if route.task_types and task not in route.task_types:
+        return False
+    return True
 
 
 def rank_model_routes(work_type: str, routes: dict[str, ModelRoute]) -> list[tuple[str, int]]:

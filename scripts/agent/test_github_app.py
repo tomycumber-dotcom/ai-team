@@ -53,5 +53,26 @@ class GitHubAppEnvironmentTests(unittest.TestCase):
         request.assert_called_once_with("GET", "/repos/owner/repo", "installation-token")
 
 
+    def test_failed_scope_mismatch_revocation_is_retained_and_retried(self):
+        broker = GitHubAppTokenBroker(
+            app_id="123456",
+            private_key="-----BEGIN PRIVATE KEY-----\\nexample\\n-----END PRIVATE KEY-----",
+            installation_id="987654",
+        )
+        with (
+            patch.object(broker, "installed_permissions", return_value={"contents": "write", "metadata": "read"}),
+            patch.object(broker, "_app_jwt", return_value="app-jwt"),
+            patch.object(broker, "_request", side_effect=[
+                {"token": "temporary-token", "permissions": {"contents": "write", "metadata": "read", "actions": "write"}},
+                RuntimeError("temporary revoke outage"),
+            ]),
+        ):
+            with self.assertRaisesRegex(Exception, "unexpected permission scope"):
+                broker.mint_installation_token({"contents": "read", "metadata": "read"})
+        self.assertIn("temporary-token", broker._pending_revocations)
+        with patch.object(broker, "_request", return_value={}):
+            self.assertEqual(broker.retry_pending_revocations(), [])
+        self.assertNotIn("temporary-token", broker._pending_revocations)
+
 if __name__ == "__main__":
     unittest.main()

@@ -96,9 +96,13 @@ def record_usage(route: ModelRoute, response: Any) -> None:
     total_tokens = getattr(usage, "total_tokens", None)
     if total_tokens is None and isinstance(prompt_tokens, int) and isinstance(completion_tokens, int):
         total_tokens = prompt_tokens + completion_tokens
+    actual_model = getattr(response, "model", None)
+    if not isinstance(actual_model, str) or not actual_model.strip():
+        actual_model = route.model
     USAGE.append({
         "provider": route.provider,
-        "model": route.model,
+        "model": actual_model,
+        "configured_model": route.model,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "total_tokens": total_tokens,
@@ -117,9 +121,13 @@ def record_usage(route: ModelRoute, response: Any) -> None:
 
 def safe_error(exc: Exception) -> str:
     message = str(exc)
-    for secret_name in ("XKIRO_API_KEY", "NVIDIA_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
-        secret_value = os.environ.get(secret_name, "")
-        if secret_value:
+    for secret_name, secret_value in os.environ.items():
+        upper_name = secret_name.upper()
+        sensitive = (
+            upper_name.endswith("_API_KEY")
+            or any(marker in upper_name for marker in ("TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "SIGNING_KEY"))
+        )
+        if sensitive and len(secret_value) >= 8:
             message = message.replace(secret_value, "[REDACTED]")
     return message[:2000]
 

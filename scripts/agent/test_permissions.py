@@ -101,6 +101,17 @@ class PermissionBrokerTests(unittest.TestCase):
         with patch("permissions.time.time", return_value=grant.expires_at + 1):
             self.assertFalse(self.broker.authorize(grant, agent_id="reader", capability="repo.read"))
 
+    def test_grant_ttl_requires_integer_within_one_to_3600_seconds(self) -> None:
+        for ttl in (0, -1, 3601, 1.5, True):
+            with self.subTest(ttl=ttl), self.assertRaises(ValueError):
+                self.broker.issue(
+                    task_id="TASK_BAD_TTL",
+                    agent_id="reader",
+                    role="reader",
+                    capabilities={"repo.read"},
+                    ttl_seconds=ttl,
+                )
+
     def test_unknown_and_non_delegable_capabilities_are_rejected(self) -> None:
         with self.assertRaises(PermissionError):
             self.broker.issue(
