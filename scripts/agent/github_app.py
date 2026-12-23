@@ -289,13 +289,13 @@ class GitHubAppTokenBroker:
             raise ValueError("Unsupported GitHub HTTP method.")
         return self._request(method.upper(), path, token, payload)
 
-    def verify_repository_admin(self, token: str, repository: str) -> dict[str, Any]:
+    def verify_repository_access(self, token: str, repository: str) -> dict[str, Any]:
         result = self._request("GET", f"/repos/{repository}", token)
         if result.get("full_name", "").lower() != repository.lower():
             raise GitHubAppError("The GitHub App token did not resolve to the requested repository.")
         return {
             "repository": repository,
-            "admin": True,
+            "access_verified": True,
             "default_branch": result.get("default_branch"),
             "visibility": result.get("visibility"),
         }

@@ -404,9 +404,9 @@ def run_delegated_specialist(
         })
         raise
     finally:
-        control_plane.revoke(grant.grant_id)
+        revoked = control_plane.revoke(grant.grant_id)
         ORCHESTRATION_AUDIT.append({
-            "event": "delegation_revoked",
+            "event": "delegation_revoked" if revoked else "delegation_revocation_pending",
             "agent_id": agent_id,
             "role": role,
             "work_type": work_type,
@@ -658,13 +658,13 @@ def main() -> int:
         raise RuntimeError(str(exc)) from exc
     repository = required_env("GITHUB_REPOSITORY")
     control_plane = SupervisorControlPlane(repository)
-    access = control_plane.initialize()
-    print(
-        "GITHUB CONTROL PLANE READY — "
-        f"{access['repository']} verified with repository-admin access; "
-        "the supervisor owns the root token and specialists receive only task-scoped tokens."
-    )
     try:
+        access = control_plane.initialize()
+        print(
+            "GITHUB CONTROL PLANE READY — "
+            f"{access['repository']} access verified with the configured GitHub App permission scope; "
+            "the supervisor owns the root token and specialists receive only task-scoped tokens."
+        )
         github = GitHubOperationBroker(
             control_plane,
             allowed_branch=os.environ.get("SUPERVISOR_BRANCH", "").strip(),
@@ -698,7 +698,9 @@ def main() -> int:
                 handle.write(full_report + "\\n")
         return 0
     finally:
-        control_plane.close()
+        cleanup_warnings = control_plane.close()
+        for warning in cleanup_warnings:
+            print(f"CREDENTIAL CLEANUP WARNING — {warning}", file=sys.stderr)
 
 
 if __name__ == "__main__":
