@@ -13,7 +13,7 @@ from pathlib import Path
 
 from control_plane import SupervisorControlPlane
 from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS
-from config import ROUTES, available_model_routes, validate_task_length
+from config import ROUTES, available_model_routes, provider_secret_value, validate_task_length
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -299,7 +299,7 @@ def run_delegated_specialist(
     report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
     env = os.environ.copy()
     for key in list(env):
-        if key.endswith("_API_KEY"):
+        if key.endswith("_API_KEY") or key == "MODEL_PROVIDER_KEYS_JSON":
             env.pop(key, None)
     env.update({
         "TASK_TEXT": subtask,
@@ -352,7 +352,7 @@ def run_delegated_specialist(
         route_failures: list[str] = []
         for attempt_index, candidate_id in enumerate(candidate_ids):
             attempt_route = available_routes[candidate_id]
-            route_key_value = os.environ.get(attempt_route.secret_name, "").strip()
+            route_key_value = provider_secret_value(attempt_route.secret_name)
             if not route_key_value:
                 route_failures.append(f"{candidate_id}: missing credential {attempt_route.secret_name}")
                 print(f"MODEL FALLBACK — {candidate_id} skipped because its credential is unavailable.")
