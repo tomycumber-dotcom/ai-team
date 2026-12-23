@@ -98,14 +98,15 @@ class DynamicModelRegistryTests(unittest.TestCase):
             route = configured_model_routes()["env:openrouter:vendor/model:free"]
         self.assertEqual(route.model, "vendor/model:free")
 
-    def test_conflicting_openrouter_variable_spellings_fail_closed(self) -> None:
+    def test_openrouter_models_ignore_misspelled_legacy_variable(self) -> None:
         with patch.dict(os.environ, {
             "OPENROUTER_BASE_URL": "https://openrouter.example/v1",
-            "OPENROUTER_MODELS": "vendor/a:free",
-            "OPENROUTER_MODELS": "vendor/b:free",
+            "OPENROUTER_MODELS": "vendor/canonical:free",
+            "OPENROUTER_MODElS": "vendor/legacy:free",
         }, clear=True):
-            with self.assertRaisesRegex(ValueError, "different values"):
-                configured_model_routes()
+            routes = configured_model_routes()
+        self.assertIn("env:openrouter:vendor/canonical:free", routes)
+        self.assertNotIn("env:openrouter:vendor/legacy:free", routes)
 
     def test_incomplete_provider_configuration_fails_with_variable_names(self) -> None:
         with patch.dict(os.environ, {"GEMINI_BASE_URL": "https://gemini.example/v1"}, clear=True):
