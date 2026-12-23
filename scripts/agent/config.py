@@ -243,11 +243,24 @@ def available_model_routes(*, discover: bool = True) -> dict[str, ModelRoute]:
 
 
 def available_executable_model_routes(*, discover: bool = True) -> dict[str, ModelRoute]:
-    """Expose only credentialed routes capable of using the delegated tool interface."""
+    """Expose credentialed tool-capable routes, restricted to routes that passed live preflight when supplied."""
+    routes = available_model_routes(discover=discover)
+    health_raw = os.environ.get("MODEL_ROUTE_HEALTH_JSON", "").strip()
+    healthy_ids: set[str] | None = None
+    if health_raw:
+        try:
+            health_payload = json.loads(health_raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError("MODEL_ROUTE_HEALTH_JSON must contain a JSON array of healthy route IDs.") from exc
+        if not isinstance(health_payload, list) or not all(isinstance(item, str) and item for item in health_payload):
+            raise ValueError("MODEL_ROUTE_HEALTH_JSON must contain a JSON array of non-empty route IDs.")
+        healthy_ids = set(health_payload)
     return {
         route_id: route
-        for route_id, route in available_model_routes(discover=discover).items()
-        if route.supports_tools and provider_secret_value(route.secret_name)
+        for route_id, route in routes.items()
+        if route.supports_tools
+        and provider_secret_value(route.secret_name)
+        and (healthy_ids is None or route_id in healthy_ids)
     }
 
 

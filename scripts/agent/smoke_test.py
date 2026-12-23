@@ -1,92 +1,151 @@
-"""Low-token connectivity test; optional providers never block a usable setup."""
+"""Credential-safe live preflight for Gemini Helium and dynamic specialist routes."""
 from __future__ import annotations
 
+import json
 import os
 import sys
+from collections import defaultdict
 from typing import Any
 
 from openai import OpenAI
 
-from config import OPENROUTER_FREE, ROUTES
+from config import available_model_routes, configured_model_routes, provider_secret_value
 
 
-def probe(route: Any, tool_call: bool = False) -> bool:
-    key = os.environ.get(route.secret_name)
-    if not key:
-        print(f"SKIP | {route.provider} | {route.model} | secret {route.secret_name} is not configured")
-        return False
+def _redact(message: str, secret: str) -> str:
+    return message.replace(secret, "[REDACTED]").replace("\\n", " ")[:400]
+
+
+def probe_specialist(route: Any, secret: str) -> tuple[bool, str]:
+    """Verify an OpenAI-compatible route can return the tool call required by agents."""
     try:
-        client = OpenAI(api_key=key, base_url=route.base_url, timeout=90.0, max_retries=0)
-        if tool_call:
-            response = client.chat.completions.create(
-                model=route.model,
-                messages=[
-                    {"role": "system", "content": "Call the supplied tool exactly once."},
-                    {"role": "user", "content": "Confirm that the coding tool interface is available."},
-                ],
-                tools=[{
-                    "type": "function",
-                    "function": {
-                        "name": "confirm_tool",
-                        "description": "Confirms tool calling is available.",
-                        "parameters": {
-                            "type": "object",
-                            "properties": {"ready": {"type": "boolean"}},
-                            "required": ["ready"],
-                            "additionalProperties": False,
-                        },
+        client = OpenAI(api_key=secret, base_url=route.base_url, timeout=45.0, max_retries=0)
+        response = client.chat.completions.create(
+            model=route.model,
+            messages=[
+                {"role": "system", "content": "Call the supplied function exactly once."},
+                {"role": "user", "content": "Confirm tool-call readiness."},
+            ],
+            tools=[{
+                "type": "function",
+                "function": {
+                    "name": "confirm_tool",
+                    "description": "Return a readiness confirmation.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"ready": {"type": "boolean"}},
+                        "required": ["ready"],
+                        "additionalProperties": False,
                     },
-                }],
-                tool_choice={"type": "function", "function": {"name": "confirm_tool"}},
-                max_tokens=64,
-            )
-            calls = response.choices[0].message.tool_calls or []
-            if not any(call.function.name == "confirm_tool" for call in calls):
-                raise RuntimeError("Provider did not return the required tool call.")
-        else:
-            response = client.chat.completions.create(
-                model=route.model,
-                messages=[{"role": "user", "content": "Reply with the single word READY."}],
-                max_tokens=32,
-            )
-            if not response.choices or not response.choices[0].message:
-                raise RuntimeError("Provider returned no chat response.")
+                },
+            }],
+            tool_choice={"type": "function", "function": {"name": "confirm_tool"}},
+            max_tokens=64,
+        )
+        calls = response.choices[0].message.tool_calls or []
+        if not any(call.function.name == "confirm_tool" for call in calls):
+            return False, "Provider did not return the required confirm_tool call."
         usage = getattr(response, "usage", None)
-        total = getattr(usage, "total_tokens", None) if usage else None
-        print(f"PASS | {route.provider} | {route.model} | tokens={total if total is not None else 'not reported'}")
-        return True
+        tokens = getattr(usage, "total_tokens", None) if usage else None
+        return True, f"tool_call=PASS; tokens={tokens if tokens is not None else 'not reported'}"
     except Exception as exc:
-        message = str(exc)
-        secret_value = os.environ.get(route.secret_name, "")
-        if secret_value:
-            message = message.replace(secret_value, "[REDACTED]")
-        print(f"UNAVAILABLE | {route.provider} | {route.model} | {type(exc).__name__}: {message.replace(chr(10), ' ')[:400]}")
-        return False
+        return False, f"{type(exc).__name__}: {_redact(str(exc), secret)}"
+
+
+def probe_gemini_helium() -> tuple[bool, str]:
+    """Verify the central Gemini Helium route can use function calling, not just chat."""
+    secret = provider_secret_value("GEMINI_API_KEY")
+    if not secret:
+        return False, "GEMINI_API_KEY is not configured."
+    try:
+        from google import genai
+        from google.genai import types
+
+        declaration = types.FunctionDeclaration(
+            name="confirm_supervisor_tool",
+            description="Confirms Gemini Helium function-calling readiness.",
+            parameters={
+                "type": "OBJECT",
+                "properties": {"ready": {"type": "BOOLEAN"}},
+                "required": ["ready"],
+            },
+        )
+        client = genai.Client(api_key=secret)
+        response = client.models.generate_content(
+            model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
+            contents="Call confirm_supervisor_tool exactly once with ready=true.",
+            config=types.GenerateContentConfig(
+                tools=[types.Tool(function_declarations=[declaration])],
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+                max_output_tokens=64,
+                temperature=0,
+            ),
+        )
+        candidate = response.candidates[0].content if response.candidates else None
+        calls = [part.function_call for part in (candidate.parts or []) if getattr(part, "function_call", None)] if candidate else []
+        if not any(call.name == "confirm_supervisor_tool" for call in calls):
+            return False, "Gemini Helium did not return the required supervisor function call."
+        return True, "Gemini Helium API and function calling: PASS."
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {_redact(str(exc), secret)}"
 
 
 def main() -> int:
-    routes = [ROUTES["coder"], ROUTES["planner"], ROUTES["architect"], ROUTES["code_reviewer"], OPENROUTER_FREE]
-    seen = set()
-    results = {}
-    for route in routes:
-        identity = (route.provider, route.model)
-        if identity in seen:
-            continue
-        seen.add(identity)
-        results[route.provider] = probe(route, tool_call=(route.provider == "xKiro"))
+    gemini_ok, gemini_detail = probe_gemini_helium()
+    print(("PASS" if gemini_ok else "FAIL") + " | CENTRAL_SUPERVISOR | gemini-helium | " + gemini_detail)
 
-    # xKiro must be able to edit code with tool calls. At least one independent
-    # planning/review provider must also respond. Other providers are standby.
-    if not results.get("xKiro", False):
-        print("Required coding route xKiro is unavailable.", file=sys.stderr)
+    configured = configured_model_routes()
+    all_routes = available_model_routes(discover=True)
+    discovered_ids = [route_id for route_id in all_routes if route_id not in configured]
+    # Probe every explicitly configured route. Limit only the opportunistic OpenRouter catalogue
+    # so a large free-model directory cannot create an unbounded preflight or token bill.
+    selected_ids = list(configured)
+    discovered_limit = max(0, min(int(os.environ.get("MODEL_PREFLIGHT_DISCOVERED_LIMIT", "8")), 20))
+    selected_ids.extend(discovered_ids[:discovered_limit])
+
+    aliases: dict[tuple[str, str, str, str], list[str]] = defaultdict(list)
+    for route_id in selected_ids:
+        route = all_routes[route_id]
+        if not route.supports_tools:
+            print(f"SKIP | {route_id} | {route.provider}/{route.model} | configured supports_tools=false")
+            continue
+        secret = provider_secret_value(route.secret_name)
+        if not secret:
+            print(f"SKIP | {route_id} | {route.provider}/{route.model} | credential {route.secret_name} is unavailable")
+            continue
+        identity = (route.provider, route.model, route.base_url, route.secret_name)
+        aliases[identity].append(route_id)
+
+    healthy: list[str] = []
+    failures = 0
+    for identity, route_ids in aliases.items():
+        route = all_routes[route_ids[0]]
+        secret = provider_secret_value(route.secret_name)
+        ok, detail = probe_specialist(route, secret)
+        for route_id in route_ids:
+            print(("PASS" if ok else "UNAVAILABLE") + f" | {route_id} | {route.provider}/{route.model} | {detail}")
+            if ok:
+                healthy.append(route_id)
+        if not ok:
+            failures += len(route_ids)
+
+    # Persist only route IDs, never credential values. The orchestrator will expose only
+    # routes that passed this exact live tool-call preflight during this workflow run.
+    github_env = os.environ.get("GITHUB_ENV", "").strip()
+    if github_env:
+        with open(github_env, "a", encoding="utf-8") as handle:
+            handle.write("MODEL_ROUTE_HEALTH_JSON=" + json.dumps(sorted(set(healthy))) + "\n")
+
+    print(f"\nPREFLIGHT SUMMARY | Gemini Helium={'PASS' if gemini_ok else 'FAIL'} | healthy_specialist_routes={len(set(healthy))} | unavailable_routes={failures}")
+    if not gemini_ok:
+        print("Gemini Helium is mandatory and cannot be replaced by a specialist.", file=sys.stderr)
         return 1
-    if not any(results.get(name, False) for name in ("Gemini", "NVIDIA", "OpenRouter")):
-        print("No planning/review provider is available.", file=sys.stderr)
+    if not healthy:
+        print("No specialist route passed live tool-call verification.", file=sys.stderr)
         return 1
-    print("\nConnectivity check passed: a coder and at least one reviewer/planner are available.")
-    print("Unavailable optional providers remain on standby; no paid route is configured.")
+    print("Live model preflight passed. Failed routes are excluded from this run's dynamic registry.")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
