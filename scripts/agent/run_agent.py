@@ -96,9 +96,13 @@ def record_usage(route: ModelRoute, response: Any) -> None:
     total_tokens = getattr(usage, "total_tokens", None)
     if total_tokens is None and isinstance(prompt_tokens, int) and isinstance(completion_tokens, int):
         total_tokens = prompt_tokens + completion_tokens
+    actual_model = getattr(response, "model", None)
+    if not isinstance(actual_model, str) or not actual_model.strip():
+        actual_model = route.model
     USAGE.append({
         "provider": route.provider,
-        "model": route.model,
+        "model": actual_model,
+        "configured_model": route.model,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "total_tokens": total_tokens,
