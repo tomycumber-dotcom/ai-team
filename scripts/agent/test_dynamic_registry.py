@@ -36,7 +36,7 @@ class DynamicModelRegistryTests(unittest.TestCase):
                 "provider": "Custom Provider",
                 "base_url": "https://models.example/v1",
                 "model": "coder-v2",
-                "secret_name": "CUSTOM_PROVIDER_KEY",
+                "secret_name": "CUSTOM_PROVIDER_API_KEY",
                 "role": "Code specialist",
             }
         }
@@ -49,21 +49,39 @@ class DynamicModelRegistryTests(unittest.TestCase):
     def test_provider_secret_can_be_resolved_from_shared_secret_map(self) -> None:
         with patch.dict(
             os.environ,
-            {"MODEL_PROVIDER_KEYS_JSON": json.dumps({"CUSTOM_PROVIDER_KEY": "private-value"})},
+            {"MODEL_PROVIDER_KEYS_JSON": json.dumps({"CUSTOM_PROVIDER_API_KEY": "private-value"})},
             clear=True,
         ):
-            self.assertEqual(provider_secret_value("CUSTOM_PROVIDER_KEY"), "private-value")
+            self.assertEqual(provider_secret_value("CUSTOM_PROVIDER_API_KEY"), "private-value")
+
+    def test_custom_route_cannot_reference_supervisor_or_general_secrets(self) -> None:
+        registry = {
+            "unsafe-route": {
+                "provider": "Custom",
+                "base_url": "https://models.example/v1",
+                "model": "unsafe",
+                "secret_name": "SUPERVISOR_APP_PRIVATE_KEY",
+            }
+        }
+        with patch.dict(os.environ, {"MODEL_ROUTES_JSON": json.dumps(registry)}, clear=True):
+            with self.assertRaisesRegex(ValueError, "dedicated"):
+                configured_model_routes()
+
+    def test_provider_secret_lookup_rejects_non_api_key_names(self) -> None:
+        with patch.dict(os.environ, {"SUPERVISOR_APP_PRIVATE_KEY": "private"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "dedicated"):
+                provider_secret_value("SUPERVISOR_APP_PRIVATE_KEY")
 
     def test_direct_provider_secret_takes_precedence(self) -> None:
         with patch.dict(
             os.environ,
             {
-                "CUSTOM_PROVIDER_KEY": "direct-value",
-                "MODEL_PROVIDER_KEYS_JSON": json.dumps({"CUSTOM_PROVIDER_KEY": "mapped-value"}),
+                "CUSTOM_PROVIDER_API_KEY": "direct-value",
+                "MODEL_PROVIDER_KEYS_JSON": json.dumps({"CUSTOM_PROVIDER_API_KEY": "mapped-value"}),
             },
             clear=True,
         ):
-            self.assertEqual(provider_secret_value("CUSTOM_PROVIDER_KEY"), "direct-value")
+            self.assertEqual(provider_secret_value("CUSTOM_PROVIDER_API_KEY"), "direct-value")
 
     def test_openrouter_discovery_keeps_free_tool_capable_models(self) -> None:
         payload = {
@@ -100,7 +118,7 @@ class DynamicModelRegistryTests(unittest.TestCase):
                 "provider": "Custom",
                 "base_url": "https://models.example/v1",
                 "model": "review-v1",
-                "secret_name": "CUSTOM_KEY",
+                "secret_name": "CUSTOM_API_KEY",
             }
         }
         with patch.dict(os.environ, {"MODEL_ROUTES_JSON": json.dumps(registry)}, clear=False):
