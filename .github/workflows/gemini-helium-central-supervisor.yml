@@ -57,6 +57,7 @@ jobs:
 
   live-preflight:
     name: One-shot live Gemini Helium preflight and full supervisor E2E
+    # Final live attempt includes the corrected NVIDIA endpoint and bounded provider calls.
     # Final one-shot trigger includes bounded Gemini requests and the complete supervised smoke task.
     # Single controlled live run: preflight, signed delegation, review, acceptance, PR, and revocation.
     # One-shot live check trigger marker; do not broaden this job to ordinary pushes.
