@@ -13,7 +13,7 @@ from pathlib import Path
 
 from control_plane import SupervisorControlPlane
 from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS
-from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length
+from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length, rank_model_routes
 from acceptance_gate import FINAL_ACCEPTANCE_SCHEMA, validate_final_acceptance
 
 
@@ -399,6 +399,10 @@ def run_delegated_specialist(
                 "base_url": attempt_route.base_url,
                 "model": attempt_route.model,
                 "secret_name": attempt_route.secret_name,
+                "capabilities": list(attempt_route.capabilities),
+                "task_types": list(attempt_route.task_types),
+                "context_window": attempt_route.context_window,
+                "supports_tools": attempt_route.supports_tools,
             })
             try:
                 attempt = subprocess.run(
@@ -658,7 +662,24 @@ Use tools until the work is actually complete. Review every specialist report an
         "Do not use the direct file-writing GitHub API tool if the local specialist can make the same change; "
         "the workflow will publish the isolated branch and open the draft PR after review."
         "\\n\\nAVAILABLE MODEL ROUTES (use these exact route IDs):\\n"
-        + json.dumps({key: {"provider": value.provider, "model": value.model, "role": value.role} for key, value in route_catalog.items()}, ensure_ascii=False)[:18000]
+        + json.dumps({
+            "routes": {
+                key: {
+                    "provider": value.provider,
+                    "model": value.model,
+                    "description": value.role,
+                    "capabilities": list(value.capabilities),
+                    "task_types": list(value.task_types),
+                    "context_window": value.context_window,
+                    "supports_tools": value.supports_tools,
+                }
+                for key, value in route_catalog.items()
+            },
+            "ranked_by_work_type": {
+                work_type: rank_model_routes(work_type, route_catalog)
+                for work_type in ("implementation", "review", "testing", "inspection", "operations", "release")
+            },
+        }, ensure_ascii=False)[:24000]
     )
     history: list[Any] = [
         types.Content(role="user", parts=[types.Part.from_text(text=system)])
