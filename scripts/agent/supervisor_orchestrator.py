@@ -646,13 +646,13 @@ def main() -> int:
         raise RuntimeError(f"Task input exceeds {MAX_TASK_CHARS} characters.")
     repository = required_env("GITHUB_REPOSITORY")
     control_plane = SupervisorControlPlane(repository)
-    access = control_plane.initialize()
-    print(
-        "GITHUB CONTROL PLANE READY — "
-        f"{access['repository']} access verified with the configured GitHub App permission scope; "
-        "the supervisor owns the root token and specialists receive only task-scoped tokens."
-    )
     try:
+        access = control_plane.initialize()
+        print(
+            "GITHUB CONTROL PLANE READY — "
+            f"{access['repository']} access verified with the configured GitHub App permission scope; "
+            "the supervisor owns the root token and specialists receive only task-scoped tokens."
+        )
         github = GitHubOperationBroker(
             control_plane,
             allowed_branch=os.environ.get("SUPERVISOR_BRANCH", "").strip(),
