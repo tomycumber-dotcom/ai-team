@@ -361,8 +361,9 @@ def run_delegated_specialist(
         raise ValueError("agent_id must be a short alphanumeric identifier.")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}", role):
         raise ValueError("Gemini must provide a short descriptive specialist role label.")
-    if work_type not in {"implementation", "review", "testing", "inspection", "operations", "release"}:
-        raise ValueError("Gemini must select a valid work_type for orchestration gates.")
+    work_type = work_type.lower()
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", work_type):
+        raise ValueError("work_type must be a short alphanumeric category; custom categories are allowed.")
     available_routes = available_executable_model_routes()
     if route not in available_routes:
         raise PermissionError("Gemini selected a model route that is not currently available.")
