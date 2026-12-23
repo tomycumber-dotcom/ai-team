@@ -177,7 +177,9 @@ def discover_openrouter_free_routes(*, timeout: float = 12.0, limit: int = 80) -
         if not is_free:
             continue
         supported = item.get("supported_parameters")
-        if isinstance(supported, list) and supported and not ({"tools", "tool_choice", "function_calling"} & set(supported)):
+        # Delegated agents rely on function calling. Unknown capability metadata is
+        # not evidence of tool support, so do not expose such a model as a route.
+        if not isinstance(supported, list) or not ({"tools", "tool_choice", "function_calling"} & set(supported)):
             continue
         model_id = item["id"]
         route_id = "openrouter/" + model_id
