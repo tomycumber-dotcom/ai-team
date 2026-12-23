@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - fix/gemini-helium-workflow-preflight-20261223
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       prompt:
@@ -21,7 +24,7 @@ concurrency:
 jobs:
   runner-diagnostics:
     name: Verify central workflow runner startup
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
