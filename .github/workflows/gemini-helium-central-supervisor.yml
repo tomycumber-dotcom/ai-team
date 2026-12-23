@@ -1,6 +1,9 @@
 name: "Gemini Helium Central Supervisor"
 
 on:
+  push:
+    branches:
+      - fix/gemini-helium-workflow-preflight-20261223
   workflow_dispatch:
     inputs:
       prompt:
@@ -16,7 +19,41 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  runner-diagnostics:
+    name: Verify central workflow runner startup
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Confirm runner provisioning
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "RUNNER_OS=$RUNNER_OS"
+          echo "RUNNER_ARCH=$RUNNER_ARCH"
+          echo "GITHUB_EVENT_NAME=$GITHUB_EVENT_NAME"
+          echo "GITHUB_REF=$GITHUB_REF"
+          echo "GITHUB_SHA=$GITHUB_SHA"
+          echo "CENTRAL_WORKFLOW_RUNNER_STARTED"
+
+      - name: Checkout and validate supervisor Python sources
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile supervisor sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m compileall -q .github/scripts scripts/agent
+
   supervise:
+    if: github.event_name == 'workflow_dispatch'
     name: Plan, delegate, monitor, review, and report
     runs-on: ubuntu-latest
     timeout-minutes: 50
