@@ -293,6 +293,32 @@ def read_specialist_report(report_path: Path) -> str:
     return report
 
 
+def validate_specialist_quality_report(work_type: str, report: str, expected_sha: str) -> tuple[bool, str]:
+    """Require explicit role verdicts tied to the exact revision under review/test."""
+    if work_type == "review":
+        verdict = re.search(r"(?m)^REVIEW_VERDICT:\\s*(APPROVE|REQUEST_CHANGES)\\s*$", report)
+        reviewed_sha = re.search(r"(?m)^REVIEWED_SHA:\\s*([0-9a-f]{7,40})\\s*$", report, re.IGNORECASE)
+        if not verdict or not reviewed_sha:
+            return False, "Reviewer report is missing the required verdict or reviewed SHA."
+        if reviewed_sha.group(1).lower() != expected_sha.lower():
+            return False, "Reviewer report refers to a different HEAD SHA."
+        if verdict.group(1) != "APPROVE":
+            return False, "Independent reviewer requested changes."
+        return True, "Reviewer approved the exact current HEAD SHA."
+    if work_type == "testing":
+        verdict = re.search(r"(?m)^TEST_VERDICT:\\s*(PASS|FAIL)\\s*$", report)
+        tested_sha = re.search(r"(?m)^TESTED_SHA:\\s*([0-9a-f]{7,40})\\s*$", report, re.IGNORECASE)
+        test_passed = re.search(r"(?mi)^- test: passed(?:\\s|$)", report)
+        if not verdict or not tested_sha:
+            return False, "Testing report is missing the required verdict or tested SHA."
+        if tested_sha.group(1).lower() != expected_sha.lower():
+            return False, "Testing report refers to a different HEAD SHA."
+        if verdict.group(1) != "PASS" or not test_passed:
+            return False, "Testing report lacks a successful recorded test check."
+        return True, "Test check passed on the exact current HEAD SHA."
+    return True, "No specialized verdict contract applies to this work type."
+
+
 def run_delegated_specialist(
     control_plane: SupervisorControlPlane,
     task: str,
@@ -450,15 +476,32 @@ def run_delegated_specialist(
         if after_agent_sha != before_agent_sha:
             LAST_REVIEWED_SHA = None
             LAST_TESTED_SHA = None
-        elif work_type == "review":
+        quality_accepted, quality_reason = validate_specialist_quality_report(
+            work_type, report, after_agent_sha
+        )
+        if work_type == "review" and quality_accepted:
             LAST_REVIEWED_SHA = after_agent_sha
-        elif work_type == "testing":
+        elif work_type == "testing" and quality_accepted:
             LAST_TESTED_SHA = after_agent_sha
+        elif work_type in {"review", "testing"}:
+            if work_type == "review":
+                LAST_REVIEWED_SHA = None
+            else:
+                LAST_TESTED_SHA = None
+            ORCHESTRATION_AUDIT.append({
+                "event": "specialist_quality_rejected",
+                "agent_id": agent_id,
+                "work_type": work_type,
+                "reviewed_sha": after_agent_sha,
+                "reason": quality_reason,
+            })
         DELEGATION_COUNT += 1
         DELEGATED_WORK_TYPES.append(work_type)
         ORCHESTRATION_AUDIT.append({
             "event": "delegation_result_received",
             "status": "PENDING_SUPERVISOR_ACCEPTANCE",
+            "quality_accepted": quality_accepted,
+            "quality_reason": quality_reason,
             "agent_id": agent_id,
             "role": role,
             "work_type": work_type,
@@ -477,7 +520,9 @@ def run_delegated_specialist(
             "provider": selected_route.provider,
             "model": selected_route.model,
             "capabilities": sorted(capabilities),
-            "status": "completed",
+            "status": "report_received_pending_supervisor_acceptance",
+            "quality_accepted": quality_accepted,
+            "quality_reason": quality_reason,
             "report": report[-12000:],
             "stdout": output[-6000:],
         }
