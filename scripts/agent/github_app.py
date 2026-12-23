@@ -186,14 +186,14 @@ class GitHubAppTokenBroker:
             )
 
     def mint_installation_token(self, permissions: dict[str, str]) -> dict[str, Any]:
-        allowed = set(SUPERVISOR_APP_PERMISSIONS)
-        if not permissions or set(permissions) - allowed:
-            raise PermissionError("Requested GitHub permissions exceed the supervisor App policy.")
+        installed = self.installed_permissions()
+        if not permissions or set(permissions) - set(installed):
+            raise PermissionError("Requested GitHub permissions exceed the owner-installed App permissions.")
         for name, level in permissions.items():
             if level not in {"read", "write"}:
                 raise ValueError(f"Invalid permission level for {name}.")
-            if level == "write" and SUPERVISOR_APP_PERMISSIONS[name] != "write":
-                raise PermissionError(f"The supervisor App policy does not allow {name}:write.")
+            if not self._permission_level_satisfies(installed.get(name), level):
+                raise PermissionError(f"The owner-installed App permission does not allow {name}:{level}.")
 
         requested = dict(permissions)
         result = self._request(
