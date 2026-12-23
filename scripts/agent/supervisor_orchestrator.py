@@ -821,6 +821,40 @@ def close_control_plane_or_raise(control_plane: SupervisorControlPlane) -> None:
     })
 
 
+def generate_gemini_with_retries(
+    client: Any,
+    *,
+    model: str,
+    contents: Any,
+    config: Any,
+    stage: str,
+) -> Any:
+    """Retry transient Gemini Helium errors without transferring supervisor authority."""
+    last_error: Exception | None = None
+    for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
+        try:
+            return client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config,
+            )
+        except Exception as exc:
+            last_error = exc
+            if not is_transient_provider_error(exc):
+                raise
+            if attempt < len(GEMINI_RETRY_DELAYS):
+                delay = GEMINI_RETRY_DELAYS[attempt]
+                print(
+                    f"Gemini Helium {stage} transient failure; retrying in {delay} seconds "
+                    f"({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
+                )
+                time.sleep(delay)
+    raise RuntimeError(
+        f"Gemini Helium {stage} remained unavailable after bounded retries: "
+        f"{type(last_error).__name__}: {redact_sensitive_text(last_error)}"
+    ) from last_error
+
+
 def run_gemini_supervisor(
     task: str,
     control_plane: SupervisorControlPlane,
@@ -924,7 +958,8 @@ Use tools until the work is actually complete. Review every specialist report an
     final_review_rounds = 0
     max_final_review_rounds = 3
     while tool_calls < max_tool_calls:
-        response = client.models.generate_content(
+        response = generate_gemini_with_retries(
+            client,
             model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
             contents=history,
             config=types.GenerateContentConfig(
@@ -933,6 +968,7 @@ Use tools until the work is actually complete. Review every specialist report an
                 temperature=0.1,
                 max_output_tokens=7000,
             ),
+            stage="supervisor control loop",
         )
         candidate = response.candidates[0].content if response.candidates else None
         if candidate is None:
