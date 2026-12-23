@@ -1,4 +1,4 @@
-name: Gemini Helium Central Supervisor
+name: "Gemini Helium Central Supervisor"
 
 on:
   workflow_dispatch:
