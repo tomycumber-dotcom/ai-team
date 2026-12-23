@@ -121,9 +121,13 @@ def record_usage(route: ModelRoute, response: Any) -> None:
 
 def safe_error(exc: Exception) -> str:
     message = str(exc)
-    for secret_name in ("XKIRO_API_KEY", "NVIDIA_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
-        secret_value = os.environ.get(secret_name, "")
-        if secret_value:
+    for secret_name, secret_value in os.environ.items():
+        upper_name = secret_name.upper()
+        sensitive = (
+            upper_name.endswith("_API_KEY")
+            or any(marker in upper_name for marker in ("TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "SIGNING_KEY"))
+        )
+        if sensitive and secret_value:
             message = message.replace(secret_value, "[REDACTED]")
     return message[:2000]
 
