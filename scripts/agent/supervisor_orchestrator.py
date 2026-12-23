@@ -27,6 +27,20 @@ LAST_REVIEWED_SHA: str | None = None
 LAST_TESTED_SHA: str | None = None
 
 
+def redact_sensitive_text(value: object) -> str:
+    """Remove credential values from exception text and audit output."""
+    message = str(value)
+    for name, secret in os.environ.items():
+        upper = name.upper()
+        sensitive = (
+            upper.endswith("_API_KEY")
+            or any(marker in upper for marker in ("TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "SIGNING_KEY"))
+        )
+        if sensitive and len(secret) >= 8:
+            message = message.replace(secret, "[REDACTED]")
+    return message
+
+
 def required_env(name: str) -> str:
     value = os.environ.get(name, "").strip()
     if not value:
@@ -584,7 +598,7 @@ def run_delegated_specialist(
                 route = candidate_id
                 break
             route_failures.append(
-                f"{candidate_id}: exit={attempt.returncode if attempt is not None else -1}; {(errors or output)[-1200:]}"
+                f"{candidate_id}: exit={attempt.returncode if attempt is not None else -1}; {redact_sensitive_text((errors or output)[-1200:])}"
             )
             # Reconcile remote GitHub-API writes before deciding whether fallback is safe.
             # A worker may commit remotely and fail before returning its report; local HEAD
@@ -698,7 +712,7 @@ def run_delegated_specialist(
             "role": role,
             "work_type": work_type,
             "grant_id": grant.grant_id,
-            "error": f"{type(exc).__name__}: {str(exc)[:1000]}",
+            "error": f"{type(exc).__name__}: {redact_sensitive_text(str(exc))[:1000]}",
         })
         raise
     finally:
@@ -1062,7 +1076,7 @@ def write_failure_report(error: Exception) -> None:
         "## Task\n\n"
         + task[:8000]
         + "\n\n## Failure\n\n"
-        + f"{type(error).__name__}: {error}"[:4000]
+        + f"{type(error).__name__}: {redact_sensitive_text(error)}"[:4000]
         + "\n\n## Machine-recorded execution audit\n\n"
         + "\n".join("- " + json.dumps(item, ensure_ascii=False, sort_keys=True) for item in ORCHESTRATION_AUDIT)
         + "\n\n## Recovery\n\n"
@@ -1164,5 +1178,5 @@ if __name__ == "__main__":
             write_failure_report(exc)
         except Exception as report_error:
             print(f"Could not write failure report: {type(report_error).__name__}: {report_error}", file=sys.stderr)
-        print(f"GEMINI HELIUM SUPERVISOR FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"GEMINI HELIUM SUPERVISOR FAILED: {type(exc).__name__}: {redact_sensitive_text(exc)}", file=sys.stderr)
         raise SystemExit(1)
