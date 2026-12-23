@@ -147,6 +147,46 @@ def _split_model_list(raw: str, variable_name: str) -> list[str]:
     return values
 
 
+def _environment_route_profile(provider: str, model: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Assign conservative task-fit metadata to explicitly configured provider models.
+
+    These profiles guide routing only; every route still must pass live function-calling preflight.
+    """
+    provider_key = provider.casefold()
+    model_key = model.casefold()
+    planner = (
+        ("planning", "reasoning", "tool_calling", "structured_output"),
+        ("planning", "inspection", "research"),
+    )
+    coder = (
+        ("coding", "code_generation", "reasoning", "tool_calling", "testing", "test_analysis", "code_execution"),
+        ("implementation", "testing"),
+    )
+    reviewer = (
+        ("reasoning", "code_review", "security_review", "tool_calling", "structured_output"),
+        ("review", "security_audit", "testing"),
+    )
+    architect = (
+        ("architecture", "reasoning", "code_review", "security_review", "tool_calling", "structured_output"),
+        ("architecture", "review", "security_audit", "inspection"),
+    )
+    if provider_key == "xkiro":
+        return coder
+    if provider_key == "gemini":
+        if "hydrogen" in model_key:
+            return architect
+        if "3.8" in model_key or "3.6" in model_key:
+            return reviewer
+        return planner
+    if provider_key == "nvidia":
+        if "super-vl" in model_key:
+            return architect
+        return coder
+    # Explicit OpenRouter model lists do not carry verified task-fit metadata.
+    # Keep them tool-callable but do not overstate coding/review capabilities.
+    return (("tool_calling",), ())
+
+
 def _environment_provider_routes() -> dict[str, ModelRoute]:
     """Build provider routes from repository Actions variables on every workflow run."""
     providers = (
@@ -177,12 +217,15 @@ def _environment_provider_routes() -> dict[str, ModelRoute]:
             raise ValueError(f"{models_variable} must contain at least one model ID.")
         for model in models:
             route_id = f"env:{provider.lower()}:{model}"
+            capabilities, task_types = _environment_route_profile(provider, model)
             routes[route_id] = ModelRoute(
                 role=f"{provider} configured specialist ({model})",
                 provider=provider,
                 base_url=base_url.rstrip("/"),
                 model=model,
                 secret_name=secret_name,
+                capabilities=capabilities,
+                task_types=task_types,
             )
     return routes
 
