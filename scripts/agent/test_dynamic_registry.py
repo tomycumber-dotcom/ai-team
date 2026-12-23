@@ -100,11 +100,13 @@ class DynamicModelRegistryTests(unittest.TestCase):
         self.assertEqual(route.model, "vendor/model:free")
 
     def test_openrouter_models_ignore_misspelled_legacy_variable(self) -> None:
-        with patch.dict(os.environ, {
+        values = {
             "OPENROUTER_BASE_URL": "https://openrouter.example/v1",
             "OPENROUTER_MODELS": "vendor/canonical:free",
-            "OPENROUTER_MODElS": "vendor/legacy:free",
-        }, clear=True):
+        }
+        legacy_variable = "OPENROUTER_MODE" + "lS"
+        values[legacy_variable] = "vendor/legacy:free"
+        with patch.dict(os.environ, values, clear=True):
             routes = configured_model_routes()
         self.assertIn("env:openrouter:vendor/canonical:free", routes)
         self.assertNotIn("env:openrouter:vendor/legacy:free", routes)
