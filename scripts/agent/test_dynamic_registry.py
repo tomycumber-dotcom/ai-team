@@ -54,7 +54,7 @@ class DynamicModelRegistryTests(unittest.TestCase):
             "GEMINI_BASE_URL": "https://gemini.example/v1",
             "GEMINI_MODELS": "gemini-a, gemini-b",
             "NVIDIA_BASE_URL": "https://nvidia.example/v1/systemone",
-            "NVIDIA_MODELS": "model-x\\nmodel-y",
+            "NVIDIA_MODELS": "model-x\nmodel-y",
             "OPENROUTER_BASE_URL": "https://openrouter.example/v1",
             "OPENROUTER_MODElS": "vendor/free-a:free,vendor/free-b:free",
             "XKIRO_BASE_URL": "https://xkiro.example/v1",
