@@ -88,15 +88,6 @@ jobs:
           gh auth setup-git
           git push origin --delete "$SUPERVISOR_BRANCH" || true
 
-      - name: Preserve the execution report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gemini-helium-execution-report-${{ github.run_id }}
-          path: ${{ runner.temp }}/agent-report.md
-          if-no-files-found: warn
-          retention-days: 30
-
       - name: Mint a short-lived supervisor installation token
         id: supervisor-token
         if: env.SUPERVISOR_NO_CHANGES != 'true'
@@ -109,7 +100,8 @@ jobs:
           import os
           from scripts.agent.github_app import GitHubAppTokenBroker
           broker = GitHubAppTokenBroker.from_environment()
-          issued = broker.mint_supervisor_token()
+          # Publishing needs only contents:write and pull_requests:write.
+          issued = broker.mint_for_capabilities({"repo.write", "pull_request.create"})
           token = issued["token"]
           print(f"::add-mask::{token}")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
@@ -153,3 +145,52 @@ jobs:
         run: |
           TITLE="$(python -c 'import os; t=os.environ["TASK_TEXT"].strip().splitlines()[0]; print(("Gemini Helium: " + t)[:120])')"
           gh pr create --draft --base main --head "$SUPERVISOR_BRANCH" --title "$TITLE" --body-file "$AGENT_REPORT_PATH"
+
+      - name: Revoke the workflow publishing installation token
+        if: always() && steps.supervisor-token.outputs.token != ''
+        env:
+          PUBLISH_TOKEN: ${{ steps.supervisor-token.outputs.token }}
+          SUPERVISOR_APP_ID: ${{ secrets.SUPERVISOR_APP_ID }}
+          SUPERVISOR_APP_PRIVATE_KEY: ${{ secrets.SUPERVISOR_APP_PRIVATE_KEY }}
+          SUPERVISOR_APP_INSTALLATION_ID: ${{ secrets.SUPERVISOR_APP_INSTALLATION_ID }}
+          AGENT_REPORT_PATH: ${{ runner.temp }}/agent-report.md
+        run: |
+          python - <<'PY'
+          import os
+          from scripts.agent.github_app import GitHubAppTokenBroker
+
+          try:
+              broker = GitHubAppTokenBroker.from_environment()
+              broker.revoke_installation_token(os.environ["PUBLISH_TOKEN"])
+          except Exception as exc:
+              message = f"Workflow publishing token revocation FAILED ({type(exc).__name__})."
+              print(f"::error::{message}")
+              report_path = os.environ.get("AGENT_REPORT_PATH", "")
+              if report_path and os.path.exists(report_path):
+                  with open(report_path, "a", encoding="utf-8") as report:
+                      report.write("\n## Workflow publishing credential cleanup\n\n- Status: FAILED\n")
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as summary:
+                      summary.write("\n## Workflow publishing credential cleanup\n\n- Status: FAILED\n")
+              raise
+          else:
+              print("WORKFLOW PUBLISHING TOKEN REVOCATION VERIFIED")
+              report_path = os.environ.get("AGENT_REPORT_PATH", "")
+              if report_path and os.path.exists(report_path):
+                  with open(report_path, "a", encoding="utf-8") as report:
+                      report.write("\n## Workflow publishing credential cleanup\n\n- Status: VERIFIED\n")
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as summary:
+                      summary.write("\n## Workflow publishing credential cleanup\n\n- Status: VERIFIED\n")
+          PY
+
+      - name: Preserve the execution report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-helium-execution-report-${{ github.run_id }}
+          path: ${{ runner.temp }}/agent-report.md
+          if-no-files-found: warn
+          retention-days: 30
