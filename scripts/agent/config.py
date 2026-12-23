@@ -113,7 +113,7 @@ def _route_from_record(route_id: str, record: dict[str, Any]) -> ModelRoute:
     if not isinstance(supports_tools, bool):
         raise ValueError(f"Model route {route_id!r} supports_tools must be a boolean.")
     context_window = record.get("context_window")
-    if context_window is not None and (not isinstance(context_window, int) or context_window <= 0):
+    if context_window is not None and (not isinstance(context_window, int) or isinstance(context_window, bool) or context_window <= 0):
         raise ValueError(f"Model route {route_id!r} context_window must be a positive integer.")
     return ModelRoute(
         role=str(record.get("role") or route_id),
@@ -216,6 +216,8 @@ def discover_openrouter_free_routes(*, timeout: float = 12.0, limit: int = 80) -
             if "audio" in modalities:
                 capabilities.append("audio_input")
         context_window = item.get("context_length")
+        raw_task_types = item.get("task_types", [])
+        task_types = raw_task_types if isinstance(raw_task_types, list) else []
         discovered[route_id] = ModelRoute(
             role=str(item.get("name") or model_id),
             provider="OpenRouter",
@@ -223,7 +225,7 @@ def discover_openrouter_free_routes(*, timeout: float = 12.0, limit: int = 80) -
             model=model_id,
             secret_name="OPENROUTER_API_KEY",
             capabilities=tuple(capabilities),
-            task_types=tuple(str(value).lower() for value in item.get("task_types", []) if isinstance(value, str)),
+            task_types=tuple(str(value).lower() for value in task_types if isinstance(value, str)),
             context_window=context_window if isinstance(context_window, int) and context_window > 0 else None,
             supports_tools=True,
         )
