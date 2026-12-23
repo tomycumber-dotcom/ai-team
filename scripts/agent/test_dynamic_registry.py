@@ -49,6 +49,77 @@ class DynamicModelRegistryTests(unittest.TestCase):
         self.assertEqual(routes["custom-coder"].provider, "Custom Provider")
         self.assertEqual(routes["custom-coder"].model, "coder-v2")
 
+    def test_repository_provider_variables_build_dynamic_routes(self) -> None:
+        values = {
+            "GEMINI_BASE_URL": "https://gemini.example/v1",
+            "GEMINI_MODELS": "gemini-a, gemini-b",
+            "NVIDIA_BASE_URL": "https://nvidia.example/v1/systemone",
+            "NVIDIA_MODELS": "model-x\\nmodel-y",
+            "OPENROUTER_BASE_URL": "https://openrouter.example/v1",
+            "OPENROUTER_MODElS": "vendor/free-a:free,vendor/free-b:free",
+            "XKIRO_BASE_URL": "https://xkiro.example/v1",
+            "XKIRO_QWEN3_CODE_PLUS": "qwen/coder-plus:free",
+        }
+        with patch.dict(os.environ, values, clear=True):
+            routes = configured_model_routes()
+        expected = {
+            "env:gemini:gemini-a", "env:gemini:gemini-b",
+            "env:nvidia:model-x", "env:nvidia:model-y",
+            "env:openrouter:vendor/free-a:free", "env:openrouter:vendor/free-b:free",
+            "env:xkiro:qwen/coder-plus:free",
+        }
+        self.assertTrue(expected.issubset(routes))
+        self.assertEqual(routes["env:nvidia:model-x"].base_url, "https://nvidia.example/v1/systemone")
+        self.assertEqual(routes["env:gemini:gemini-a"].secret_name, "GEMINI_API_KEY")
+        self.assertNotIn("planner", routes)
+        self.assertNotIn("coder", routes)
+
+    def test_provider_model_list_is_authoritative_and_supports_future_updates(self) -> None:
+        with patch.dict(os.environ, {
+            "GEMINI_BASE_URL": "https://gemini.example/v1",
+            "GEMINI_MODELS": "new-model-a,new-model-b",
+        }, clear=True):
+            first = configured_model_routes()
+        self.assertIn("env:gemini:new-model-a", first)
+        self.assertNotIn("env:gemini:new-model-c", first)
+        with patch.dict(os.environ, {
+            "GEMINI_BASE_URL": "https://gemini.example/v1",
+            "GEMINI_MODELS": "new-model-c",
+        }, clear=True):
+            second = configured_model_routes()
+        self.assertIn("env:gemini:new-model-c", second)
+        self.assertNotIn("env:gemini:new-model-a", second)
+
+    def test_openrouter_models_accept_existing_mixed_case_variable_name(self) -> None:
+        with patch.dict(os.environ, {
+            "OPENROUTER_BASE_URL": "https://openrouter.example/v1",
+            "OPENROUTER_MODElS": "vendor/model:free",
+        }, clear=True):
+            route = configured_model_routes()["env:openrouter:vendor/model:free"]
+        self.assertEqual(route.model, "vendor/model:free")
+
+    def test_conflicting_openrouter_variable_spellings_fail_closed(self) -> None:
+        with patch.dict(os.environ, {
+            "OPENROUTER_BASE_URL": "https://openrouter.example/v1",
+            "OPENROUTER_MODElS": "vendor/a:free",
+            "OPENROUTER_MODELS": "vendor/b:free",
+        }, clear=True):
+            with self.assertRaisesRegex(ValueError, "different values"):
+                configured_model_routes()
+
+    def test_incomplete_provider_configuration_fails_with_variable_names(self) -> None:
+        with patch.dict(os.environ, {"GEMINI_BASE_URL": "https://gemini.example/v1"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "GEMINI_BASE_URL and GEMINI_MODELS"):
+                configured_model_routes()
+
+    def test_provider_base_url_requires_https(self) -> None:
+        with patch.dict(os.environ, {
+            "XKIRO_BASE_URL": "http://xkiro.example/v1",
+            "XKIRO_QWEN3_CODE_PLUS": "qwen/coder-plus",
+        }, clear=True):
+            with self.assertRaisesRegex(ValueError, "HTTPS"):
+                configured_model_routes()
+
     def test_provider_secret_can_be_resolved_from_shared_secret_map(self) -> None:
         with patch.dict(
             os.environ,
