@@ -40,6 +40,13 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 orchestrator.build_plan("Inspect the repository.")
         gemini.assert_called_once()
 
+    def test_function_response_uses_supported_user_role(self):
+        content = orchestrator.build_function_response_content(
+            types, "read_repository_file", {"content": "ok"}
+        )
+        self.assertEqual(content.role, "user")
+        self.assertEqual(content.parts[0].function_response.name, "read_repository_file")
+
     def test_gemini_function_tool_catalogue_is_valid_google_genai_schema(self):
         declarations = [*TOOL_DECLARATIONS, orchestrator.DELEGATE_DECLARATION]
         orchestrator.validate_gemini_tool_declarations(declarations)
