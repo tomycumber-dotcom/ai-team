@@ -13,7 +13,7 @@ from pathlib import Path
 
 from control_plane import SupervisorControlPlane
 from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS, safe_repo_path
-from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length, rank_model_routes
+from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length, rank_model_routes, route_supports_work_type
 from acceptance_gate import FINAL_ACCEPTANCE_SCHEMA, validate_final_acceptance
 
 
@@ -384,15 +384,20 @@ def run_delegated_specialist(
     fallback_ids = arguments.get("fallback_routes", [])
     if not isinstance(fallback_ids, list) or not all(isinstance(item, str) for item in fallback_ids):
         raise ValueError("fallback_routes must be a list of route IDs.")
-    candidate_ids = list(dict.fromkeys([route, *fallback_ids]))[:4]
-    for candidate_id in candidate_ids:
-        if candidate_id not in available_routes:
-            raise PermissionError(f"Gemini selected an unavailable fallback route: {candidate_id}")
     if not subtask or len(subtask) > 6000:
         raise ValueError("A bounded specialist task of 1–6000 characters is required.")
-    if not isinstance(raw_capabilities, list) or not all(isinstance(item, str) for item in raw_capabilities):
-        raise ValueError("capabilities must be a list of strings.")
+    if not isinstance(raw_capabilities, list) or not all(isinstance(item, str) and item.strip() for item in raw_capabilities):
+        raise ValueError("capabilities must be a list of non-empty strings.")
     capabilities = set(raw_capabilities)
+    candidate_ids = list(dict.fromkeys([route, *fallback_ids]))[:4]
+    for candidate_id in candidate_ids:
+        candidate = available_routes.get(candidate_id)
+        if candidate is None:
+            raise PermissionError(f"Gemini selected an unavailable fallback route: {candidate_id}")
+        if not route_supports_work_type(candidate, work_type):
+            raise PermissionError(
+                f"Model route {candidate_id} does not support tools and the capabilities required for {work_type}."
+            )
     ttl = max(1, min(int(arguments.get("ttl_seconds", 1800)), 3600))
     synchronize_task_branch(control_plane, agent_id + "-pre")
     before_agent_sha = current_head_sha()
