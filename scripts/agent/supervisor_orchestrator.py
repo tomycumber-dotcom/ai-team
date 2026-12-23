@@ -435,49 +435,49 @@ def run_delegated_specialist(
         capabilities=capabilities,
         ttl_seconds=max(1, min(ttl, 3600)),
     )
-    report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
-    env = specialist_environment()
-    env.update({
-        "TASK_TEXT": subtask,
-        "TASK_AGENT_ID": agent_id,
-        "TASK_GRANT_JSON": json.dumps(grant.to_wire()),
-        "PERMISSION_VERIFY_KEY": control_plane.permissions.public_key,
-        "DELEGATED_GITHUB_TOKEN": control_plane.delegated_token(grant.grant_id),
-        "AGENT_ROLE": role,
-        "AGENT_WORK_TYPE": work_type,
-        "DELEGATED_SPECIALIST_MODE": "true",
-        "SUPERVISOR_PLAN": json.dumps({
-            "objective": subtask[:500],
-            "task_type": (
-                "inspection" if work_type in {"review", "inspection", "operations"}
-                else "testing" if work_type == "testing"
-                else "implementation"
-            ),
-            "implementation_plan": ["Execute only the assigned subtask."],
-            "acceptance_criteria": ["Report actual results and changed files."],
-            "likely_files": [],
-            "delegation": [],
-            "risks_and_gates": ["Capabilities are limited to the signed task grant."],
-        }),
-        "AGENT_REPORT_PATH": str(report_path),
-        "GITHUB_REPOSITORY": control_plane.repository,
-    })
-    runner = ROOT / "scripts" / "agent" / "run_agent.py"
-    ORCHESTRATION_AUDIT.append({
-        "event": "delegation_issued",
-        "agent_id": agent_id,
-        "role": role,
-        "work_type": work_type,
-        "route": route,
-        "provider": selected_route.provider,
-        "model": selected_route.model,
-        "capabilities": sorted(capabilities),
-        "grant_id": grant.grant_id,
-        "expires_at": grant.expires_at,
-    })
-    print(f"DELEGATION STARTED — agent={agent_id}, role={role}, work_type={work_type}, primary={selected_route.provider}/{selected_route.model}, capabilities={sorted(capabilities)}")
     try:
-        result = None
+        report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
+        env = specialist_environment()
+        env.update({
+            "TASK_TEXT": subtask,
+            "TASK_AGENT_ID": agent_id,
+            "TASK_GRANT_JSON": json.dumps(grant.to_wire()),
+            "PERMISSION_VERIFY_KEY": control_plane.permissions.public_key,
+            "DELEGATED_GITHUB_TOKEN": control_plane.delegated_token(grant.grant_id),
+            "AGENT_ROLE": role,
+            "AGENT_WORK_TYPE": work_type,
+            "DELEGATED_SPECIALIST_MODE": "true",
+            "SUPERVISOR_PLAN": json.dumps({
+                "objective": subtask[:500],
+                "task_type": (
+                    "inspection" if work_type in {"review", "inspection", "operations"}
+                    else "testing" if work_type == "testing"
+                    else "implementation"
+                ),
+                "implementation_plan": ["Execute only the assigned subtask."],
+                "acceptance_criteria": ["Report actual results and changed files."],
+                "likely_files": [],
+                "delegation": [],
+                "risks_and_gates": ["Capabilities are limited to the signed task grant."],
+            }),
+            "AGENT_REPORT_PATH": str(report_path),
+            "GITHUB_REPOSITORY": control_plane.repository,
+        })
+        runner = ROOT / "scripts" / "agent" / "run_agent.py"
+        ORCHESTRATION_AUDIT.append({
+            "event": "delegation_issued",
+            "agent_id": agent_id,
+            "role": role,
+            "work_type": work_type,
+            "route": route,
+            "provider": selected_route.provider,
+            "model": selected_route.model,
+            "capabilities": sorted(capabilities),
+            "grant_id": grant.grant_id,
+            "expires_at": grant.expires_at,
+        })
+        print(f"DELEGATION STARTED — agent={agent_id}, role={role}, work_type={work_type}, primary={selected_route.provider}/{selected_route.model}, capabilities={sorted(capabilities)}")
+lt = None
         route_failures: list[str] = []
         for attempt_index, candidate_id in enumerate(candidate_ids):
             attempt_route = available_routes[candidate_id]
