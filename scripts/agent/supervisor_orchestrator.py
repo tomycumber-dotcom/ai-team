@@ -144,8 +144,12 @@ def validate_plan(raw: str, source: str) -> str:
 
 def build_plan_with_gemini(task: str) -> str:
     from google import genai
+    from google.genai import types
 
-    client = genai.Client(api_key=required_env("GEMINI_API_KEY"))
+    client = genai.Client(
+        api_key=required_env("GEMINI_API_KEY"),
+        http_options=types.HttpOptions(timeout=120000),
+    )
     response = client.models.generate_content(
         model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
         contents=plan_prompt(task),
@@ -844,7 +848,10 @@ def run_gemini_supervisor(
             for item in declarations
         ]
     )
-    client = genai.Client(api_key=required_env("GEMINI_API_KEY"))
+    client = genai.Client(
+        api_key=required_env("GEMINI_API_KEY"),
+        http_options=types.HttpOptions(timeout=120000),
+    )
     branch = os.environ.get("SUPERVISOR_BRANCH", "supervisor/task-branch")
     plan = build_plan(task)
     system = f"""You are GEMINI HELIUM — the lead engineer, architect, execution manager, and central supervisor of the LINGUA LEARNING repository.
