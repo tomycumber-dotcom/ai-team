@@ -10,6 +10,38 @@ from github_tools import TOOL_DECLARATIONS
 
 
 class SupervisorAuthorityTests(unittest.TestCase):
+    def test_specialist_environment_excludes_supervisor_and_provider_credentials(self):
+        parent = {
+            "GEMINI_API_KEY": "gemini-secret",
+            "NVIDIA_API_KEY": "nvidia-secret",
+            "MODEL_PROVIDER_KEYS_JSON": "{secret-map}",
+            "SUPERVISOR_APP_ID": "app-id",
+            "SUPERVISOR_APP_PRIVATE_KEY": "private-key",
+            "SUPERVISOR_APP_INSTALLATION_ID": "installation-id",
+            "GITHUB_APP_PRIVATE_KEY": "legacy-private-key",
+            "PERMISSION_SIGNING_KEY": "signing-key",
+            "GITHUB_TOKEN": "root-token",
+            "GH_TOKEN": "root-gh-token",
+            "ACTIONS_RUNTIME_TOKEN": "runtime-token",
+            "DELEGATED_GITHUB_TOKEN": "stale-delegated-token",
+            "TASK_GRANT_JSON": "stale-grant",
+            "GITHUB_REPOSITORY": "owner/repo",
+            "SUPERVISOR_BRANCH": "task-branch",
+            "SAFE_SETTING": "kept",
+        }
+        child = orchestrator.specialist_environment(parent)
+        for name in (
+            "GEMINI_API_KEY", "NVIDIA_API_KEY", "MODEL_PROVIDER_KEYS_JSON",
+            "SUPERVISOR_APP_ID", "SUPERVISOR_APP_PRIVATE_KEY",
+            "SUPERVISOR_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY",
+            "PERMISSION_SIGNING_KEY", "GITHUB_TOKEN", "GH_TOKEN",
+            "ACTIONS_RUNTIME_TOKEN", "DELEGATED_GITHUB_TOKEN", "TASK_GRANT_JSON",
+        ):
+            self.assertNotIn(name, child)
+        self.assertEqual(child["GITHUB_REPOSITORY"], "owner/repo")
+        self.assertEqual(child["SUPERVISOR_BRANCH"], "task-branch")
+        self.assertEqual(child["SAFE_SETTING"], "kept")
+
     def test_gemini_helium_success_is_accepted(self):
         with patch.object(orchestrator, "build_plan_with_gemini", return_value='{"objective":"ok"}') as gemini:
             result = orchestrator.build_plan("Inspect the repository.")
