@@ -90,7 +90,7 @@ class SupervisorSafetyTests(unittest.TestCase):
             ".github/scripts/supervisor.py",
             ".github/scripts/test_supervisor.py",
             ".ai/SUPERVISOR_RULES.md",
-            ".github/workflows/gemini-supervisor.yml",
+            ".github/workflows/gemini-helium-central-supervisor.yml",
         ):
             with self.subTest(path=path):
                 with self.assertRaises(SupervisorError):
