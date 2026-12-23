@@ -30,6 +30,28 @@ class GitHubAppEnvironmentTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             GitHubAppTokenBroker.from_environment()
 
+    @patch.dict(
+        os.environ,
+        {
+            "SUPERVISOR_APP_ID": "123456",
+            "SUPERVISOR_APP_PRIVATE_KEY": "-----BEGIN PRIVATE KEY-----\\nexample\\n-----END PRIVATE KEY-----",
+            "SUPERVISOR_APP_INSTALLATION_ID": "987654",
+        },
+        clear=True,
+    )
+    def test_repository_access_check_does_not_claim_user_admin_role(self):
+        broker = GitHubAppTokenBroker.from_environment()
+        with patch.object(broker, "_request", return_value={
+            "full_name": "owner/repo",
+            "default_branch": "main",
+            "visibility": "private",
+        }) as request:
+            result = broker.verify_repository_access("installation-token", "owner/repo")
+        self.assertTrue(result["access_verified"])
+        self.assertNotIn("admin", result)
+        self.assertEqual(result["default_branch"], "main")
+        request.assert_called_once_with("GET", "/repos/owner/repo", "installation-token")
+
 
 if __name__ == "__main__":
     unittest.main()
