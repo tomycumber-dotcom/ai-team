@@ -31,7 +31,7 @@ jobs:
 
       - name: Test configured free model routes
         env:
-          GEMINI_MODEL: ${{ vars.GEMINI_SUPERVISOR_MODEL || 'gemini-helium' }}
+          GEMINI_MODEL: gemini-helium
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
