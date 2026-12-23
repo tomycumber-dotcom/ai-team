@@ -415,6 +415,32 @@ def run_delegated_specialist(
         })
 
 
+def validate_gemini_tool_declarations(declarations: list[dict[str, object]]) -> None:
+    """Reject malformed Gemini function schemas before making a provider request."""
+    seen_names: set[str] = set()
+    for declaration in declarations:
+        name = declaration.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Every Gemini tool declaration must have a non-empty name.")
+        if name in seen_names:
+            raise ValueError(f"Duplicate Gemini tool declaration: {name}.")
+        seen_names.add(name)
+        parameters = declaration.get("parameters")
+        if not isinstance(parameters, dict):
+            raise ValueError(f"Gemini tool '{name}' must define an object parameters schema.")
+        properties = parameters.get("properties", {})
+        required = parameters.get("required", [])
+        if not isinstance(properties, dict):
+            raise ValueError(f"Gemini tool '{name}' parameters.properties must be an object.")
+        if not isinstance(required, list) or not all(isinstance(item, str) for item in required):
+            raise ValueError(f"Gemini tool '{name}' parameters.required must be a list of strings.")
+        undefined = sorted(set(required) - set(properties))
+        if undefined:
+            raise ValueError(
+                f"Gemini tool '{name}' requires undefined parameter(s): {', '.join(undefined)}."
+            )
+
+
 def run_gemini_supervisor(
     task: str,
     control_plane: SupervisorControlPlane,
@@ -424,8 +450,8 @@ def run_gemini_supervisor(
     from google import genai
     from google.genai import types
 
-    client = genai.Client(api_key=required_env("GEMINI_API_KEY"))
     declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
+    validate_gemini_tool_declarations(declarations)
     tool = types.Tool(
         function_declarations=[
             types.FunctionDeclaration(
@@ -436,6 +462,7 @@ def run_gemini_supervisor(
             for item in declarations
         ]
     )
+    client = genai.Client(api_key=required_env("GEMINI_API_KEY"))
     branch = os.environ.get("SUPERVISOR_BRANCH", "supervisor/task-branch")
     system = f"""You are GEMINI HELIUM — the lead engineer, architect, execution manager, and central supervisor of the LINGUA LEARNING repository.
 
