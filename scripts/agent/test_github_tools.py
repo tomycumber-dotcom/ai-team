@@ -68,6 +68,77 @@ class GitHubToolSafetyTests(unittest.TestCase):
                 "path": "src/a.py", "branch": "other/branch", "content": "x", "message": "x"
             })
 
+    def test_ruleset_listing_reports_plan_restriction_as_unavailable(self):
+        broker = GitHubOperationBroker(
+            repository="owner/repo",
+            token="scoped-token",
+            granted_capabilities={"repository.settings.read"},
+            allowed_branch="supervisor/test",
+        )
+        with patch.object(
+            broker,
+            "_call",
+            side_effect=RuntimeError(
+                'GitHub API returned HTTP 403: {"message":"Upgrade to GitHub Pro '
+                'or make this repository public to enable this feature.",'
+                '"documentation_url":"https://docs.github.com/rest/repos/rules#get-all-repository-rulesets"}'
+            ),
+        ):
+            result = broker.execute("list_repository_rulesets", {})
+        self.assertEqual(result["availability"], "unavailable")
+        self.assertEqual(result["verification"], "NOT VERIFIED")
+        self.assertEqual(result["reason"], "github_plan_restriction")
+        self.assertEqual(result["rulesets"], [])
+
+    def test_single_ruleset_read_reports_plan_restriction_as_unavailable(self):
+        broker = GitHubOperationBroker(
+            repository="owner/repo",
+            token="scoped-token",
+            granted_capabilities={"repository.settings.read"},
+            allowed_branch="supervisor/test",
+        )
+        with patch.object(
+            broker,
+            "_call",
+            side_effect=RuntimeError(
+                "HTTP 403: Upgrade to GitHub Pro to enable repository rulesets."
+            ),
+        ):
+            result = broker.execute("read_repository_ruleset", {"ruleset_id": 123})
+        self.assertEqual(result["availability"], "unavailable")
+        self.assertEqual(result["verification"], "NOT VERIFIED")
+        self.assertEqual(result["ruleset_id"], 123)
+
+    def test_ruleset_permission_denial_is_not_silently_downgraded(self):
+        broker = GitHubOperationBroker(
+            repository="owner/repo",
+            token="scoped-token",
+            granted_capabilities={"repository.settings.read"},
+            allowed_branch="supervisor/test",
+        )
+        with patch.object(
+            broker,
+            "_call",
+            side_effect=RuntimeError("GitHub API returned HTTP 403: Resource not accessible by integration"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Resource not accessible by integration"):
+                broker.execute("list_repository_rulesets", {})
+
+    def test_ruleset_not_found_is_not_misclassified_as_plan_restriction(self):
+        broker = GitHubOperationBroker(
+            repository="owner/repo",
+            token="scoped-token",
+            granted_capabilities={"repository.settings.read"},
+            allowed_branch="supervisor/test",
+        )
+        with patch.object(
+            broker,
+            "_call",
+            side_effect=RuntimeError("GitHub API returned HTTP 404: Not Found"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "HTTP 404"):
+                broker.execute("list_repository_rulesets", {})
+
     def test_repository_owner_cannot_be_removed_as_collaborator(self):
         broker = GitHubOperationBroker(
             repository="owner/repo",
