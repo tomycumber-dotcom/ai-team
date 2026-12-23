@@ -13,11 +13,10 @@ from pathlib import Path
 
 from control_plane import SupervisorControlPlane
 from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS
-from config import ROUTES
+from config import MAX_TASK_CHARS, ROUTES, validate_task_length
 
 
 ROOT = Path(__file__).resolve().parents[2]
-MAX_TASK_CHARS = 8000
 MAX_PLAN_CHARS = 20000
 ORCHESTRATION_AUDIT: list[dict[str, object]] = []
 DELEGATION_COUNT = 0
@@ -441,6 +440,15 @@ def validate_gemini_tool_declarations(declarations: list[dict[str, object]]) -> 
             )
 
 
+
+def build_function_response_content(types_module, name: str, result: object):
+    """Build a Gemini function response using a supported conversation role."""
+    return types_module.Content(
+        role="user",
+        parts=[types_module.Part.from_function_response(name=name, response={"result": result})],
+    )
+
+
 def run_gemini_supervisor(
     task: str,
     control_plane: SupervisorControlPlane,
@@ -607,10 +615,7 @@ Use tools until the work is actually complete. Then return a concise but detaile
                     "error": f"{type(exc).__name__}: {str(exc)[:1000]}",
                 })
                 result = {"error": f"{type(exc).__name__}: {str(exc)[:3000]}"}
-            history.append(types.Content(
-                role="tool",
-                parts=[types.Part.from_function_response(name=name, response={"result": result})],
-            ))
+            history.append(build_function_response_content(types, name, result))
     raise RuntimeError(f"Gemini Helium exceeded the {max_tool_calls}-call orchestration limit without completing the task.")
 
 
@@ -642,8 +647,10 @@ def write_failure_report(error: Exception) -> None:
 
 def main() -> int:
     task = required_env("TASK_TEXT")
-    if len(task) > MAX_TASK_CHARS:
-        raise RuntimeError(f"Task input exceeds {MAX_TASK_CHARS} characters.")
+    try:
+        validate_task_length(task)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
     repository = required_env("GITHUB_REPOSITORY")
     control_plane = SupervisorControlPlane(repository)
     access = control_plane.initialize()
