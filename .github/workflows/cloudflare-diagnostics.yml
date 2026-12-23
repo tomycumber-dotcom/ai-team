@@ -62,7 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           response_file="$RUNNER_TEMP/cf-account.json"
-          http_code="$(curl --silent --show-error --output "$response_file" --write-out '%{http_code}' \
+          http_code="$(curl --silent --show-error --connect-timeout 10 --max-time 30 --output "$response_file" --write-out '%{http_code}' \
             --request GET "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID" \
             --header "Authorization: Bearer $CF_API_TOKEN" \
             --header "Content-Type: application/json")"
