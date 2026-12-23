@@ -75,3 +75,13 @@ MAX_PROVIDER_TOKENS_PER_RUN = {
     "NVIDIA": 60_000,
     "OpenRouter": 60_000,
 }
+
+
+# Shared limit for manually dispatched tasks. Keep this high enough for full audits,
+# while bounding prompt size before provider calls and specialist delegation.
+MAX_TASK_CHARS = 24_000
+
+
+def validate_task_length(task: str, label: str = "Task input") -> None:
+    if len(task) > MAX_TASK_CHARS:
+        raise ValueError(f"{label} exceeds the {MAX_TASK_CHARS:,}-character limit.")
