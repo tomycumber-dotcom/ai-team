@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from github_tools import GitHubOperationBroker, openai_tool_declarations, safe_repo_path
 
