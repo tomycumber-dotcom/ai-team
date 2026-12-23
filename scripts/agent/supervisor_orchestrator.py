@@ -281,6 +281,16 @@ def specialist_environment(parent: dict[str, str] | None = None) -> dict[str, st
     }
 
 
+def read_specialist_report(report_path: Path) -> str:
+    """A zero exit code is not completion unless the specialist produced a non-empty report."""
+    if not report_path.is_file():
+        raise RuntimeError("Specialist exited successfully without producing its required execution report.")
+    report = report_path.read_text(encoding="utf-8")
+    if not report.strip():
+        raise RuntimeError("Specialist produced an empty execution report; delegation is incomplete.")
+    return report
+
+
 def run_delegated_specialist(
     control_plane: SupervisorControlPlane,
     task: str,
@@ -428,7 +438,7 @@ def run_delegated_specialist(
             print(output)
         if errors:
             print(errors, file=sys.stderr)
-        report = report_path.read_text(encoding="utf-8") if report_path.exists() else ""
+        report = read_specialist_report(report_path)
         synchronize_task_branch(control_plane, agent_id)
         after_agent_sha = current_head_sha()
         if after_agent_sha != before_agent_sha:
