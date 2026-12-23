@@ -27,7 +27,7 @@ class SupervisorControlPlane:
         self.repository_access: dict[str, Any] | None = None
 
     def initialize(self) -> dict[str, Any]:
-        """Mint the supervisor's maximum configured App token and verify effective admin."""
+        """Mint the supervisor's maximum configured App token and verify repository access and the effective App permission scope."""
         issued = self.github.mint_supervisor_token()
         self.supervisor_token = issued["token"]
         required = dict(SUPERVISOR_APP_PERMISSIONS)
@@ -44,7 +44,7 @@ class SupervisorControlPlane:
                 + ", ".join(missing)
             )
         try:
-            self.repository_access = self.github.verify_repository_admin(
+            self.repository_access = self.github.verify_repository_access(
                 self.supervisor_token, self.repository
             )
         except Exception:
@@ -98,17 +98,37 @@ class SupervisorControlPlane:
             raise PermissionError("No GitHub installation token is available for this grant.")
         return delegation.github_token
 
-    def revoke(self, grant_id: str) -> None:
-        delegation = self._delegations.pop(grant_id, None)
+    def revoke(self, grant_id: str) -> bool:
+        """Revoke a grant and its GitHub token; retain failed token revocations for retry."""
+        delegation = self._delegations.get(grant_id)
         if delegation is None:
-            return
+            return True
         self.permissions.revoke(delegation.grant)
         if delegation.github_token:
-            self.github.revoke_installation_token(delegation.github_token)
+            try:
+                self.github.revoke_installation_token(delegation.github_token)
+            except Exception as exc:
+                self.permissions.audit.append({
+                    "event": "github_token_revocation_failed",
+                    "grant_id": grant_id,
+                    "agent_id": delegation.grant.agent_id,
+                    "error_type": type(exc).__name__,
+                })
+                return False
+        self._delegations.pop(grant_id, None)
+        return True
 
-    def close(self) -> None:
+    def close(self) -> list[str]:
+        """Attempt every cleanup even if one token revocation fails; return safe warnings."""
+        errors: list[str] = []
         for grant_id in list(self._delegations):
-            self.revoke(grant_id)
+            if not self.revoke(grant_id):
+                errors.append(f"Delegated token revocation pending retry for grant {grant_id}.")
         if self.supervisor_token:
-            self.github.revoke_installation_token(self.supervisor_token)
-            self.supervisor_token = None
+            try:
+                self.github.revoke_installation_token(self.supervisor_token)
+            except Exception as exc:
+                errors.append(f"Supervisor token revocation failed ({type(exc).__name__}).")
+            else:
+                self.supervisor_token = None
+        return errors
