@@ -187,6 +187,17 @@ def current_head_sha() -> str:
     return result.stdout.strip()
 
 
+def reconcile_failed_specialist_attempt(
+    control_plane: SupervisorControlPlane,
+    agent_id: str,
+    before_sha: str,
+) -> tuple[str, bool]:
+    """Fetch remote worker commits before deciding whether model fallback is safe."""
+    synchronize_task_branch(control_plane, agent_id)
+    after_sha = current_head_sha()
+    return after_sha, after_sha != before_sha or bool(repository_changed_files())
+
+
 def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str) -> None:
     """Commit trusted local edits and rebase them with any scoped GitHub API branch writes."""
     branch = os.environ.get("SUPERVISOR_BRANCH", "").strip()
@@ -483,9 +494,10 @@ def run_delegated_specialist(
             # Reconcile remote GitHub-API writes before deciding whether fallback is safe.
             # A worker may commit remotely and fail before returning its report; local HEAD
             # alone cannot detect that partial work.
-            synchronize_task_branch(control_plane, agent_id + "-" + candidate_id + "-failed")
-            failed_attempt_sha = current_head_sha()
-            if failed_attempt_sha != before_agent_sha or repository_changed_files():
+            failed_attempt_sha, failed_attempt_changed = reconcile_failed_specialist_attempt(
+                control_plane, agent_id + "-" + candidate_id + "-failed", before_agent_sha
+            )
+            if failed_attempt_changed:
                 ORCHESTRATION_AUDIT.append({
                     "event": "fallback_blocked_after_partial_remote_or_local_changes",
                     "agent_id": agent_id,
