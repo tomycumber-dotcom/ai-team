@@ -13,7 +13,7 @@ from pathlib import Path
 
 from control_plane import SupervisorControlPlane
 from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS
-from config import ROUTES, validate_task_length
+from config import ROUTES, available_model_routes, validate_task_length
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -161,8 +161,9 @@ DELEGATE_DECLARATION = {
         "type": "OBJECT",
         "properties": {
             "agent_id": {"type": "STRING"},
-            "role": {"type": "STRING", "enum": ["coder", "reviewer", "tester", "reader", "release_assistant"]},
-            "route": {"type": "STRING", "enum": sorted(ROUTES.keys())},
+            "role": {"type": "STRING"},
+            "route": {"type": "STRING", "description": "Any currently available route ID from the dynamic model registry."},
+            "fallback_routes": {"type": "ARRAY", "items": {"type": "STRING"}},
             "task": {"type": "STRING"},
             "capabilities": {"type": "ARRAY", "items": {"type": "STRING"}},
             "ttl_seconds": {"type": "INTEGER"},
@@ -268,9 +269,11 @@ def run_delegated_specialist(
         raise ValueError("Gemini must provide a short descriptive specialist role label.")
     if work_type not in {"implementation", "review", "testing", "inspection", "operations", "release"}:
         raise ValueError("Gemini must select a valid work_type for orchestration gates.")
-    if route not in ROUTES:
-        raise PermissionError("Gemini selected a model route that is not configured.")
-    route_secret = ROUTES[route].secret_name
+    available_routes = available_model_routes()
+    if route not in available_routes:
+        raise PermissionError("Gemini selected a model route that is not currently available.")
+    selected_route = available_routes[route]
+    route_secret = selected_route.secret_name
     route_secret_value = os.environ.get(route_secret, "").strip()
     if not route_secret_value:
         raise RuntimeError(f"Provider secret {route_secret} is not configured for route {route}.")
@@ -303,6 +306,13 @@ def run_delegated_specialist(
         "PERMISSION_VERIFY_KEY": control_plane.permissions.public_key,
         "DELEGATED_GITHUB_TOKEN": control_plane.delegated_token(grant.grant_id),
         "AGENT_ROUTE": route,
+        "AGENT_ROUTE_JSON": json.dumps({
+            "role": selected_route.role,
+            "provider": selected_route.provider,
+            "base_url": selected_route.base_url,
+            "model": selected_route.model,
+            "secret_name": selected_route.secret_name,
+        }),
         "AGENT_ROLE": role,
         "AGENT_WORK_TYPE": work_type,
         "DELEGATED_SPECIALIST_MODE": "true",
@@ -336,13 +346,13 @@ def run_delegated_specialist(
         "role": role,
         "work_type": work_type,
         "route": route,
-        "provider": ROUTES[route].provider,
-        "model": ROUTES[route].model,
+        "provider": selected_route.provider,
+        "model": selected_route.model,
         "capabilities": sorted(capabilities),
         "grant_id": grant.grant_id,
         "expires_at": grant.expires_at,
     })
-    print(f"DELEGATION STARTED — agent={agent_id}, role={role}, work_type={work_type}, provider={ROUTES[route].provider}, model={ROUTES[route].model}, capabilities={sorted(capabilities)}")
+    print(f"DELEGATION STARTED — agent={agent_id}, role={role}, work_type={work_type}, provider={selected_route.provider}, model={selected_route.model}, capabilities={sorted(capabilities)}")
     try:
         result = subprocess.run(
             [sys.executable, str(runner)],
@@ -386,8 +396,8 @@ def run_delegated_specialist(
             "role": role,
             "work_type": work_type,
             "route": route,
-            "provider": ROUTES[route].provider,
-            "model": ROUTES[route].model,
+            "provider": selected_route.provider,
+            "model": selected_route.model,
             "capabilities": sorted(capabilities),
             "status": "completed",
             "report": report[-12000:],
@@ -486,8 +496,8 @@ Human task:
 Operating contract:
 1. Start by inspecting repository_overview and list_repository_files on main. Read AGENTS.md, README.md, relevant source, tests, and repository policy before making changes.
 2. Create or use the isolated task branch named {branch}; never write directly to main.
-3. Decompose the task into bounded subtasks. Delegate coding, review, testing, reading, and release work to specialist models using delegate_specialist. Choose only routes currently present in scripts/agent/config.py; route choices are supplied dynamically to your tool. Assign the minimum exact capabilities required by each role and task. Do not grant repository administration or settings privileges to specialists.
-4. You are responsible for selecting which model handles each subtask. Use the model route that best fits the work, not a fixed one-model-for-everything rule. Delegated tools are automatically filtered to the signed grant. Never tell a model it has capabilities it was not granted.
+3. Decompose the task into bounded subtasks. Delegate coding, review, testing, reading, and release work to specialist models using delegate_specialist. Choose routes from the runtime registry: built-in routes, MODEL_ROUTES_JSON entries, and discovered free OpenRouter models. Route IDs are not hard-coded. Assign the minimum exact capabilities required by each role and task. You may grant any supported GitHub operation capability needed for the assigned task; the broker still enforces the owner-installed GitHub App ceiling. Never expose credentials or the supervisor token.
+4. You are responsible for selecting which model handles each subtask from the dynamically available model registry. Prefer the best fit, then nominate the next-best available route(s) as fallbacks. The route field accepts any available route ID, not only built-in names. Delegated tools are automatically filtered to the signed grant. Never tell a model it has capabilities it was not granted.
 5. Monitor every delegation result. If a specialist fails, diagnose it, adjust the task or assign another configured specialist, and retry within a reasonable bounded number of attempts. Do not silently omit failed subtasks.
 6. Independently inspect the changed files and diffs. Delegate at least one read-only reviewer for non-trivial code changes. Run tests through a tester delegation where useful. Resolve actionable findings and re-review.
 7. Use repository settings, branch protection, collaborator, workflow, issue, release, and pull-request tools only when they materially relate to the human task. You have the supervisor's full installed App permission ceiling; do not use powerful operations gratuitously.
