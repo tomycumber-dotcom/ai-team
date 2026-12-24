@@ -15,6 +15,9 @@ from github_tools import TOOL_DECLARATIONS
 
 
 class SupervisorAuthorityTests(unittest.TestCase):
+    def setUp(self):
+        orchestrator.reset_provider_usage()
+
     def test_part_from_text_calls_always_pass_text_as_keyword(self):
         source = inspect.getsource(orchestrator)
         tree = ast.parse(source)
@@ -701,13 +704,14 @@ class SupervisorAuthorityTests(unittest.TestCase):
     def test_fallback_rotation_prefers_different_provider_after_429_and_503(self):
         from types import SimpleNamespace
         routes = [
-            ("gemini-primary", replace(orchestrator.ROUTES["planner"], provider="Gemini")),
-            ("gemini-secondary", replace(orchestrator.ROUTES["planner"], provider="Gemini")),
-            ("nvidia-route", replace(orchestrator.ROUTES["planner"], provider="NVIDIA")),
+            ("gemini-primary", replace(orchestrator.ROUTES["planner"], provider="Gemini", model="gemini-primary")),
+            ("gemini-secondary", replace(orchestrator.ROUTES["planner"], provider="Gemini", model="gemini-secondary")),
+            ("nvidia-route", replace(orchestrator.ROUTES["planner"], provider="NVIDIA", model="nvidia-model")),
         ]
         for error_text in ("429 RESOURCE_EXHAUSTED", "503 UNAVAILABLE"):
             with self.subTest(error=error_text):
                 orchestrator.reset_provider_usage()
+                orchestrator.ORCHESTRATION_AUDIT.clear()
                 failed = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
                     create=Mock(side_effect=RuntimeError(error_text))
                 )))
@@ -727,7 +731,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
                         {}, "supervisor control loop",
                     )
                 self.assertEqual(result.text, "fallback succeeded")
-                self.assertEqual(succeeded.chat.completions.create.call_args.kwargs["model"], routes[2][1].model)
+                self.assertEqual(succeeded.chat.completions.create.call_args.kwargs["model"], "nvidia-model")
+                self.assertEqual(orchestrator.provider_usage_snapshot()["NVIDIA"]["calls"], 1)
                 rotations = [
                     event for event in orchestrator.ORCHESTRATION_AUDIT
                     if event.get("event") == "supervisor_route_rotation"
