@@ -52,10 +52,13 @@ jobs:
           python -m compileall -q .github/scripts scripts/agent
 
   live-preflight:
+    # ci: run one-shot live Gemini preflight — explicit live verification trigger.
     name: One-shot live Gemini Helium preflight and full supervisor E2E
     # Final attempt: transient Gemini retry and credential-audit evidence are enabled.
     # Final live verification: current retry, route-profile, and NVIDIA endpoint fixes.
-    if: "github.event_name == 'push' && github.event.head_commit.message == 'ci: run one-shot live Gemini preflight'"
+    if: >-
+      (github.event_name == 'push' && github.event.head_commit.message == 'ci: run one-shot live Gemini preflight') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fix/supervisor-fallback-and-fast-preflight')
     runs-on: ubuntu-latest
     timeout-minutes: 50
     permissions:
@@ -104,9 +107,11 @@ jobs:
 
       - name: Execute real Gemini Helium supervised task
         env:
-          TASK_TEXT: "Create docs/supervisor-live-smoke.md. Document the actual Gemini Helium supervisor lifecycle from this repository: planning, signed TaskGrant issuance, live route preflight, scoped specialist delegation, independent review, test verification, SHA-bound acceptance, draft PR publication, and token/grant revocation. Base every statement on repository code. Modify only this new documentation file. Do not claim any live success not evidenced in this run. Run the relevant repository checks."
+          TASK_TEXT: "Read LINGUA_LEARNING_Fallback_Fix_Report.txt as a claim inventory and independently verify its assertions against repository code and live evidence. Then create docs/supervisor-live-smoke.md. Document the actual Gemini Helium supervisor lifecycle from this repository: planning, signed TaskGrant issuance, live route preflight, scoped specialist delegation, independent review, test verification, SHA-bound acceptance, draft PR publication, and token/grant revocation. Base every statement on repository code. Modify only this new documentation file. Do not claim any live success not evidenced in this run. Run the relevant repository checks."
           GEMINI_MODEL: gemini-helium
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MODEL_ROUTE_HEALTH_JSON: ${{ env.MODEL_ROUTE_HEALTH_JSON }}
+          SUPERVISOR_FALLBACK_ROUTE_ID: ${{ env.SUPERVISOR_FALLBACK_ROUTE_ID }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -255,7 +260,7 @@ jobs:
           retention-days: 30
 
   supervise:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     concurrency:
       group: gemini-helium-supervisor-${{ github.ref }}
       cancel-in-progress: false
@@ -327,6 +332,8 @@ jobs:
           TASK_TEXT: ${{ inputs.prompt }}
           GEMINI_MODEL: gemini-helium
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MODEL_ROUTE_HEALTH_JSON: ${{ env.MODEL_ROUTE_HEALTH_JSON }}
+          SUPERVISOR_FALLBACK_ROUTE_ID: ${{ env.SUPERVISOR_FALLBACK_ROUTE_ID }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}

@@ -51,7 +51,6 @@ CAPABILITY_TO_APP_PERMISSION = {
     "pull_request.review": {"pull_requests": "write", "metadata": "read"},
     "pull_request.create": {"pull_requests": "write", "contents": "write", "metadata": "read"},
     "checks.read": {"checks": "read", "metadata": "read"},
-    "checks.run": {"actions": "write", "checks": "write", "metadata": "read"},
     "workflow.read": {"actions": "read", "metadata": "read"},
     "workflow.dispatch": {"actions": "write", "workflows": "write", "metadata": "read"},
     "actions.secrets.read": {"actions": "read", "metadata": "read"},

@@ -9,7 +9,10 @@ from typing import Any
 
 from openai import OpenAI
 
-from config import available_model_routes, configured_model_routes, provider_secret_value
+from config import (
+    available_model_routes, configured_model_routes, provider_secret_value,
+    route_supports_work_type, rank_model_routes,
+)
 
 
 # Retry only transient provider-capacity/network failures. Authentication, model-name,
@@ -23,6 +26,17 @@ TRANSIENT_FAILURE_MARKERS = (
 )
 
 
+def is_daily_quota_exhaustion(detail: str) -> bool:
+    """Identify exhausted daily quotas, which cannot recover through short retries."""
+    message = detail.upper()
+    markers = (
+        "DAILY QUOTA", "QUOTA EXCEEDED", "PER-DAY QUOTA", "PER DAY QUOTA",
+        "REQUESTS PER DAY", "DAILY REQUEST LIMIT", "FREE_TIER_DAILY",
+        "LIMIT: 0", "QUOTA LIMIT REACHED",
+    )
+    return any(marker in message for marker in markers)
+
+
 def is_transient_preflight_failure(detail: str) -> bool:
     message = detail.upper()
     return any(marker in message for marker in TRANSIENT_FAILURE_MARKERS)
@@ -34,7 +48,7 @@ def probe_with_retries(probe, *args, retry_delays=PREFLIGHT_RETRY_DELAYS):
 
     for attempt in range(len(retry_delays) + 1):
         ok, detail = probe(*args)
-        if ok or not is_transient_preflight_failure(detail) or attempt == len(retry_delays):
+        if ok or is_daily_quota_exhaustion(detail) or not is_transient_preflight_failure(detail) or attempt == len(retry_delays):
             return ok, detail
         delay = retry_delays[attempt]
         print(f"PREFLIGHT RETRY | transient provider failure; retrying in {delay}s ({attempt + 1}/{len(retry_delays)}).")
@@ -175,12 +189,25 @@ def main() -> int:
             handle.write("MODEL_ROUTE_HEALTH_JSON=" + json.dumps(sorted(set(healthy))) + "\n")
 
     print(f"\nPREFLIGHT SUMMARY | Gemini Helium={'PASS' if gemini_ok else 'FAIL'} | healthy_specialist_routes={len(set(healthy))} | unavailable_routes={failures}")
-    if not gemini_ok:
-        print("Gemini Helium is mandatory and cannot be replaced by a specialist.", file=sys.stderr)
-        return 1
     if not healthy:
         print("No specialist route passed live tool-call verification.", file=sys.stderr)
         return 1
+    if not gemini_ok:
+        executable = {
+            route_id: all_routes[route_id]
+            for route_id in sorted(set(healthy))
+            if route_id in all_routes and route_supports_work_type(all_routes[route_id], "planning")
+        }
+        ranked = rank_model_routes("planning", executable)
+        if not ranked:
+            print("Gemini Helium is unavailable and no healthy tool-capable planning route can supervise this run.", file=sys.stderr)
+            return 1
+        fallback_route_id = ranked[0][0]
+        github_env = os.environ.get("GITHUB_ENV", "").strip()
+        if github_env:
+            with open(github_env, "a", encoding="utf-8") as handle:
+                handle.write("SUPERVISOR_FALLBACK_ROUTE_ID=" + fallback_route_id + "\n")
+        print(f"SUPERVISOR FALLBACK SELECTED | {fallback_route_id} | Gemini Helium unavailable")
     print("Live model preflight passed. Failed routes are excluded from this run's dynamic registry.")
     return 0
 

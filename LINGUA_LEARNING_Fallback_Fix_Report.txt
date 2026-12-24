@@ -1,0 +1,124 @@
+LINGUA LEARNING — SUPERVISOR FALLBACK FIX REPORT
+=================================================
+
+Purpose
+-------
+This report records the implementation and verified status of the supervisor fallback
+work. It is intended as repository context for the LINGUA LEARNING supervisor model.
+It contains no credentials, tokens, private keys, or secret values.
+
+Repository
+----------
+Repository: tomycumber-dotcom/Lingua-learning
+Base branch: main
+Working branch: fix/supervisor-fallback-and-fast-preflight
+Pull request: #42 (Draft)
+Pull request URL: https://github.com/tomycumber-dotcom/Lingua-learning/pull/42
+Merge status: Not merged
+Base branch status: main was not modified by this task branch.
+
+Implemented changes
+-------------------
+1. Preflight and route selection
+   - The live preflight now classifies daily quota exhaustion separately from transient
+     rate limits and service interruptions.
+   - Daily quota exhaustion skips the short retry window because waiting a few seconds
+     cannot restore a daily allowance.
+   - Gemini Helium is no longer an absolute preflight gate when it fails. The preflight
+     can continue only if at least one healthy, tool-capable route is eligible for
+     planning/supervision.
+   - The selected route ID is written to GITHUB_ENV as
+     SUPERVISOR_FALLBACK_ROUTE_ID. Only route IDs are persisted; credentials are not.
+
+2. Supervisor orchestration
+   - Planning prefers Gemini Helium and can switch to the exact fallback route selected
+     by live preflight.
+   - The control loop and final acceptance review use the same retry/fallback entry
+     point, rather than bypassing it for acceptance_response.
+   - The fallback route is revalidated against the current executable route catalogue
+     and planning/tool-calling capabilities before use.
+   - OpenAI-compatible fallback calls receive converted tool declarations and the
+     existing conversation/tool history. Returned tool calls are converted back into
+     the Google GenAI content structure used by the orchestrator.
+   - If no preflight-approved fallback route exists, fallback fails closed.
+   - Fatal Gemini errors are not silently retried. When preflight has approved a
+     fallback, the orchestrator may transfer to that route; without that approval,
+     fatal authentication/configuration errors remain immediate failures.
+
+3. GitHub App capability mapping
+   - checks.run remains a local-only runner capability.
+   - The contradictory GitHub App permission mapping for checks.run was removed.
+   - A regression test now asserts that checks.run is not mapped to GitHub App API
+     permissions.
+
+4. Workflow wiring
+   - The workflow explicitly passes MODEL_ROUTE_HEALTH_JSON and
+     SUPERVISOR_FALLBACK_ROUTE_ID from preflight into both orchestration execution
+     steps.
+   - The live-preflight workflow condition remains separate from pull-request CI.
+
+Changed files
+-------------
+.github/workflows/gemini-helium-central-supervisor.yml
+scripts/agent/github_app.py
+scripts/agent/smoke_test.py
+scripts/agent/supervisor_orchestrator.py
+scripts/agent/test_github_app.py
+scripts/agent/test_smoke_test.py
+scripts/agent/test_supervisor_orchestrator.py
+
+Automated validation
+--------------------
+Latest observed Supervisor Validation run:
+- Run ID: 51479208839
+- Result: SUCCESS
+- Python compilation step: SUCCESS
+- .github/scripts test suite: 15 tests, OK
+- scripts/agent test suite: 151 tests, OK
+
+Latest observed Gemini Helium Central Supervisor pull-request run:
+- Run ID: 51479208864
+- Runner diagnostics and Python compilation: SUCCESS
+- Live-preflight job: SKIPPED (pull_request event)
+- Workflow-dispatch supervisor job: SKIPPED (pull_request event)
+
+Latest observed Agent Guard Check:
+- Run ID: 51479208970
+- Result: SUCCESS
+
+Earlier validation attempts exposed regressions in fallback test setup and fatal-auth
+error propagation. Those were corrected before the successful Supervisor Validation
+run above. The earlier failed runs are retained in GitHub Actions history and are not
+represented as successful runs.
+
+Not yet verified
+----------------
+- A real live Gemini Helium outage/quota condition followed by successful fallback
+  supervisor execution has NOT been demonstrated.
+- Real provider tool-calling through the selected fallback route has NOT been
+  demonstrated in a live end-to-end run.
+- Live independent review, SHA-bound acceptance, draft-PR publication by the
+  supervisor workflow, and credential revocation during that E2E run have NOT been
+  demonstrated by this task branch's current PR checks.
+- The pull-request validation event intentionally skipped the workflow's live-preflight
+  job. A separate eligible push-triggered live-preflight run is still required.
+
+Required next verification
+--------------------------
+Run the workflow's live-preflight path on this branch using either the eligible push
+commit message or the new workflow_dispatch path. In GitHub Actions, select the
+Gemini Helium Central Supervisor workflow, choose branch
+fix/supervisor-fallback-and-fast-preflight, and run the workflow with the required
+prompt input. The main-only supervise job is skipped for this branch dispatch; the
+live-preflight E2E job runs against the selected branch. Required provider credentials
+must be configured in repository secrets/variables.
+Confirm all of the following from actual logs and artifacts:
+1. Gemini Helium preflight result and exact fallback route selected (if needed).
+2. Daily quota failure exits without the 5/15/30-second retry sequence.
+3. Fallback route completes planning, control-loop tool calls, and final acceptance.
+4. Tool grants and installation tokens are revoked and cleanup is verified.
+5. Independent review/testing evidence refers to the exact final HEAD SHA.
+6. The E2E artifact and draft PR are created only after acceptance gates pass.
+
+No live success, provider response, Run ID, or E2E artifact is claimed in this report
+unless it appears in the recorded workflow results above.
