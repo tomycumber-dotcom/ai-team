@@ -97,7 +97,7 @@ def is_transient_provider_error(error: Exception) -> bool:
 
 
 def plan_prompt(task: str) -> str:
-    return f"""You are Gemini Helium, the CENTRAL ENGINEERING SUPERVISOR for LINGUA LEARNING.
+    return f"""You are the CENTRAL ENGINEERING SUPERVISOR for LINGUA LEARNING.
 
 Your job is to direct the complete coding lifecycle. Classify the task, define explicit and testable
 acceptance criteria, identify likely files, and assign work dynamically. Do not bind any provider or
@@ -891,8 +891,8 @@ def _openai_json_schema(value):
 def _fallback_messages(contents):
     """Preserve the full supervisor/tool history when moving to an OpenAI-compatible route."""
     messages = []
-    for item in contents if isinstance(contents, (list, tuple)) else [contents]:
-        role = "assistant" if getattr(item, "role", "") == "model" else "user"
+    for index, item in enumerate(contents if isinstance(contents, (list, tuple)) else [contents]):
+        role = "assistant" if getattr(item, "role", "") == "model" else ("system" if index == 0 else "user")
         chunks = []
         for part in getattr(item, "parts", []) or []:
             text = getattr(part, "text", None)
@@ -1050,7 +1050,7 @@ def run_gemini_supervisor(
     )
     branch = os.environ.get("SUPERVISOR_BRANCH", "supervisor/task-branch")
     plan = build_plan(task)
-    system = f"""You are GEMINI HELIUM — the lead engineer, architect, execution manager, and central supervisor of the LINGUA LEARNING repository.
+    system = f"""You are the lead engineer, architect, execution manager, and central supervisor of the LINGUA LEARNING repository.
 
 You are not merely a planner or reviewer. You own the engineering lifecycle and must actively use the supplied tools to inspect the repository, understand its architecture, delegate bounded subtasks to the best configured specialist models, monitor their reports, inspect resulting changes, and perform any required repository-level operations.
 
@@ -1172,7 +1172,7 @@ Use tools until the work is actually complete. Review every specialist report an
             final_review_rounds += 1
             if final_review_rounds > max_final_review_rounds:
                 raise RuntimeError("Gemini Helium could not satisfy the final acceptance gate within the bounded review rounds.")
-            acceptance_prompt = f"""You are performing the mandatory FINAL ACCEPTANCE REVIEW as Gemini Helium.
+            acceptance_prompt = f"""You are performing the mandatory FINAL ACCEPTANCE REVIEW as the active supervisor model.
 Compare the actual result with the original human request and every criterion in the approved plan.
 Inspect specialist outcomes, model choices, fallbacks, permission/revocation audit, current changed files,
 and test/review evidence. Do not infer a PASS from a claim without evidence. If anything is missing,
