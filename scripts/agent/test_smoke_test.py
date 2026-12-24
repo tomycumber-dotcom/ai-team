@@ -85,7 +85,9 @@ class PreflightRetryTests(unittest.TestCase):
         }
         with tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8") as env_file:
             probe_calls = []
-            def probe(_probe, route, _secret):
+            def probe(_probe, route=None, _secret=None):
+                if route is None:
+                    return True, "Gemini PASS"
                 probe_calls.append(route.model)
                 if route.provider == "OpenRouter":
                     return False, "429 FREE-MODELS-PER-DAY"
