@@ -994,7 +994,11 @@ def generate_gemini_with_retries(
             )
         except Exception as exc:
             last_error = exc
-            if not is_transient_provider_error(exc) or is_daily_quota_error(exc):
+            if not is_transient_provider_error(exc):
+                if not os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip():
+                    raise
+                break
+            if is_daily_quota_error(exc):
                 break
             if attempt < len(GEMINI_RETRY_DELAYS):
                 delay = GEMINI_RETRY_DELAYS[attempt]
