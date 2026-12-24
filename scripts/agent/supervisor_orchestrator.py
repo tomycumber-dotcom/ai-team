@@ -1,4 +1,4 @@
-"""Gemini Helium central orchestration entry point for the LINGUA LEARNING coding agent."""
+"""Dynamic multi-provider central orchestration entry point for the LINGUA LEARNING coding agent."""
 from __future__ import annotations
 
 import base64
@@ -15,6 +15,7 @@ from control_plane import SupervisorControlPlane
 from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS, safe_repo_path
 from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length, rank_model_routes, route_supports_work_type
 from acceptance_gate import FINAL_ACCEPTANCE_SCHEMA, validate_final_acceptance
+from permissions import SUPERVISOR_CAPABILITIES
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -81,10 +82,70 @@ def is_daily_quota_error(error: Exception) -> bool:
     """Daily quota exhaustion cannot recover within the short retry window."""
     message = str(error).upper()
     return any(marker in message for marker in (
-        "DAILY QUOTA", "QUOTA EXCEEDED", "PER-DAY QUOTA", "PER DAY QUOTA",
-        "REQUESTS PER DAY", "DAILY REQUEST LIMIT", "FREE_TIER_DAILY",
-        "LIMIT: 0", "QUOTA LIMIT REACHED", "EXCEEDED YOUR CURRENT QUOTA",
+        "DAILY QUOTA", "PER-DAY QUOTA", "PER DAY QUOTA",
+        "REQUESTS PER DAY", "REQUESTS/DAY", "DAILY REQUEST LIMIT",
+        "FREE_TIER_DAILY", "PER DAY LIMIT",
     ))
+
+
+
+def short_retry_delay_seconds(error: Exception) -> float | None:
+    """Return an explicit short provider retry delay, never guessing for quota errors."""
+    message = str(error)
+    patterns = (
+        r'retryDelay["\']?\s*[:=]\s*["\']?(\d+(?:\.\d+)?)\s*s',
+        r'please\s+retry\s+in\s+(\d+(?:\.\d+)?)\s*s',
+    )
+    for pattern in patterns:
+        match = re.search(pattern, message, re.IGNORECASE)
+        if match:
+            delay = float(match.group(1))
+            return delay if 0 < delay <= 60 else None
+    return None
+
+
+MAX_GEMINI_429_RETRIES = 2
+
+
+def compact_history_tool_results(
+    history: list[Any],
+    types: Any,
+    *,
+    keep_recent: int = 8,
+    max_response_chars: int = 3000,
+) -> int:
+    """Compact older function responses while preserving recent tool context."""
+    compacted = 0
+    cutoff = max(0, len(history) - keep_recent)
+    for index in range(cutoff):
+        content = history[index]
+        parts = getattr(content, "parts", None) or []
+        replacement_parts = []
+        changed = False
+        for part in parts:
+            function_response = getattr(part, "function_response", None)
+            response = getattr(function_response, "response", None) if function_response else None
+            if function_response is None or response is None:
+                replacement_parts.append(part)
+                continue
+            serialized = json.dumps(response, ensure_ascii=False, default=str, sort_keys=True)
+            if len(serialized) <= max_response_chars:
+                replacement_parts.append(part)
+                continue
+            summary = {
+                "_truncated": True,
+                "_original_chars": len(serialized),
+                "_summary": serialized[:max_response_chars],
+            }
+            replacement_parts.append(types.Part.from_function_response(
+                name=function_response.name,
+                response=summary,
+            ))
+            changed = True
+            compacted += 1
+        if changed:
+            history[index] = types.Content(role=content.role, parts=replacement_parts)
+    return compacted
 
 
 def is_transient_provider_error(error: Exception) -> bool:
@@ -165,40 +226,91 @@ def build_plan_with_gemini(task: str) -> str:
         contents=plan_prompt(task),
         config={"response_mime_type": "application/json", "response_schema": PLAN_SCHEMA},
     )
-    return validate_plan(response.text or "", "Gemini Helium")
+    return validate_plan(_strip_json_fence(response.text or ""), "Configured primary supervisor")
 
 
 def _generate_plan_with_openai_fallback(task: str) -> str:
-    """Generate and validate the initial plan with the preflight-approved fallback route."""
+    """Try every currently executable supervisor route in ranked order."""
     from openai import OpenAI
 
-    route_id, route = _fallback_supervisor_route()
-    client = OpenAI(
-        api_key=provider_secret_value(route.secret_name),
-        base_url=route.base_url,
-        timeout=120.0,
-        max_retries=0,
-    )
-    response = client.chat.completions.create(
-        model=route.model,
-        messages=[
-            {"role": "system", "content": "You are the LINGUA LEARNING central engineering supervisor. Return only a JSON object with exactly these keys: objective, task_type, implementation_plan, acceptance_criteria, likely_files, delegation, risks_and_gates. The five list fields must be arrays of strings. Acceptance criteria must be non-empty and testable. Never request credentials or propose direct main-branch writes, force pushes, or automatic merges."},
-            {"role": "user", "content": plan_prompt(task)},
-        ],
-        response_format={"type": "json_object"},
-        max_tokens=5000,
-    )
-    raw = response.choices[0].message.content or ""
-    return validate_plan(raw, f"Fallback supervisor {route_id}")
+    failures: list[str] = []
+    routes = _fallback_supervisor_routes()
+    for index, (route_id, route) in enumerate(routes):
+        try:
+            client = OpenAI(
+                api_key=provider_secret_value(route.secret_name),
+                base_url=route.base_url,
+                timeout=120.0,
+                max_retries=0,
+            )
+            response = client.chat.completions.create(
+                model=route.model,
+                messages=[
+                    {"role": "system", "content": "You are the LINGUA LEARNING central engineering supervisor. Return only a JSON object with exactly these keys: objective, task_type, implementation_plan, acceptance_criteria, likely_files, delegation, risks_and_gates. The five list fields must be arrays of strings. Acceptance criteria must be non-empty and testable. Never request credentials or propose direct main-branch writes, force pushes, or automatic merges."},
+                    {"role": "user", "content": plan_prompt(task)},
+                ],
+                response_format={"type": "json_object"},
+                max_tokens=5000,
+            )
+            raw = _strip_json_fence(response.choices[0].message.content or "")
+            validated = validate_plan(raw, f"Fallback supervisor {route_id}")
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_succeeded",
+                "stage": "planning",
+                "route_id": route_id,
+                "provider": route.provider,
+                "model": route.model,
+            })
+            print(f"SUPERVISOR PLANNING ROUTE SUCCEEDED | {route_id} | {route.provider}/{route.model}")
+            return validated
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {redact_sensitive_text(exc)}"
+            failures.append(f"{route_id} ({route.provider}/{route.model}): {reason[:500]}")
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_failed",
+                "stage": "planning",
+                "route_id": route_id,
+                "provider": route.provider,
+                "model": route.model,
+                "error": reason[:1000],
+            })
+            if index + 1 < len(routes):
+                next_id, next_route = routes[index + 1]
+                ORCHESTRATION_AUDIT.append({
+                    "event": "supervisor_route_rotation",
+                    "stage": "planning",
+                    "from_route": route_id,
+                    "to_route": next_id,
+                    "to_provider": next_route.provider,
+                    "to_model": next_route.model,
+                })
+    raise RuntimeError("All healthy supervisor routes failed during planning: " + " | ".join(failures))
 
 
 def build_plan(task: str) -> str:
-    """Prefer Gemini Helium, then use the preflight-approved tool-capable supervisor route."""
+    """Use Gemini only when configured and preflight-approved; otherwise use the dynamic pool."""
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
+    if not gemini_key or gemini_preflight in {"false", "0", "no"}:
+        ORCHESTRATION_AUDIT.append({
+            "event": "supervisor_primary_route_skipped",
+            "stage": "planning",
+            "reason": "Gemini key absent or Gemini route failed live preflight",
+        })
+        return _generate_plan_with_openai_fallback(task)
+
     last_error: Exception | None = None
     for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
         try:
             plan = build_plan_with_gemini(task)
-            print("Central planning succeeded with Gemini Helium.")
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_succeeded",
+                "stage": "planning",
+                "route_id": "gemini-primary",
+                "provider": "Gemini",
+                "model": os.environ.get("GEMINI_MODEL", "gemini-helium"),
+            })
+            print("Central planning succeeded with the configured Gemini route.")
             return plan
         except Exception as exc:
             last_error = exc
@@ -206,28 +318,27 @@ def build_plan(task: str) -> str:
                 break
             if attempt < len(GEMINI_RETRY_DELAYS):
                 delay = GEMINI_RETRY_DELAYS[attempt]
-                print(
-                    f"Gemini Helium temporary outage; retrying in {delay} seconds "
-                    f"({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
-                )
+                print(f"Configured Gemini route temporarily unavailable; retrying in {delay}s.")
                 time.sleep(delay)
-    fallback_selected = bool(os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip())
-    if last_error is not None and fallback_selected:
-        fallback = _generate_plan_with_openai_fallback(task)
-        print("Central planning succeeded with the preflight-approved fallback route.")
-        return fallback
-    raise RuntimeError(
-        "Gemini Helium is unavailable and the failure is not eligible for automatic fallback. "
-        f"Last error: {type(last_error).__name__}: {redact_sensitive_text(last_error)}"
-    ) from last_error
+    ORCHESTRATION_AUDIT.append({
+        "event": "supervisor_primary_route_failed",
+        "stage": "planning",
+        "provider": "Gemini",
+        "model": os.environ.get("GEMINI_MODEL", "gemini-helium"),
+        "error": f"{type(last_error).__name__}: {redact_sensitive_text(last_error)}" if last_error else "unknown",
+    })
+    return _generate_plan_with_openai_fallback(task)
 
 
 DELEGATE_DECLARATION = {
     "name": "delegate_specialist",
     "description": (
-        "Assign one bounded subtask to a specialist model. Gemini Helium chooses the role, "
+        "Assign one bounded subtask to a specialist model. The active supervisor chooses the role, "
         "configured model route, exact capabilities, task instructions, and lifetime. "
-        "The worker receives only those tools and a short-lived scoped GitHub token."
+        "The worker receives only those tools and a short-lived scoped GitHub token. "
+        "Supported PermissionBroker capabilities are exactly: "
+        + ", ".join(sorted(SUPERVISOR_CAPABILITIES))
+        + ". Do not request capabilities outside this list."
     ),
     "parameters": {
         "type": "OBJECT",
@@ -419,6 +530,20 @@ def current_change_diff(max_chars: int = 45000) -> str:
             break
     return "\n\n".join(chunks)[:max_chars]
 
+def parse_porcelain_changed_files(output: str) -> list[str]:
+    """Parse porcelain paths without stripping leading status bytes or filename characters."""
+    changed: set[str] = set()
+    for line in output.splitlines():
+        if len(line) < 4:
+            continue
+        name = line[3:]
+        if " -> " in name:
+            name = name.split(" -> ", 1)[1]
+        if name:
+            changed.add(name)
+    return sorted(changed)
+
+
 def repository_changed_files() -> list[str]:
     changed = set()
     for args in (
@@ -426,12 +551,11 @@ def repository_changed_files() -> list[str]:
         ["git", "status", "--porcelain", "--untracked-files=all"],
     ):
         result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=True)
-        for line in result.stdout.splitlines():
-            name = line[3:].strip() if len(line) > 3 else line.strip()
-            if " -> " in name:
-                name = name.split(" -> ", 1)[1]
-            if name:
-                changed.add(name)
+        if args[1:3] == ["status", "--porcelain"]:
+            names = parse_porcelain_changed_files(result.stdout)
+        else:
+            names = [line for line in result.stdout.splitlines() if line]
+        changed.update(names)
     return sorted(changed)
 
 
@@ -523,9 +647,6 @@ def run_delegated_specialist(
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", work_type):
         raise ValueError("work_type must be a short alphanumeric category; custom categories are allowed.")
     available_routes = available_executable_model_routes()
-    if route not in available_routes:
-        raise PermissionError("Gemini selected a model route that is not currently available.")
-    selected_route = available_routes[route]
     fallback_ids = arguments.get("fallback_routes", [])
     if not isinstance(fallback_ids, list) or not all(isinstance(item, str) for item in fallback_ids):
         raise ValueError("fallback_routes must be a list of route IDs.")
@@ -534,15 +655,25 @@ def run_delegated_specialist(
     if not isinstance(raw_capabilities, list) or not all(isinstance(item, str) and item.strip() for item in raw_capabilities):
         raise ValueError("capabilities must be a list of non-empty strings.")
     capabilities = set(raw_capabilities)
-    candidate_ids = list(dict.fromkeys([route, *fallback_ids]))[:4]
-    for candidate_id in candidate_ids:
-        candidate = available_routes.get(candidate_id)
-        if candidate is None:
-            raise PermissionError(f"Gemini selected an unavailable fallback route: {candidate_id}")
-        if not route_supports_work_type(candidate, work_type):
-            raise PermissionError(
-                f"Model route {candidate_id} does not support tools and the capabilities required for {work_type}."
-            )
+
+    # A stale model-selected route is a routing signal, not a permission failure.
+    # Keep all healthy tool routes eligible; signed TaskGrant/tool gates remain authoritative.
+    candidate_ids = _rank_specialist_routes(work_type, route, fallback_ids, available_routes)
+    if not candidate_ids:
+        raise PermissionError(
+            f"No currently executable tool-calling route can accept the delegated {work_type} task."
+        )
+    if route != candidate_ids[0]:
+        ORCHESTRATION_AUDIT.append({
+            "event": "specialist_route_reselected",
+            "agent_id": agent_id,
+            "work_type": work_type,
+            "requested_route": route or None,
+            "selected_route": candidate_ids[0],
+            "reason": "requested route unavailable or lower-fit; dynamically ranked healthy route selected",
+        })
+    route = candidate_ids[0]
+    selected_route = available_routes[route]
     ttl = max(1, min(int(arguments.get("ttl_seconds", 1800)), 3600))
     synchronize_task_branch(control_plane, agent_id + "-pre")
     before_agent_sha = current_head_sha()
@@ -603,7 +734,7 @@ def run_delegated_specialist(
             route_key_value = provider_secret_value(attempt_route.secret_name)
             if not route_key_value:
                 route_failures.append(f"{candidate_id}: missing credential {attempt_route.secret_name}")
-                print(f"MODEL FALLBACK — {candidate_id} skipped because its credential is unavailable.")
+                print(f"MODEL FALLBACK — {candidate_id} failed: {route_failures[-1]}")
                 continue
             attempt_env = env.copy()
             attempt_env[attempt_route.secret_name] = route_key_value
@@ -683,7 +814,7 @@ def run_delegated_specialist(
                     "reason": route_failures[-1],
                 })
                 before_agent_sha = rollback_sha
-            print(f"MODEL FALLBACK — {candidate_id} failed; partial changes reconciled and rolled back before trying the next candidate.")
+            print(f"MODEL FALLBACK — {candidate_id} failed: {route_failures[-1]}")
         if result is None:
             raise RuntimeError("All selected model routes failed: " + " | ".join(route_failures))
         output = (result.stdout or "")[-12000:]
@@ -864,16 +995,116 @@ def close_control_plane_or_raise(control_plane: SupervisorControlPlane) -> None:
     })
 
 
-def _fallback_supervisor_route():
-    """Resolve the exact route selected by the live preflight; fail closed otherwise."""
-    route_id = os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip()
-    if not route_id:
-        raise RuntimeError("Gemini Helium is unavailable and preflight did not select a supervisor fallback route.")
+def _fallback_supervisor_routes():
+    """Return every executable tool route, preferring strong supervisor-fit profiles."""
     routes = available_executable_model_routes()
-    route = routes.get(route_id)
-    if route is None or not route_supports_work_type(route, "planning"):
-        raise RuntimeError(f"Preflight supervisor fallback route {route_id!r} is not currently executable for planning.")
-    return route_id, route
+    if not routes:
+        raise RuntimeError("No healthy credentialed tool-calling model routes are available for supervision.")
+
+    configured_order: list[str] = []
+    raw_ids = os.environ.get("SUPERVISOR_FALLBACK_ROUTE_IDS", "").strip()
+    if raw_ids:
+        try:
+            parsed = json.loads(raw_ids)
+            if isinstance(parsed, list):
+                configured_order = [item for item in parsed if isinstance(item, str)]
+        except json.JSONDecodeError:
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_list_invalid",
+                "detail": "SUPERVISOR_FALLBACK_ROUTE_IDS was not valid JSON; runtime registry ranking used.",
+            })
+    legacy_id = os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip()
+    if legacy_id:
+        configured_order.append(legacy_id)
+    preferred = {route_id: index for index, route_id in enumerate(dict.fromkeys(configured_order))}
+
+    weights = {
+        "planning": 1000,
+        "architecture": 850,
+        "reasoning": 700,
+        "structured_output": 550,
+    }
+
+    def priority(item):
+        route_id, route = item
+        capabilities = {str(value).lower() for value in route.capabilities}
+        task_types = {str(value).lower() for value in route.task_types}
+        planning_fit = (
+            "planning" in capabilities
+            and "reasoning" in capabilities
+            and "tool_calling" in capabilities
+        )
+        fit_score = sum(
+            weight for label, weight in weights.items()
+            if label in capabilities or label in task_types
+        )
+        generic_rank = dict(rank_model_routes("planning", {route_id: route})).get(route_id, 0)
+        context = int(route.context_window or 0)
+        return (
+            0 if planning_fit else 1,
+            -fit_score,
+            -generic_rank,
+            -context,
+            preferred.get(route_id, 10**9),
+            route_id,
+        )
+
+    return sorted(
+        ((route_id, route) for route_id, route in routes.items() if route.supports_tools),
+        key=priority,
+    )
+
+
+def _fallback_supervisor_route():
+    """Compatibility wrapper returning the highest-ranked currently executable route."""
+    return _fallback_supervisor_routes()[0]
+
+
+def _rank_specialist_routes(work_type: str, requested_route: str, fallback_ids: list[str], routes):
+    """Rank exact task matches first, then every remaining healthy tool-capable route."""
+    exact = {
+        route_id: route for route_id, route in routes.items()
+        if route.supports_tools and route_supports_work_type(route, work_type)
+    }
+    generic = {
+        route_id: route for route_id, route in routes.items()
+        if route.supports_tools and route_id not in exact
+    }
+    exact_ranked = [route_id for route_id, _score in rank_model_routes(work_type, exact)]
+    generic_scores = dict(rank_model_routes(work_type, generic))
+    generic_ranked = list(generic_scores)
+    preferred = [
+        route_id for route_id in fallback_ids
+        if route_id in routes and routes[route_id].supports_tools
+    ]
+    # Preserve capability score first; explicit fallback hints and context break ties.
+    generic_ranked = sorted(
+        generic_ranked,
+        key=lambda route_id: (
+            -generic_scores[route_id],
+            0 if route_id in preferred else 1,
+            preferred.index(route_id) if route_id in preferred else 10**9,
+            -int(routes[route_id].context_window or 0),
+            route_id,
+        ),
+    )
+    ranked = list(dict.fromkeys([*exact_ranked, *generic_ranked]))
+    if requested_route in ranked:
+        if requested_route in exact:
+            score_map = dict(rank_model_routes(work_type, exact))
+            requested_score = score_map[requested_route]
+            top_score = score_map[exact_ranked[0]] if exact_ranked else requested_score
+            if requested_score == top_score:
+                ranked.remove(requested_route)
+                ranked.insert(0, requested_route)
+    return ranked
+
+
+def _strip_json_fence(raw: str) -> str:
+    """Remove an optional Markdown JSON code fence before parsing."""
+    value = (raw or "").strip()
+    match = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", value, flags=re.IGNORECASE | re.DOTALL)
+    return match.group(1).strip() if match else value
 
 
 def _openai_json_schema(value):
@@ -889,10 +1120,12 @@ def _openai_json_schema(value):
 
 
 def _fallback_messages(contents):
-    """Preserve the full supervisor/tool history when moving to an OpenAI-compatible route."""
+    """Translate GenAI history into provider-neutral OpenAI-compatible messages."""
     messages = []
-    for index, item in enumerate(contents if isinstance(contents, (list, tuple)) else [contents]):
-        role = "assistant" if getattr(item, "role", "") == "model" else ("system" if index == 0 else "user")
+    items = contents if isinstance(contents, (list, tuple)) else [contents]
+    for item in items:
+        raw_role = str(getattr(item, "role", "") or "").lower()
+        role = "assistant" if raw_role == "model" else "user"
         chunks = []
         for part in getattr(item, "parts", []) or []:
             text = getattr(part, "text", None)
@@ -912,65 +1145,100 @@ def _fallback_messages(contents):
                 )
         if chunks:
             messages.append({"role": role, "content": "\n\n".join(chunks)})
+    if not any(item["role"] == "user" for item in messages):
+        messages.append({
+            "role": "user",
+            "content": "Proceed with the task described above using the available tools.",
+        })
     return messages
 
 
 def _generate_with_openai_fallback(contents, config, stage):
-    """Use only the route explicitly selected by live tool-call preflight."""
+    """Rotate through every healthy tool-capable route for any supervisor stage."""
     from types import SimpleNamespace
     from openai import OpenAI
     from google.genai import types
 
-    route_id, route = _fallback_supervisor_route()
-    client = OpenAI(
-        api_key=provider_secret_value(route.secret_name),
-        base_url=route.base_url,
-        timeout=120.0,
-        max_retries=0,
-    )
     messages = _fallback_messages(contents)
-    if not messages:
-        raise RuntimeError("Cannot transfer supervisor control without conversation history.")
-    kwargs = {
-        "model": route.model,
-        "messages": messages,
-        "max_tokens": 7000,
-    }
-    is_control_loop = stage == "supervisor control loop"
-    if is_control_loop:
-        declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
-        kwargs["tools"] = [{
-            "type": "function",
-            "function": {
-                "name": item["name"],
-                "description": item["description"],
-                "parameters": _openai_json_schema(item["parameters"]),
-            },
-        } for item in declarations]
-        kwargs["tool_choice"] = "auto"
-    elif stage == "final acceptance review":
-        kwargs["response_format"] = {"type": "json_object"}
-    response = client.chat.completions.create(**kwargs)
-    message = response.choices[0].message
-    text = message.content or ""
-    parts = [types.Part.from_text(text=text)] if text else []
-    for call in (message.tool_calls or []):
+    failures: list[str] = []
+    routes = _fallback_supervisor_routes()
+    for index, (route_id, route) in enumerate(routes):
         try:
-            arguments = json.loads(call.function.arguments or "{}")
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(f"Fallback supervisor returned invalid arguments for {call.function.name}.") from exc
-        parts.append(types.Part.from_function_call(name=call.function.name, args=arguments))
-    content = types.Content(role="model", parts=parts)
-    print(f"SUPERVISOR FALLBACK USED | route={route_id} | stage={stage}")
-    ORCHESTRATION_AUDIT.append({
-        "event": "supervisor_fallback_used",
-        "route_id": route_id,
-        "stage": stage,
-    })
-    return SimpleNamespace(
-        candidates=[SimpleNamespace(content=content)],
-        text=text,
-    )
+            client = OpenAI(
+                api_key=provider_secret_value(route.secret_name),
+                base_url=route.base_url,
+                timeout=120.0,
+                max_retries=0,
+            )
+            kwargs = {
+                "model": route.model,
+                "messages": messages,
+                "max_tokens": 7000,
+            }
+            if stage == "supervisor control loop":
+                declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
+                kwargs["tools"] = [{
+                    "type": "function",
+                    "function": {
+                        "name": item["name"],
+                        "description": item["description"],
+                        "parameters": _openai_json_schema(item["parameters"]),
+                    },
+                } for item in declarations]
+                kwargs["tool_choice"] = "auto"
+            elif stage == "final acceptance review":
+                kwargs["response_format"] = {"type": "json_object"}
+
+            response = client.chat.completions.create(**kwargs)
+            message = response.choices[0].message
+            text = message.content or ""
+            calls = message.tool_calls or []
+            if stage == "final acceptance review":
+                text = _strip_json_fence(text)
+                json.loads(text)
+            if not text.strip() and not calls:
+                raise RuntimeError("Provider returned neither supervisor text nor a tool call.")
+
+            parts = [types.Part.from_text(text=text)] if text else []
+            for call in calls:
+                arguments = json.loads(call.function.arguments or "{}")
+                parts.append(types.Part.from_function_call(name=call.function.name, args=arguments))
+            content = types.Content(role="model", parts=parts)
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_fallback_used",
+                "route_id": route_id,
+                "provider": route.provider,
+                "model": route.model,
+                "stage": stage,
+            })
+            print(f"SUPERVISOR ROUTE SUCCEEDED | route={route_id} | provider={route.provider}/{route.model} | stage={stage}")
+            return SimpleNamespace(
+                candidates=[SimpleNamespace(content=content)],
+                text=text,
+            )
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {redact_sensitive_text(exc)}"
+            failures.append(f"{route_id} ({route.provider}/{route.model}): {reason[:500]}")
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_failed",
+                "route_id": route_id,
+                "provider": route.provider,
+                "model": route.model,
+                "stage": stage,
+                "error": reason[:1000],
+            })
+            if index + 1 < len(routes):
+                next_id, next_route = routes[index + 1]
+                ORCHESTRATION_AUDIT.append({
+                    "event": "supervisor_route_rotation",
+                    "stage": stage,
+                    "from_route": route_id,
+                    "to_route": next_id,
+                    "to_provider": next_route.provider,
+                    "to_model": next_route.model,
+                })
+                print(f"SUPERVISOR ROUTE ROTATION | {route_id} failed; trying {next_id}.")
+    raise RuntimeError(f"All healthy supervisor routes failed during {stage}: " + " | ".join(failures))
 
 
 def generate_gemini_with_retries(
@@ -981,25 +1249,58 @@ def generate_gemini_with_retries(
     config: Any,
     stage: str,
 ) -> Any:
-    """Retry transient Gemini Helium errors without transferring supervisor authority."""
+    """Retry the configured primary route before transferring to the healthy supervisor pool."""
     if client is None:
         return _generate_with_openai_fallback(contents, config, stage)
     last_error: Exception | None = None
+    short_429_retries = 0
     for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
         try:
-            return client.models.generate_content(
+            response = client.models.generate_content(
                 model=model,
                 contents=contents,
                 config=config,
             )
+            if stage == "final acceptance review":
+                json.loads(_strip_json_fence(response.text or ""))
+            elif stage == "supervisor control loop":
+                candidate = response.candidates[0].content if response.candidates else None
+                if candidate is None:
+                    raise RuntimeError("Primary supervisor returned no candidate content.")
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_succeeded",
+                "stage": stage,
+                "route_id": "gemini-primary",
+                "provider": "Gemini",
+                "model": model,
+            })
+            return response
         except Exception as exc:
             last_error = exc
             if not is_transient_provider_error(exc):
-                if not os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip():
+                try:
+                    _fallback_supervisor_routes()
+                except RuntimeError:
                     raise
                 break
             if is_daily_quota_error(exc):
                 break
+            code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+            is_429 = str(code) == "429" or "429" in str(exc) or "RESOURCE_EXHAUSTED" in str(exc).upper()
+            if is_429:
+                delay = short_retry_delay_seconds(exc)
+                if delay is None or short_429_retries >= MAX_GEMINI_429_RETRIES:
+                    break
+                short_429_retries += 1
+                ORCHESTRATION_AUDIT.append({
+                    "event": "supervisor_429_retry",
+                    "stage": stage,
+                    "retry": short_429_retries,
+                    "delay_seconds": delay,
+                })
+                print(f"Gemini {stage} received a short 429 limit; retrying in {delay:g}s.")
+                time.sleep(delay)
+                continue
             if attempt < len(GEMINI_RETRY_DELAYS):
                 delay = GEMINI_RETRY_DELAYS[attempt]
                 print(
@@ -1007,8 +1308,26 @@ def generate_gemini_with_retries(
                     f"({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
                 )
                 time.sleep(delay)
-    fallback_selected = bool(os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip())
-    if last_error is not None and fallback_selected:
+    if last_error is not None:
+        ORCHESTRATION_AUDIT.append({
+            "event": "supervisor_primary_route_failed",
+            "stage": stage,
+            "route_id": "gemini-primary",
+            "provider": "Gemini",
+            "model": model,
+            "error": f"{type(last_error).__name__}: {redact_sensitive_text(last_error)}",
+        })
+        fallback_routes = _fallback_supervisor_routes()
+        if fallback_routes:
+            route_id, route = fallback_routes[0]
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_rotation",
+                "stage": stage,
+                "from_route": "gemini-primary",
+                "to_route": route_id,
+                "to_provider": route.provider,
+                "to_model": route.model,
+            })
         return _generate_with_openai_fallback(contents, config, stage)
     raise RuntimeError(
         f"Gemini Helium {stage} failed with a non-transient error: "
@@ -1021,7 +1340,7 @@ def run_gemini_supervisor(
     control_plane: SupervisorControlPlane,
     github: GitHubOperationBroker,
 ) -> str:
-    """Gemini Helium runs the control loop and calls only capability-gated tools."""
+    """The best currently available supervisor route runs the tool-gated control loop."""
     from google import genai
     from google.genai import types
 
@@ -1044,10 +1363,18 @@ def run_gemini_supervisor(
         ]
     )
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
+    gemini_usable = bool(gemini_key) and gemini_preflight not in {"false", "0", "no"}
     client = (
         genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=120000))
-        if gemini_key else None
+        if gemini_usable else None
     )
+    if not gemini_usable:
+        ORCHESTRATION_AUDIT.append({
+            "event": "supervisor_primary_route_skipped",
+            "stage": "supervisor control loop",
+            "reason": "Gemini key absent or Gemini route failed live preflight",
+        })
     branch = os.environ.get("SUPERVISOR_BRANCH", "supervisor/task-branch")
     plan = build_plan(task)
     system = f"""You are the lead engineer, architect, execution manager, and central supervisor of the LINGUA LEARNING repository.
@@ -1066,6 +1393,7 @@ Operating contract:
 1. Start by inspecting repository_overview and list_repository_files on main. Read AGENTS.md, README.md, relevant source, tests, and repository policy before making changes.
 2. Create or use the isolated task branch named {branch}; never write directly to main.
 3. Decompose the task into bounded subtasks. Delegate coding, review, testing, reading, and release work to specialist models using delegate_specialist. Choose routes from the runtime registry: built-in routes, MODEL_ROUTES_JSON entries, and discovered free OpenRouter models. Route IDs are not hard-coded. Assign the minimum exact capabilities required by each role and task. You may grant any supported GitHub operation capability needed for the assigned task; the broker still enforces the owner-installed GitHub App ceiling. Never expose credentials or the supervisor token.
+3a. PermissionBroker supports exactly these capability names: {", ".join(sorted(SUPERVISOR_CAPABILITIES))}. Request only names from this list; capabilities such as analysis or read_change_diff are not broker capabilities.
 4. You are responsible for selecting which model handles each subtask from the dynamically available model registry. Compare each route against the subtask requirements; do not assume route IDs, provider names, or model names correspond to fixed roles. Prefer the strongest evidenced fit, then nominate the next-best available route(s) as fallbacks. The route field accepts any available route ID, not only built-in names. Delegated tools are automatically filtered to the signed grant. Never tell a model it has capabilities it was not granted.
 5. Monitor every delegation result. If a specialist fails, diagnose it, adjust the task or assign another configured specialist, and retry within a reasonable bounded number of attempts. Do not silently omit failed subtasks.
 6. Independently inspect the changed files and diffs. Delegate at least one read-only reviewer for non-trivial code changes. Run tests through a tester delegation where useful. Resolve actionable findings and re-review.
@@ -1120,6 +1448,9 @@ Use tools until the work is actually complete. Review every specialist report an
     final_review_rounds = 0
     max_final_review_rounds = 3
     while tool_calls < max_tool_calls:
+        compacted = compact_history_tool_results(history, types)
+        if compacted:
+            print(f"SUPERVISOR HISTORY COMPACTED — older tool results={compacted}")
         response = generate_gemini_with_retries(
             client,
             model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
@@ -1134,7 +1465,7 @@ Use tools until the work is actually complete. Review every specialist report an
         )
         candidate = response.candidates[0].content if response.candidates else None
         if candidate is None:
-            raise RuntimeError("Gemini Helium returned no candidate content.")
+            raise RuntimeError("Primary supervisor returned no candidate content.")
         history.append(candidate)
         calls = [
             part.function_call for part in candidate.parts or []
@@ -1143,7 +1474,7 @@ Use tools until the work is actually complete. Review every specialist report an
         if not calls:
             final_text = response.text or ""
             if not final_text.strip():
-                raise RuntimeError("Gemini Helium ended without a final execution report.")
+                raise RuntimeError("Primary supervisor ended without a final execution report.")
             code_changes = bool(repository_changed_files()) or REMOTE_FILE_WRITES > 0
             current_sha = current_head_sha()
             missing_roles = []
@@ -1163,7 +1494,7 @@ Use tools until the work is actually complete. Review every specialist report an
                 history.append(types.Content(
                     role="user",
                     parts=[types.Part.from_text(
-                        "Do not finalize yet. Required orchestration gates remain: "
+                        text="Do not finalize yet. Required orchestration gates remain: "
                         + "; ".join(missing_roles)
                         + ". Select suitable configured specialist routes, grant only the required capabilities, inspect their reports, and then continue."
                     )],
@@ -1171,7 +1502,7 @@ Use tools until the work is actually complete. Review every specialist report an
                 continue
             final_review_rounds += 1
             if final_review_rounds > max_final_review_rounds:
-                raise RuntimeError("Gemini Helium could not satisfy the final acceptance gate within the bounded review rounds.")
+                raise RuntimeError("The active supervisor could not satisfy the final acceptance gate within the bounded review rounds.")
             acceptance_prompt = f"""You are performing the mandatory FINAL ACCEPTANCE REVIEW as the active supervisor model.
 Compare the actual result with the original human request and every criterion in the approved plan.
 Inspect specialist outcomes, model choices, fallbacks, permission/revocation audit, current changed files,
@@ -1195,7 +1526,7 @@ Return only the required structured decision. Every plan criterion must be liste
             acceptance_response = generate_gemini_with_retries(
                 client,
                 model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
-                contents=[types.Content(role="user", parts=[types.Part.from_text(acceptance_prompt)])],
+                contents=[types.Content(role="user", parts=[types.Part.from_text(text=acceptance_prompt)])],
                 config={
                     "response_mime_type": "application/json",
                     "response_schema": FINAL_ACCEPTANCE_SCHEMA,
@@ -1204,7 +1535,7 @@ Return only the required structured decision. Every plan criterion must be liste
                 stage="final acceptance review",
             )
             decision = validate_final_acceptance(
-                acceptance_response.text or "",
+                _strip_json_fence(acceptance_response.text or ""),
                 json.loads(plan)["acceptance_criteria"],
                 expected_sha=current_sha,
                 verified_evidence=verified_acceptance_evidence(current_sha),
@@ -1224,7 +1555,7 @@ Return only the required structured decision. Every plan criterion must be liste
             history.append(types.Content(
                 role="user",
                 parts=[types.Part.from_text(
-                    "FINAL ACCEPTANCE REVIEW REJECTED THIS ATTEMPT. Do not report completion. "
+                    text="FINAL ACCEPTANCE REVIEW REJECTED THIS ATTEMPT. Do not report completion. "
                     "Resolve every finding and blocker below, re-run affected checks, and obtain fresh "
                     "independent review/testing for the resulting HEAD SHA before requesting acceptance again.\n"
                     + json.dumps(decision, ensure_ascii=False, sort_keys=True)
@@ -1267,7 +1598,7 @@ Return only the required structured decision. Every plan criterion must be liste
             function_responses.append((name, result))
         if function_responses:
             history.append(build_function_response_content(types, function_responses))
-    raise RuntimeError(f"Gemini Helium exceeded the {max_tool_calls}-call orchestration limit without completing the task.")
+    raise RuntimeError(f"The active supervisor exceeded the {max_tool_calls}-call orchestration limit without completing the task.")
 
 
 def write_failure_report(error: Exception) -> None:
@@ -1276,7 +1607,7 @@ def write_failure_report(error: Exception) -> None:
         return
     task = os.environ.get("TASK_TEXT", "Unavailable")
     report = (
-        "# Gemini Helium Central Supervisor — Failure Report\n\n"
+        "# Dynamic Central Supervisor — Failure Report\n\n"
         "- Status: FAILED\n"
         "- Pull request: Not created\n"
         "- Merge: Not performed\n\n"
@@ -1312,12 +1643,12 @@ def build_success_report(
 ) -> str:
     """Build a readable Markdown report with actual line breaks."""
     return (
-        "# Gemini Helium Central Supervisor — Execution Report\n\n"
+        "# Dynamic Central Supervisor — Execution Report\n\n"
         f"- Repository: {repository}\n"
         f"- Branch: {branch}\n"
         "- Merge: Not performed\n\n"
         "## Human task\n\n" + task + "\n\n"
-        "## Gemini Helium report\n\n" + report + "\n\n"
+        "## Active supervisor report\n\n" + report + "\n\n"
         "## Machine-recorded execution audit\n\n"
         + "\n".join(
             "- " + json.dumps(item, ensure_ascii=False, sort_keys=True)

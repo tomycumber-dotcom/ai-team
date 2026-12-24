@@ -590,6 +590,52 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return {"error": f"{type(exc).__name__}: {exc}"}
 
 
+
+def _serialize_openai_tool_call(call: Any) -> dict[str, Any]:
+    """Preserve provider-specific tool-call metadata for the next API turn."""
+    payload: dict[str, Any] = {}
+    dump = getattr(call, "model_dump", None)
+    if callable(dump):
+        try:
+            dumped = dump(exclude_none=True)
+            if isinstance(dumped, dict):
+                payload.update(dumped)
+        except (TypeError, ValueError):
+            pass
+
+    model_extra = getattr(call, "model_extra", None)
+    if isinstance(model_extra, dict):
+        for key, value in model_extra.items():
+            if value is not None:
+                payload.setdefault(key, value)
+
+    function = getattr(call, "function", None)
+    if not isinstance(payload.get("function"), dict):
+        function_dump = getattr(function, "model_dump", None)
+        if callable(function_dump):
+            try:
+                function_payload = function_dump(exclude_none=True)
+            except (TypeError, ValueError):
+                function_payload = {}
+        else:
+            function_payload = {}
+        if not isinstance(function_payload, dict):
+            function_payload = {}
+        if not function_payload:
+            function_payload = {
+                "name": getattr(function, "name", ""),
+                "arguments": getattr(function, "arguments", "{}"),
+            }
+        payload["function"] = function_payload
+
+    payload["id"] = getattr(call, "id", payload.get("id"))
+    payload["type"] = getattr(call, "type", payload.get("type", "function"))
+    extra_content = getattr(call, "extra_content", None)
+    if extra_content is not None:
+        payload.setdefault("extra_content", extra_content)
+    return {key: value for key, value in payload.items() if value is not None}
+
+
 def run_coder(task: str, plan: str, review_notes: str = "") -> str:
     route_key = os.environ.get("AGENT_ROUTE", "coder").strip()
     route = selected_agent_route()
@@ -686,14 +732,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
         }
         if message.tool_calls:
             assistant_message["tool_calls"] = [
-                {
-                    "id": call.id,
-                    "type": "function",
-                    "function": {
-                        "name": call.function.name,
-                        "arguments": call.function.arguments,
-                    },
-                }
+                _serialize_openai_tool_call(call)
                 for call in message.tool_calls
             ]
         messages.append(assistant_message)
@@ -740,6 +779,20 @@ def git_output(*args: str) -> str:
     return result.stdout.strip()
 
 
+def _parse_porcelain_changed_files(output: str) -> list[str]:
+    """Extract paths from raw porcelain output without stripping filename characters."""
+    paths: set[str] = set()
+    for line in output.splitlines():
+        if len(line) < 4:
+            continue
+        name = line[3:]
+        if " -> " in name:
+            name = name.split(" -> ", 1)[1]
+        if name:
+            paths.add(name)
+    return sorted(paths)
+
+
 def changed_files() -> list[str]:
     paths: set[str] = set()
     for args in (
@@ -751,13 +804,11 @@ def changed_files() -> list[str]:
             paths.update(name for name in git_output(*args).splitlines() if name)
         except RuntimeError:
             pass
-    output = git_output("status", "--porcelain", "--untracked-files=all")
-    for line in output.splitlines():
-        name = line[3:].strip()
-        if " -> " in name:
-            name = name.split(" -> ", 1)[1]
-        if name:
-            paths.add(name)
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    paths.update(_parse_porcelain_changed_files(status.stdout))
     return sorted(paths)
 
 

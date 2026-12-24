@@ -32,7 +32,8 @@ def is_daily_quota_exhaustion(detail: str) -> bool:
     markers = (
         "DAILY QUOTA", "QUOTA EXCEEDED", "PER-DAY QUOTA", "PER DAY QUOTA",
         "REQUESTS PER DAY", "DAILY REQUEST LIMIT", "FREE_TIER_DAILY",
-        "LIMIT: 0", "QUOTA LIMIT REACHED",
+        "LIMIT: 0", "QUOTA LIMIT REACHED", "EXCEEDED YOUR CURRENT QUOTA",
+        "FREE-MODELS-PER-DAY", "OPENROUTER_FREE_TIER", "X-RATELIMIT-REMAINING': '0",
     )
     return any(marker in message for marker in markers)
 
@@ -134,9 +135,30 @@ def probe_gemini_helium() -> tuple[bool, str]:
         return False, f"{type(exc).__name__}: {_redact(str(exc), secret)}"
 
 
+def _rank_supervisor_routes(route_ids: list[str], routes: dict[str, Any]) -> list[str]:
+    """Rank every healthy tool-capable route; task-fit tags are preferences, never gates."""
+    weights = {
+        "planning": 1000, "architecture": 850, "reasoning": 700,
+        "structured_output": 550,
+    }
+    def priority(route_id: str):
+        route = routes[route_id]
+        capabilities = {str(value).lower() for value in route.capabilities}
+        task_types = {str(value).lower() for value in route.task_types}
+        fit = sum(weight for label, weight in weights.items()
+                  if label in capabilities or label in task_types)
+        planning_fit = 1 if {"planning", "reasoning", "tool_calling"}.issubset(capabilities) else 0
+        rank_score = dict(rank_model_routes("planning", {route_id: route})).get(route_id, 0)
+        context = int(route.context_window or 0)
+        return (-planning_fit, -fit, -rank_score, -context, route_id)
+    eligible = [route_id for route_id in route_ids
+                if route_id in routes and routes[route_id].supports_tools]
+    return sorted(set(eligible), key=priority)
+
+
 def main() -> int:
     gemini_ok, gemini_detail = probe_with_retries(probe_gemini_helium)
-    print(("PASS" if gemini_ok else "FAIL") + " | CENTRAL_SUPERVISOR | gemini-helium | " + gemini_detail)
+    print(("PASS" if gemini_ok else "UNAVAILABLE") + " | OPTIONAL_CENTRAL_ROUTE | gemini-helium | " + gemini_detail)
 
     configured = configured_model_routes()
     if not os.environ.get("MODEL_ROUTES_JSON", "").strip() and not any(
@@ -170,8 +192,15 @@ def main() -> int:
 
     healthy: list[str] = []
     failures = 0
+    exhausted_openrouter_keys: set[str] = set()
     for identity, route_ids in aliases.items():
         route = all_routes[route_ids[0]]
+        if route.provider.lower() == "openrouter" and route.secret_name in exhausted_openrouter_keys:
+            detail = "Skipped after FREE-MODELS-PER-DAY exhaustion for the shared OpenRouter credential."
+            for route_id in route_ids:
+                print(f"SKIP | {route_id} | {route.provider}/{route.model} | {detail}")
+            failures += len(route_ids)
+            continue
         secret = provider_secret_value(route.secret_name)
         ok, detail = probe_with_retries(probe_specialist, route, secret)
         for route_id in route_ids:
@@ -180,35 +209,29 @@ def main() -> int:
                 healthy.append(route_id)
         if not ok:
             failures += len(route_ids)
+            if route.provider.lower() == "openrouter" and is_daily_quota_exhaustion(detail):
+                exhausted_openrouter_keys.add(route.secret_name)
 
     # Persist only route IDs, never credential values. The orchestrator will expose only
     # routes that passed this exact live tool-call preflight during this workflow run.
     github_env = os.environ.get("GITHUB_ENV", "").strip()
+    healthy_ids = sorted(set(healthy))
+    fallback_route_ids = _rank_supervisor_routes(healthy_ids, all_routes)
     if github_env:
         with open(github_env, "a", encoding="utf-8") as handle:
-            handle.write("MODEL_ROUTE_HEALTH_JSON=" + json.dumps(sorted(set(healthy))) + "\n")
+            handle.write("MODEL_ROUTE_HEALTH_JSON=" + json.dumps(healthy_ids) + "\n")
+            handle.write("GEMINI_HELIUM_PREFLIGHT_OK=" + ("true" if gemini_ok else "false") + "\n")
+            handle.write("SUPERVISOR_FALLBACK_ROUTE_IDS=" + json.dumps(fallback_route_ids) + "\n")
+            if fallback_route_ids:
+                handle.write("SUPERVISOR_FALLBACK_ROUTE_ID=" + fallback_route_ids[0] + "\n")
 
-    print(f"\nPREFLIGHT SUMMARY | Gemini Helium={'PASS' if gemini_ok else 'FAIL'} | healthy_specialist_routes={len(set(healthy))} | unavailable_routes={failures}")
-    if not healthy:
-        print("No specialist route passed live tool-call verification.", file=sys.stderr)
+    print(f"\nPREFLIGHT SUMMARY | Gemini Helium={'PASS' if gemini_ok else 'UNAVAILABLE'} | healthy_tool_routes={len(healthy_ids)} | supervisor_routes={json.dumps(fallback_route_ids)} | unavailable_routes={failures}")
+    if not fallback_route_ids:
+        print("No credentialed route passed live tool-call verification; no supervisor route is available.", file=sys.stderr)
         return 1
     if not gemini_ok:
-        executable = {
-            route_id: all_routes[route_id]
-            for route_id in sorted(set(healthy))
-            if route_id in all_routes and route_supports_work_type(all_routes[route_id], "planning")
-        }
-        ranked = rank_model_routes("planning", executable)
-        if not ranked:
-            print("Gemini Helium is unavailable and no healthy tool-capable planning route can supervise this run.", file=sys.stderr)
-            return 1
-        fallback_route_id = ranked[0][0]
-        github_env = os.environ.get("GITHUB_ENV", "").strip()
-        if github_env:
-            with open(github_env, "a", encoding="utf-8") as handle:
-                handle.write("SUPERVISOR_FALLBACK_ROUTE_ID=" + fallback_route_id + "\n")
-        print(f"SUPERVISOR FALLBACK SELECTED | {fallback_route_id} | Gemini Helium unavailable")
-    print("Live model preflight passed. Failed routes are excluded from this run's dynamic registry.")
+        print(f"SUPERVISOR FALLBACK POOL SELECTED | {json.dumps(fallback_route_ids)} | Gemini Helium is optional")
+    print("Live model preflight passed. All healthy tool-capable routes remain eligible for dynamic selection.")
     return 0
 
 

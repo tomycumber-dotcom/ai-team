@@ -1,6 +1,8 @@
 """Tests that Gemini Helium remains the sole central supervisor."""
 from __future__ import annotations
 
+import ast
+import inspect
 import json
 import os
 import unittest
@@ -12,13 +14,30 @@ from github_tools import TOOL_DECLARATIONS
 
 
 class SupervisorAuthorityTests(unittest.TestCase):
+    def test_part_from_text_calls_always_pass_text_as_keyword(self):
+        source = inspect.getsource(orchestrator)
+        tree = ast.parse(source)
+        calls = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "from_text"
+            and isinstance(node.func.value, ast.Attribute)
+            and node.func.value.attr == "Part"
+        ]
+        self.assertGreaterEqual(len(calls), 1)
+        for call in calls:
+            with self.subTest(line=call.lineno):
+                self.assertEqual(call.args, [], "Part.from_text must not receive positional arguments")
+                self.assertIn("text", {keyword.arg for keyword in call.keywords})
+
     def test_gemini_control_loop_retries_transient_429_without_model_fallback(self):
         class QuotaError(Exception):
             code = 429
         response = object()
         client = type("Client", (), {
             "models": type("Models", (), {
-                "generate_content": Mock(side_effect=[QuotaError("RESOURCE_EXHAUSTED"), response])
+                "generate_content": Mock(side_effect=[QuotaError('429 RESOURCE_EXHAUSTED retryDelay: "5s"'), response])
             })()
         })()
         with patch.object(orchestrator.time, "sleep") as sleep:
@@ -29,7 +48,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual(client.models.generate_content.call_count, 2)
         sleep.assert_called_once_with(5)
 
-    def test_gemini_control_loop_does_not_retry_fatal_authentication_errors(self):
+    def test_gemini_authentication_failure_skips_retries_and_uses_dynamic_fallback(self):
         class AuthError(Exception):
             code = 401
         client = type("Client", (), {
@@ -37,12 +56,79 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 "generate_content": Mock(side_effect=AuthError("invalid credential"))
             })()
         })()
-        with patch.object(orchestrator.time, "sleep") as sleep:
-            with self.assertRaisesRegex(AuthError, "invalid credential"):
-                orchestrator.generate_gemini_with_retries(
-                    client, model="gemini-helium", contents=[], config={}, stage="test"
-                )
+        sentinel = object()
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[("coder", orchestrator.ROUTES["coder"])]),
+            patch.object(orchestrator, "_generate_with_openai_fallback", return_value=sentinel) as fallback,
+            patch.object(orchestrator.time, "sleep") as sleep,
+        ):
+            result = orchestrator.generate_gemini_with_retries(
+                client, model="gemini-helium", contents=[], config={}, stage="test"
+            )
+        self.assertIs(result, sentinel)
+        client.models.generate_content.assert_called_once()
+        fallback.assert_called_once_with([], {}, "test")
         sleep.assert_not_called()
+
+    def test_short_429_retry_delay_is_honored_but_daily_quota_fails_fast(self):
+        class QuotaError(Exception):
+            code = 429
+
+        recovered = object()
+        client = type("Client", (), {
+            "models": type("Models", (), {
+                "generate_content": Mock(side_effect=[
+                    QuotaError('429 RESOURCE_EXHAUSTED retryDelay: "12s"'),
+                    recovered,
+                ])
+            })()
+        })()
+        with patch.object(orchestrator.time, "sleep") as sleep:
+            result = orchestrator.generate_gemini_with_retries(
+                client, model="gemini-test", contents=[], config={}, stage="test-short-429"
+            )
+        self.assertIs(result, recovered)
+        sleep.assert_called_once_with(12.0)
+
+        daily = type("DailyQuotaError", (Exception,), {"code": 429})(
+            "429 RESOURCE_EXHAUSTED: free_tier_daily quota exceeded; Please retry in 24h"
+        )
+        daily_client = type("Client", (), {
+            "models": type("Models", (), {
+                "generate_content": Mock(side_effect=daily)
+            })()
+        })()
+        fallback = object()
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[]),
+            patch.object(orchestrator, "_generate_with_openai_fallback", return_value=fallback),
+            patch.object(orchestrator.time, "sleep") as daily_sleep,
+        ):
+            result = orchestrator.generate_gemini_with_retries(
+                daily_client, model="gemini-test", contents=[], config={}, stage="test-daily-429"
+            )
+        self.assertIs(result, fallback)
+        daily_client.models.generate_content.assert_called_once()
+        daily_sleep.assert_not_called()
+
+    def test_history_compacts_large_older_tool_results(self):
+        history = [
+            types.Content(
+                role="user",
+                parts=[types.Part.from_function_response(
+                    name="list_repository_files",
+                    response={"files": ["long-path-" + str(i) for i in range(2000)]},
+                )],
+            ),
+            types.Content(role="user", parts=[types.Part.from_text(text="recent context")]),
+        ]
+        compacted = orchestrator.compact_history_tool_results(
+            history, types, keep_recent=1, max_response_chars=200
+        )
+        self.assertEqual(compacted, 1)
+        response = history[0].parts[0].function_response.response
+        self.assertTrue(response["_truncated"])
+        self.assertLessEqual(len(response["_summary"]), 200)
 
     def test_plan_requires_exactly_the_seven_contract_keys(self):
         payload = {
@@ -205,7 +291,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
             report = orchestrator.build_success_report(
                 "owner/repo", "supervisor/test", "Inspect the repository.", "Inspection complete."
             )
-            self.assertIn("# Gemini Helium Central Supervisor — Execution Report\n\n", report)
+            self.assertIn("# Dynamic Central Supervisor — Execution Report\n\n", report)
             self.assertIn("- Repository: owner/repo\n", report)
             self.assertIn("## Human task\n\nInspect the repository.", report)
             self.assertNotIn("\\n", report)
@@ -222,14 +308,17 @@ class SupervisorAuthorityTests(unittest.TestCase):
             self.assertEqual(target.read_text(encoding="utf-8"), "SUPERVISOR_NO_CHANGES=true\n")
 
     def test_gemini_helium_success_is_accepted(self):
-        with patch.object(orchestrator, "build_plan_with_gemini", return_value='{"objective":"ok"}') as gemini:
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "GEMINI_HELIUM_PREFLIGHT_OK": "true"}),
+            patch.object(orchestrator, "build_plan_with_gemini", return_value='{"objective":"ok"}') as gemini,
+        ):
             result = orchestrator.build_plan("Inspect the repository.")
         self.assertEqual(result, '{"objective":"ok"}')
         gemini.assert_called_once()
 
     def test_transient_gemini_outage_retries_then_uses_preflight_fallback(self):
         with (
-            patch.dict(os.environ, {"SUPERVISOR_FALLBACK_ROUTE_ID": "test-route"}),
+            patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "GEMINI_HELIUM_PREFLIGHT_OK": "true", "SUPERVISOR_FALLBACK_ROUTE_ID": "test-route"}),
             patch.object(orchestrator, "build_plan_with_gemini", side_effect=RuntimeError("503 UNAVAILABLE")) as gemini,
             patch.object(orchestrator, "_generate_plan_with_openai_fallback", return_value='{"objective":"fallback"}') as fallback,
             patch.object(orchestrator.time, "sleep") as sleep,
@@ -243,7 +332,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
     def test_daily_quota_uses_fallback_without_waiting_for_retries(self):
         with (
-            patch.dict(os.environ, {"SUPERVISOR_FALLBACK_ROUTE_ID": "test-route"}),
+            patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "GEMINI_HELIUM_PREFLIGHT_OK": "true", "SUPERVISOR_FALLBACK_ROUTE_ID": "test-route"}),
             patch.object(orchestrator, "build_plan_with_gemini", side_effect=RuntimeError("429 daily quota exceeded")) as gemini,
             patch.object(orchestrator, "_generate_plan_with_openai_fallback", return_value='{"objective":"fallback"}') as fallback,
             patch.object(orchestrator.time, "sleep") as sleep,
@@ -256,25 +345,25 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
     def test_missing_gemini_key_uses_the_preflight_fallback(self):
         with (
-            patch.dict(os.environ, {"SUPERVISOR_FALLBACK_ROUTE_ID": "test-route"}),
-            patch.object(orchestrator, "build_plan_with_gemini", side_effect=RuntimeError("Missing required environment variable: GEMINI_API_KEY")) as gemini,
+            patch.dict(os.environ, {"GEMINI_API_KEY": "", "GEMINI_HELIUM_PREFLIGHT_OK": "false", "SUPERVISOR_FALLBACK_ROUTE_ID": "test-route"}),
+            patch.object(orchestrator, "build_plan_with_gemini") as gemini,
             patch.object(orchestrator, "_generate_plan_with_openai_fallback", return_value='{"objective":"fallback"}') as fallback,
             patch.object(orchestrator.time, "sleep") as sleep,
         ):
             result = orchestrator.build_plan("Inspect the repository.")
         self.assertEqual(result, '{"objective":"fallback"}')
-        gemini.assert_called_once()
+        gemini.assert_not_called()
         fallback.assert_called_once()
         sleep.assert_not_called()
 
-    def test_fallback_history_preserves_supervisor_system_role(self):
+    def test_fallback_history_always_contains_a_user_message(self):
         history = [
             types.Content(role="user", parts=[types.Part.from_text(text="Supervisor policy and task context.")]),
             types.Content(role="model", parts=[types.Part.from_text(text="Previous assistant reasoning.")]),
             types.Content(role="user", parts=[types.Part.from_text(text="Continue.")]),
         ]
         messages = orchestrator._fallback_messages(history)
-        self.assertEqual([item["role"] for item in messages], ["system", "assistant", "user"])
+        self.assertEqual([item["role"] for item in messages], ["user", "assistant", "user"])
         self.assertIn("Supervisor policy", messages[0]["content"])
 
     def test_openai_fallback_translates_tool_calls_back_to_genai_content(self):
@@ -286,7 +375,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         previous_audit = list(orchestrator.ORCHESTRATION_AUDIT)
         with (
             patch("openai.OpenAI", return_value=fake_client),
-            patch.object(orchestrator, "_fallback_supervisor_route", return_value=("test-route", orchestrator.ROUTES["planner"])),
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[("test-route", orchestrator.ROUTES["planner"])]),
             patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
         ):
             try:
@@ -304,6 +393,62 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual(kwargs["tool_choice"], "auto")
         self.assertGreater(len(kwargs["tools"]), 10)
 
+    def test_supervisor_control_fallback_rotates_after_primary_route_503(self):
+        from types import SimpleNamespace
+        failed = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=RuntimeError("InternalServerError: 503 UNAVAILABLE")))))
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="continued", tool_calls=[]))])
+        success = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=response))))
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[
+                ("planner", orchestrator.ROUTES["planner"]),
+                ("coder", orchestrator.ROUTES["coder"]),
+            ]),
+            patch("openai.OpenAI", side_effect=[failed, success]),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+        ):
+            result = orchestrator._generate_with_openai_fallback(
+                [types.Content(role="user", parts=[types.Part.from_text(text="Continue the task.")])],
+                {},
+                "supervisor control loop",
+            )
+        self.assertEqual(result.text, "continued")
+
+    def test_final_acceptance_invalid_json_rotates_to_next_route(self):
+        from types import SimpleNamespace
+        invalid_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="not json", tool_calls=[]))])
+        valid_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"decision":"ACCEPT"}', tool_calls=[]))])
+        invalid = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=invalid_response))))
+        valid = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=valid_response))))
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[
+                ("planner", orchestrator.ROUTES["planner"]),
+                ("coder", orchestrator.ROUTES["coder"]),
+            ]),
+            patch("openai.OpenAI", side_effect=[invalid, valid]),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+        ):
+            result = orchestrator._generate_with_openai_fallback(
+                [types.Content(role="user", parts=[types.Part.from_text(text="Review acceptance.")])],
+                {},
+                "final acceptance review",
+            )
+        self.assertEqual(json.loads(result.text)["decision"], "ACCEPT")
+
+    def test_planning_fallback_reports_each_failed_route(self):
+        from types import SimpleNamespace
+        first = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=RuntimeError("503 UNAVAILABLE")))))
+        second = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=RuntimeError("429 quota exhausted")))))
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[
+                ("planner", orchestrator.ROUTES["planner"]),
+                ("coder", orchestrator.ROUTES["coder"]),
+            ]),
+            patch("openai.OpenAI", side_effect=[first, second]),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "planner .*503 UNAVAILABLE.*coder .*429 quota exhausted"):
+                orchestrator._generate_plan_with_openai_fallback("Implement the task.")
+
     def test_control_loop_uses_fallback_when_gemini_client_is_unavailable(self):
         sentinel = object()
         with patch.object(orchestrator, "_generate_with_openai_fallback", return_value=sentinel) as fallback:
@@ -313,15 +458,111 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertIs(result, sentinel)
         fallback.assert_called_once_with([], {}, "supervisor control loop")
 
-    def test_non_transient_gemini_error_is_not_retried(self):
-        with patch.object(
-            orchestrator,
-            "build_plan_with_gemini",
-            side_effect=RuntimeError("invalid API key"),
-        ) as gemini:
-            with self.assertRaisesRegex(RuntimeError, "Gemini Helium is unavailable"):
+    def test_non_transient_gemini_error_is_not_retried_before_dynamic_fallback(self):
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "test-key", "GEMINI_HELIUM_PREFLIGHT_OK": "true"}),
+            patch.object(orchestrator, "build_plan_with_gemini", side_effect=RuntimeError("invalid API key")) as gemini,
+            patch.object(orchestrator, "_fallback_supervisor_routes", side_effect=RuntimeError("No healthy credentialed tool-calling model routes are available")),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "No healthy credentialed tool-calling model routes"):
                 orchestrator.build_plan("Inspect the repository.")
         gemini.assert_called_once()
+
+    def test_single_fallback_message_never_becomes_system_only(self):
+        from types import SimpleNamespace
+        system_only = SimpleNamespace(
+            role="system",
+            parts=[SimpleNamespace(text="Only the initial system context.")],
+        )
+        messages = orchestrator._fallback_messages([system_only])
+        self.assertEqual(messages[0]["role"], "user")
+        self.assertTrue(any(item["role"] == "user" for item in messages))
+        assistant_only = SimpleNamespace(
+            role="model",
+            parts=[SimpleNamespace(text="Assistant history only.")],
+        )
+        assistant_messages = orchestrator._fallback_messages([assistant_only])
+        self.assertEqual([item["role"] for item in assistant_messages], ["assistant", "user"])
+
+    def test_fallback_pool_includes_xkiro_without_planning_tags(self):
+        routes = {"coder": orchestrator.ROUTES["coder"]}
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_FALLBACK_ROUTE_IDS": "[]", "SUPERVISOR_FALLBACK_ROUTE_ID": ""}),
+            patch.object(orchestrator, "available_executable_model_routes", return_value=routes),
+        ):
+            selected = orchestrator._fallback_supervisor_routes()
+        self.assertEqual([route_id for route_id, _route in selected], ["coder"])
+        self.assertEqual(selected[0][1].provider, "xKiro")
+
+    def test_fallback_pool_ranks_planning_fit_before_generic_tool_routes(self):
+        routes = {"coder": orchestrator.ROUTES["coder"], "planner": orchestrator.ROUTES["planner"]}
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_FALLBACK_ROUTE_IDS": '["coder","planner"]', "SUPERVISOR_FALLBACK_ROUTE_ID": "coder"}),
+            patch.object(orchestrator, "available_executable_model_routes", return_value=routes),
+        ):
+            selected = orchestrator._fallback_supervisor_routes()
+        self.assertEqual([route_id for route_id, _route in selected], ["planner", "coder"])
+
+    def test_missing_gemini_key_executes_xkiro_for_planning(self):
+        from types import SimpleNamespace
+        plan = {
+            "objective": "Complete the requested work",
+            "task_type": "implementation",
+            "implementation_plan": ["Inspect", "Implement"],
+            "acceptance_criteria": ["Tests pass"],
+            "likely_files": ["README.md"],
+            "delegation": ["coder"],
+            "risks_and_gates": ["No main writes"],
+        }
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(plan)))])
+        fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=response))))
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "", "GEMINI_HELIUM_PREFLIGHT_OK": "false"}),
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[("coder", orchestrator.ROUTES["coder"])]),
+            patch("openai.OpenAI", return_value=fake_client),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+            patch.object(orchestrator, "build_plan_with_gemini") as gemini,
+        ):
+            result = orchestrator.build_plan("Implement the task.")
+        self.assertIn("Complete the requested work", result)
+        gemini.assert_not_called()
+        self.assertEqual(fake_client.chat.completions.create.call_args.kwargs["model"], orchestrator.ROUTES["coder"].model)
+
+    def test_missing_gemini_key_executes_xkiro_for_supervisor_control(self):
+        from types import SimpleNamespace
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Supervisor task completed.", tool_calls=[]))])
+        fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=response))))
+        previous = list(orchestrator.ORCHESTRATION_AUDIT)
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "", "GEMINI_HELIUM_PREFLIGHT_OK": "false"}),
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[("coder", orchestrator.ROUTES["coder"])]),
+            patch("openai.OpenAI", return_value=fake_client),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+        ):
+            try:
+                result = orchestrator.generate_gemini_with_retries(
+                    None,
+                    model="unused",
+                    contents=[types.Content(role="user", parts=[types.Part.from_text(text="Run supervisor tools.")])],
+                    config={},
+                    stage="supervisor control loop",
+                )
+            finally:
+                events = list(orchestrator.ORCHESTRATION_AUDIT)
+                orchestrator.ORCHESTRATION_AUDIT[:] = previous
+        self.assertEqual(result.text, "Supervisor task completed.")
+        self.assertTrue(any(
+            event.get("event") == "supervisor_fallback_used"
+            and event.get("provider") == "xKiro"
+            and event.get("model") == orchestrator.ROUTES["coder"].model
+            for event in events
+        ))
+
+    def test_missing_specialist_route_is_reranked_to_a_healthy_tool_route(self):
+        routes = {"coder": orchestrator.ROUTES["coder"], "planner": orchestrator.ROUTES["planner"]}
+        selected = orchestrator._rank_specialist_routes("implementation", "removed-route", [], routes)
+        self.assertEqual(selected[0], "coder")
+        self.assertIn("planner", selected)
 
     def test_function_responses_are_grouped_in_one_supported_user_turn(self):
         content = orchestrator.build_function_response_content(

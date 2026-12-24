@@ -1,10 +1,14 @@
 """Regression tests for transient failures in the live model preflight."""
+import json
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from smoke_test import (
-    PREFLIGHT_RETRY_DELAYS, is_daily_quota_exhaustion,
-    is_transient_preflight_failure, probe_with_retries,
+    PREFLIGHT_RETRY_DELAYS, _rank_supervisor_routes, is_daily_quota_exhaustion,
+    is_transient_preflight_failure, main, probe_with_retries,
 )
 
 
@@ -28,11 +32,103 @@ class PreflightRetryTests(unittest.TestCase):
 
     @patch("time.sleep")
     def test_daily_quota_failure_skips_all_retries(self, sleep):
-        probe = unittest.mock.Mock(return_value=(False, "429 daily quota exceeded"))
-        result = probe_with_retries(probe, retry_delays=(2, 5, 10))
-        self.assertEqual(result, (False, "429 daily quota exceeded"))
-        probe.assert_called_once()
+        for marker in (
+            "429 daily quota exceeded",
+            "EXCEEDED YOUR CURRENT QUOTA",
+            "FREE-MODELS-PER-DAY",
+            "OPENROUTER_FREE_TIER",
+            "X-RATELIMIT-REMAINING': '0",
+        ):
+            with self.subTest(marker=marker):
+                probe = unittest.mock.Mock(return_value=(False, marker))
+                result = probe_with_retries(probe, retry_delays=(2, 5, 10))
+                self.assertEqual(result, (False, marker))
+                probe.assert_called_once()
         sleep.assert_not_called()
+
+    def test_recognizes_current_daily_quota_markers(self):
+        for detail in (
+            "EXCEEDED YOUR CURRENT QUOTA",
+            "FREE-MODELS-PER-DAY",
+            "OPENROUTER_FREE_TIER",
+            "X-RATELIMIT-REMAINING': '0",
+        ):
+            with self.subTest(detail=detail):
+                self.assertTrue(is_daily_quota_exhaustion(detail))
+
+    def test_supervisor_route_ranking_keeps_generic_tool_routes(self):
+        routes = {
+            "generic": SimpleNamespace(
+                supports_tools=True, capabilities=("coding", "tool_calling"),
+                task_types=("implementation",), context_window=100000,
+            ),
+            "reasoning": SimpleNamespace(
+                supports_tools=True, capabilities=("reasoning", "tool_calling", "structured_output"),
+                task_types=("architecture",), context_window=64000,
+            ),
+            "planning": SimpleNamespace(
+                supports_tools=True, capabilities=("planning", "reasoning", "tool_calling"),
+                task_types=("planning",), context_window=32000,
+            ),
+        }
+        ranked = _rank_supervisor_routes(list(routes), routes)
+        self.assertEqual(ranked[0], "planning")
+        self.assertIn("reasoning", ranked)
+        self.assertIn("generic", ranked)
+
+    def test_missing_gemini_does_not_fail_when_xkiro_tool_route_is_healthy(self):
+        route = SimpleNamespace(
+            provider="xKiro", model="qwen3-coder-plus", base_url="https://xkiro.invalid/v1",
+            secret_name="XKIRO_API_KEY", supports_tools=True, capabilities=("coding", "tool_calling"),
+            task_types=("implementation",), context_window=128000,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            github_env = Path(directory) / "github-env"
+            with (
+                patch.dict("os.environ", {"GITHUB_ENV": str(github_env), "MODEL_PREFLIGHT_DISCOVERED_LIMIT": "0"}, clear=True),
+                patch("smoke_test.configured_model_routes", return_value={"xkiro": route}),
+                patch("smoke_test.available_model_routes", return_value={"xkiro": route}),
+                patch("smoke_test.provider_secret_value", return_value="test-secret"),
+                patch("smoke_test.probe_with_retries", side_effect=[
+                    (False, "GEMINI_API_KEY is not configured."),
+                    (True, "tool_call=PASS"),
+                ]),
+            ):
+                self.assertEqual(main(), 0)
+            values = dict(line.split("=", 1) for line in github_env.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(json.loads(values["SUPERVISOR_FALLBACK_ROUTE_IDS"]), ["xkiro"])
+        self.assertEqual(values["SUPERVISOR_FALLBACK_ROUTE_ID"], "xkiro")
+        self.assertEqual(values["GEMINI_HELIUM_PREFLIGHT_OK"], "false")
+
+    def test_openrouter_daily_quota_skips_remaining_models_for_same_key(self):
+        def route(provider, model, secret_name):
+            return SimpleNamespace(
+                provider=provider, model=model, base_url="https://api.invalid/v1",
+                secret_name=secret_name, supports_tools=True,
+                capabilities=("tool_calling", "reasoning"), task_types=(), context_window=32000,
+            )
+        routes = {
+            "or-free-a": route("OpenRouter", "free-a", "OPENROUTER_API_KEY"),
+            "or-free-b": route("OpenRouter", "free-b", "OPENROUTER_API_KEY"),
+            "xkiro": route("xKiro", "coder", "XKIRO_API_KEY"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            github_env = Path(directory) / "github-env"
+            with (
+                patch.dict("os.environ", {"GITHUB_ENV": str(github_env), "MODEL_PREFLIGHT_DISCOVERED_LIMIT": "0"}, clear=True),
+                patch("smoke_test.configured_model_routes", return_value=routes),
+                patch("smoke_test.available_model_routes", return_value=routes),
+                patch("smoke_test.provider_secret_value", return_value="test-secret"),
+                patch("smoke_test.probe_with_retries", side_effect=[
+                    (False, "Gemini key missing"),
+                    (False, "429 FREE-MODELS-PER-DAY"),
+                    (True, "tool_call=PASS"),
+                ]) as probe,
+            ):
+                self.assertEqual(main(), 0)
+            values = dict(line.split("=", 1) for line in github_env.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(probe.call_count, 3)  # Gemini, first OpenRouter model, xKiro; second OpenRouter model was skipped.
+        self.assertEqual(json.loads(values["SUPERVISOR_FALLBACK_ROUTE_IDS"]), ["xkiro"])
 
     def test_does_not_retry_permanent_configuration_failures(self):
         self.assertFalse(is_transient_preflight_failure("401 invalid API key"))

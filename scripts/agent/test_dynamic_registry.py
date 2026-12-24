@@ -392,14 +392,23 @@ class DynamicModelRegistryTests(unittest.TestCase):
 
 
     def test_builtin_routes_declare_capabilities_for_dynamic_ranking(self) -> None:
-        routes = configured_model_routes()
-        for route_id, route in routes.items():
-            if route_id in {"planner", "coder", "architect", "code_reviewer", "ux_reviewer", "openrouter/free"}:
-                self.assertIn("tool_calling", route.capabilities, route_id)
-        self.assertEqual(rank_model_routes("implementation", routes)[0][0], "coder")
-        self.assertEqual(rank_model_routes("planning", routes)[0][0], "planner")
-        self.assertEqual(rank_model_routes("security_audit", routes)[0][0], "architect")
-        self.assertTrue(route_supports_work_type(routes["coder"], "testing"))
+        # Live provider variables must not alter this built-in registry contract test.
+        with patch.dict(os.environ, {}, clear=True):
+            routes = configured_model_routes()
+            for route_id, route in routes.items():
+                if route_id in {"planner", "coder", "architect", "code_reviewer", "ux_reviewer", "openrouter/free"}:
+                    self.assertIn("tool_calling", route.capabilities, route_id)
+            self.assertEqual(rank_model_routes("implementation", routes)[0][0], "coder")
+            self.assertEqual(rank_model_routes("planning", routes)[0][0], "planner")
+            self.assertEqual(rank_model_routes("security_audit", routes)[0][0], "architect")
+            self.assertTrue(route_supports_work_type(routes["coder"], "testing"))
+
+    def test_builtin_route_contract_is_stable_with_live_nvidia_models(self) -> None:
+        with patch.dict(os.environ, {
+            "NVIDIA_MODELS": "live-nvidia-model-a,live-nvidia-model-b",
+            "NVIDIA_API_KEY": "test-only-placeholder",
+        }, clear=False):
+            self.test_builtin_routes_declare_capabilities_for_dynamic_ranking()
 
     def test_non_tool_capable_configured_route_is_not_executable(self) -> None:
         registry = {

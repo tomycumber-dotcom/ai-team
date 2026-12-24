@@ -13,6 +13,52 @@ from config import MAX_TASK_CHARS, ModelRoute, validate_task_length
 
 
 class AgentTaskModeTests(unittest.TestCase):
+    def test_tool_call_serialization_preserves_extra_content_and_thought_signature(self):
+        class ToolCall:
+            id = "call_google"
+            type = "function"
+            function = SimpleNamespace(name="list_project_files", arguments="{}")
+            extra_content = {"google": {"thought_signature": "sig-123"}}
+            model_extra = {"provider_trace": "trace-456"}
+
+            def model_dump(self, exclude_none=True):
+                return {
+                    "id": self.id,
+                    "type": self.type,
+                    "function": {"name": self.function.name, "arguments": self.function.arguments},
+                    "extra_content": self.extra_content,
+                }
+
+        serialized = run_agent._serialize_openai_tool_call(ToolCall())
+        self.assertEqual(serialized["extra_content"]["google"]["thought_signature"], "sig-123")
+        self.assertEqual(serialized["provider_trace"], "trace-456")
+        self.assertEqual(serialized["function"]["name"], "list_project_files")
+
+    def test_tool_call_serialization_copies_extra_metadata_without_model_dump(self):
+        call = SimpleNamespace(
+            id="call_fallback",
+            type="function",
+            function=SimpleNamespace(name="list_project_files", arguments="{}"),
+            extra_content={"thought_signature": "sig-fallback"},
+            model_extra={"provider_metadata": {"source": "test"}},
+        )
+        serialized = run_agent._serialize_openai_tool_call(call)
+        self.assertEqual(serialized["extra_content"]["thought_signature"], "sig-fallback")
+        self.assertEqual(serialized["provider_metadata"]["source"], "test")
+
+    def test_porcelain_parser_preserves_first_filename_characters(self):
+        output = (
+            " M scripts/agent/run_agent.py\n"
+            "?? LINGUA_LEARNING_Flexible_Pool_Report.txt\n"
+        )
+        self.assertEqual(
+            run_agent._parse_porcelain_changed_files(output),
+            [
+                "LINGUA_LEARNING_Flexible_Pool_Report.txt",
+                "scripts/agent/run_agent.py",
+            ],
+        )
+
     def test_record_usage_prefers_provider_returned_model_name(self):
         route = ModelRoute(
             role="free route",
