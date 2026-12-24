@@ -31,10 +31,12 @@ class PreflightRetryTests(unittest.TestCase):
 
     @patch("time.sleep")
     def test_daily_quota_failure_skips_all_retries(self, sleep):
-        probe = unittest.mock.Mock(return_value=(False, "429 daily quota exceeded"))
-        result = probe_with_retries(probe, retry_delays=(2, 5, 10))
-        self.assertEqual(result, (False, "429 daily quota exceeded"))
-        probe.assert_called_once()
+        for marker in ("429 daily quota exceeded", "EXCEEDED YOUR CURRENT QUOTA", "FREE-MODELS-PER-DAY"):
+            with self.subTest(marker=marker):
+                probe = unittest.mock.Mock(return_value=(False, marker))
+                result = probe_with_retries(probe, retry_delays=(2, 5, 10))
+                self.assertEqual(result, (False, marker))
+                probe.assert_called_once()
         sleep.assert_not_called()
 
     def test_does_not_retry_permanent_configuration_failures(self):
@@ -99,6 +101,7 @@ class PreflightRetryTests(unittest.TestCase):
                 patch("smoke_test.available_model_routes", return_value=routes),
                 patch("smoke_test.provider_secret_value", return_value="test-key"),
                 patch("smoke_test.probe_with_retries", side_effect=probe),
+                patch("smoke_test.route_supports_work_type", return_value=True),
             ):
                 self.assertEqual(__import__("smoke_test").main(), 0)
             self.assertEqual(probe_calls, ["free-model-a", "coder"])
