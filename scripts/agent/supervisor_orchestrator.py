@@ -77,13 +77,23 @@ TRANSIENT_PROVIDER_MARKERS = (
 GEMINI_RETRY_DELAYS = (5, 15, 30)
 
 
+def is_daily_quota_error(error: Exception) -> bool:
+    """Daily quota exhaustion cannot recover within the short retry window."""
+    message = str(error).upper()
+    return any(marker in message for marker in (
+        "DAILY QUOTA", "QUOTA EXCEEDED", "PER-DAY QUOTA", "PER DAY QUOTA",
+        "REQUESTS PER DAY", "DAILY REQUEST LIMIT", "FREE_TIER_DAILY",
+        "LIMIT: 0", "QUOTA LIMIT REACHED", "EXCEEDED YOUR CURRENT QUOTA",
+    ))
+
+
 def is_transient_provider_error(error: Exception) -> bool:
     """Identify temporary capacity, rate-limit, and gateway failures."""
     message = str(error).upper()
     code = getattr(error, "code", None) or getattr(error, "status_code", None)
     return str(code) in {"408", "429", "500", "502", "503", "504", "529"} or any(
         marker in message for marker in TRANSIENT_PROVIDER_MARKERS
-    )
+    ) or is_daily_quota_error(error)
 
 
 def plan_prompt(task: str) -> str:
@@ -192,7 +202,7 @@ def build_plan(task: str) -> str:
             return plan
         except Exception as exc:
             last_error = exc
-            if not is_transient_provider_error(exc):
+            if not is_transient_provider_error(exc) or is_daily_quota_error(exc):
                 break
             if attempt < len(GEMINI_RETRY_DELAYS):
                 delay = GEMINI_RETRY_DELAYS[attempt]
@@ -981,8 +991,8 @@ def generate_gemini_with_retries(
             )
         except Exception as exc:
             last_error = exc
-            if not is_transient_provider_error(exc):
-                raise
+            if not is_transient_provider_error(exc) or is_daily_quota_error(exc):
+                break
             if attempt < len(GEMINI_RETRY_DELAYS):
                 delay = GEMINI_RETRY_DELAYS[attempt]
                 print(
