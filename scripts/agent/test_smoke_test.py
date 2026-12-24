@@ -106,7 +106,8 @@ class PreflightRetryTests(unittest.TestCase):
             ):
                 self.assertEqual(__import__("smoke_test").main(), 0)
             self.assertEqual(probe_calls, ["free-model-a", "coder"])
-            self.assertEqual(env_file.read() if False else open(env_file.name, encoding="utf-8").read().count("MODEL_ROUTE_HEALTH_JSON="), 1)
+            with open(env_file.name, encoding="utf-8") as saved_env:
+                self.assertEqual(saved_env.read().count("MODEL_ROUTE_HEALTH_JSON="), 1)
             sleep.assert_not_called()
 
     def test_all_ranked_supervisor_fallback_routes_are_written_to_github_env(self):
@@ -133,7 +134,8 @@ class PreflightRetryTests(unittest.TestCase):
                 patch("smoke_test.rank_model_routes", return_value=[("route-a", 10), ("route-b", 9)]),
             ):
                 self.assertEqual(__import__("smoke_test").main(), 0)
-            contents = open(env_file.name, encoding="utf-8").read()
+            with open(env_file.name, encoding="utf-8") as saved_env:
+                contents = saved_env.read()
             self.assertIn('SUPERVISOR_FALLBACK_ROUTE_IDS=["route-a", "route-b"]', contents)
             self.assertIn("SUPERVISOR_FALLBACK_ROUTE_ID=route-a", contents)
 
