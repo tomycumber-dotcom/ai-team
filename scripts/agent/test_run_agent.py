@@ -46,6 +46,19 @@ class AgentTaskModeTests(unittest.TestCase):
         self.assertEqual(serialized["extra_content"]["thought_signature"], "sig-fallback")
         self.assertEqual(serialized["provider_metadata"]["source"], "test")
 
+    def test_porcelain_parser_preserves_first_filename_characters(self):
+        output = (
+            " M scripts/agent/run_agent.py\n"
+            "?? LINGUA_LEARNING_Flexible_Pool_Report.txt\n"
+        )
+        self.assertEqual(
+            run_agent._parse_porcelain_changed_files(output),
+            [
+                "LINGUA_LEARNING_Flexible_Pool_Report.txt",
+                "scripts/agent/run_agent.py",
+            ],
+        )
+
     def test_record_usage_prefers_provider_returned_model_name(self):
         route = ModelRoute(
             role="free route",
