@@ -621,5 +621,49 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
 
 
+    def test_control_loop_fallback_rotates_after_503(self):
+        from types import SimpleNamespace
+        route_a = SimpleNamespace(provider="OpenRouter", model="free-a", base_url="https://a", secret_name="OPENROUTER_API_KEY")
+        route_b = SimpleNamespace(provider="NVIDIA", model="model-b", base_url="https://b", secret_name="NVIDIA_API_KEY")
+        failed = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=RuntimeError("InternalServerError: 503 UNAVAILABLE")))))
+        success_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="continue", tool_calls=[]))])
+        success = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=success_response))))
+        history = [types.Content(role="user", parts=[types.Part.from_text(text="Continue the supervisor task.")])]
+        previous = list(orchestrator.ORCHESTRATION_AUDIT)
+        orchestrator.ORCHESTRATION_AUDIT.clear()
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[("route-a", route_a), ("route-b", route_b)]),
+            patch("openai.OpenAI", side_effect=[failed, failed, failed, success]),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+            patch.object(orchestrator.time, "sleep"),
+        ):
+            try:
+                response = orchestrator._generate_with_openai_fallback(history, {}, "supervisor control loop")
+            finally:
+                audit = list(orchestrator.ORCHESTRATION_AUDIT)
+                orchestrator.ORCHESTRATION_AUDIT[:] = previous
+        self.assertEqual(response.text, "continue")
+        self.assertTrue(any(item.get("event") == "supervisor_fallback_route_rotation" for item in audit))
+        self.assertTrue(any(item.get("event") == "supervisor_fallback_succeeded" and item.get("route_id") == "route-b" for item in audit))
+
+    def test_invalid_final_acceptance_json_rotates_to_next_route(self):
+        from types import SimpleNamespace
+        route_a = SimpleNamespace(provider="OpenRouter", model="free-a", base_url="https://a", secret_name="OPENROUTER_API_KEY")
+        route_b = SimpleNamespace(provider="NVIDIA", model="model-b", base_url="https://b", secret_name="NVIDIA_API_KEY")
+        def client_with_text(value):
+            response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=value, tool_calls=[]))])
+            return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=response))))
+        history = [types.Content(role="user", parts=[types.Part.from_text(text="Review acceptance.")])]
+        fenced = chr(96) * 3 + 'json\n{"decision":"approve"}\n' + chr(96) * 3
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[("route-a", route_a), ("route-b", route_b)]),
+            patch("openai.OpenAI", side_effect=[client_with_text("not-json"), client_with_text(fenced)]),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+        ):
+            response = orchestrator._generate_with_openai_fallback(history, {}, "final acceptance review")
+        self.assertEqual(json.loads(orchestrator._strip_json_fence(response.text))["decision"], "approve")
+
+
+
 if __name__ == "__main__":
     unittest.main()
