@@ -1169,7 +1169,9 @@ def generate_gemini_with_retries(
         except Exception as exc:
             last_error = exc
             if not is_transient_provider_error(exc):
-                if not os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip():
+                try:
+                    _fallback_supervisor_routes()
+                except RuntimeError:
                     raise
                 break
             if is_daily_quota_error(exc):
@@ -1181,8 +1183,7 @@ def generate_gemini_with_retries(
                     f"({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
                 )
                 time.sleep(delay)
-    fallback_selected = bool(os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip())
-    if last_error is not None and fallback_selected:
+    if last_error is not None:
         return _generate_with_openai_fallback(contents, config, stage)
     raise RuntimeError(
         f"Gemini Helium {stage} failed with a non-transient error: "
