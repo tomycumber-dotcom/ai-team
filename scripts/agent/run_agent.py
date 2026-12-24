@@ -779,6 +779,20 @@ def git_output(*args: str) -> str:
     return result.stdout.strip()
 
 
+def _parse_porcelain_changed_files(output: str) -> list[str]:
+    """Extract paths from raw porcelain output without stripping filename characters."""
+    paths: set[str] = set()
+    for line in output.splitlines():
+        if len(line) < 4:
+            continue
+        name = line[3:]
+        if " -> " in name:
+            name = name.split(" -> ", 1)[1]
+        if name:
+            paths.add(name)
+    return sorted(paths)
+
+
 def changed_files() -> list[str]:
     paths: set[str] = set()
     for args in (
@@ -790,13 +804,11 @@ def changed_files() -> list[str]:
             paths.update(name for name in git_output(*args).splitlines() if name)
         except RuntimeError:
             pass
-    output = git_output("status", "--porcelain", "--untracked-files=all")
-    for line in output.splitlines():
-        name = line[3:].strip()
-        if " -> " in name:
-            name = name.split(" -> ", 1)[1]
-        if name:
-            paths.add(name)
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    paths.update(_parse_porcelain_changed_files(status.stdout))
     return sorted(paths)
 
 
