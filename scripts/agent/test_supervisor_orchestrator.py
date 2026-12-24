@@ -71,7 +71,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
             )
         self.assertIs(result, sentinel)
         client.models.generate_content.assert_called_once()
-        fallback.assert_called_once_with([], {}, "test", None)
+        fallback.assert_called_once_with([], {}, "test")
         sleep.assert_not_called()
 
     def test_short_429_retry_delay_is_honored_but_daily_quota_fails_fast(self):
