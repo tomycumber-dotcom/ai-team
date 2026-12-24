@@ -307,6 +307,62 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual(kwargs["tool_choice"], "auto")
         self.assertGreater(len(kwargs["tools"]), 10)
 
+    def test_supervisor_control_fallback_rotates_after_primary_route_503(self):
+        from types import SimpleNamespace
+        failed = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=RuntimeError("InternalServerError: 503 UNAVAILABLE")))))
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="continued", tool_calls=[]))])
+        success = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=response))))
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[
+                ("planner", orchestrator.ROUTES["planner"]),
+                ("coder", orchestrator.ROUTES["coder"]),
+            ]),
+            patch("openai.OpenAI", side_effect=[failed, success]),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+        ):
+            result = orchestrator._generate_with_openai_fallback(
+                [types.Content(role="user", parts=[types.Part.from_text(text="Continue the task.")])],
+                {},
+                "supervisor control loop",
+            )
+        self.assertEqual(result.text, "continued")
+
+    def test_final_acceptance_invalid_json_rotates_to_next_route(self):
+        from types import SimpleNamespace
+        invalid_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="not json", tool_calls=[]))])
+        valid_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"decision":"ACCEPT"}', tool_calls=[]))])
+        invalid = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=invalid_response))))
+        valid = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=valid_response))))
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[
+                ("planner", orchestrator.ROUTES["planner"]),
+                ("coder", orchestrator.ROUTES["coder"]),
+            ]),
+            patch("openai.OpenAI", side_effect=[invalid, valid]),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+        ):
+            result = orchestrator._generate_with_openai_fallback(
+                [types.Content(role="user", parts=[types.Part.from_text(text="Review acceptance.")])],
+                {},
+                "final acceptance review",
+            )
+        self.assertEqual(json.loads(result.text)["decision"], "ACCEPT")
+
+    def test_planning_fallback_reports_each_failed_route(self):
+        from types import SimpleNamespace
+        first = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=RuntimeError("503 UNAVAILABLE")))))
+        second = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=RuntimeError("429 quota exhausted")))))
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[
+                ("planner", orchestrator.ROUTES["planner"]),
+                ("coder", orchestrator.ROUTES["coder"]),
+            ]),
+            patch("openai.OpenAI", side_effect=[first, second]),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "planner .*503 UNAVAILABLE.*coder .*429 quota exhausted"):
+                orchestrator._generate_plan_with_openai_fallback("Implement the task.")
+
     def test_control_loop_uses_fallback_when_gemini_client_is_unavailable(self):
         sentinel = object()
         with patch.object(orchestrator, "_generate_with_openai_fallback", return_value=sentinel) as fallback:
