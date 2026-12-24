@@ -1,0 +1,94 @@
+LINGUA LEARNING — FLEXIBLE MODEL POOL AND MESSAGE COMPATIBILITY REPORT
+==========================================================================
+
+Repository
+----------
+Repository: tomycumber-dotcom/Lingua-learning
+Base branch: main
+Working branch: fix/flexible-model-pool-and-messages
+Latest implementation commit: ddaee4eb069e059d54ac18893995b4390eb3c6af
+Draft PR: pending creation
+Secrets policy: no GitHub secret or variable was deleted or changed; no model was removed.
+This report contains no credential values.
+
+Architecture and code changes
+-----------------------------
+1. scripts/agent/supervisor_orchestrator.py
+   - _fallback_messages maps every non-model GenAI message to an OpenAI-compatible
+     user message, keeps model messages as assistant, and injects a user continuation
+     if the history otherwise contains no user role.
+   - Added _fallback_supervisor_routes() to select every currently executable,
+     credentialed, tool-calling route. Planning-capable routes rank first, followed
+     by architecture/reasoning/structured-output fit, capability score, and context.
+     SUPERVISOR_FALLBACK_ROUTE_IDS and the legacy single ID are hints, not hard gates.
+   - Planning, supervisor control-loop, and final-acceptance fallback now rotate
+     through the full healthy route pool. Failures and transitions are recorded in
+     ORCHESTRATION_AUDIT with route/provider/model; aggregate failures are redacted.
+   - Gemini is used only when its key exists and its live preflight flag is not false.
+     Missing credentials or failed preflight bypass the primary route immediately.
+   - Planning and final-acceptance JSON parsing strips optional Markdown fences.
+   - Specialist routing ranks exact work-type matches first, then retains all other
+     healthy tool-calling routes. Existing reconcile/rollback remains before retrying
+     after any failed attempt with partial remote or local changes.
+   - TaskGrant, Ed25519 verification, safe_repo_path, acceptance gates, scoped tokens,
+     and credential revocation code were not weakened or removed.
+
+2. scripts/agent/smoke_test.py
+   - Gemini Helium is an optional primary probe, not a preflight gate.
+   - The supervisor pool exports every healthy tool-capable route, including routes
+     without planning labels, in SUPERVISOR_FALLBACK_ROUTE_IDS and preserves the
+     compatibility SUPERVISOR_FALLBACK_ROUTE_ID.
+   - Exports GEMINI_HELIUM_PREFLIGHT_OK and MODEL_ROUTE_HEALTH_JSON.
+   - Adds daily quota markers and skips remaining OpenRouter free routes sharing the
+     exhausted OpenRouter API key for the current preflight.
+
+3. .github/workflows/gemini-helium-central-supervisor.yml
+   - Passes the full fallback route list and Gemini preflight status to orchestration.
+   - Enables the live-preflight E2E job for workflow_dispatch on the new branch.
+   - Renames workflow/task labels to reflect the dynamic supervisor architecture.
+
+4. scripts/agent/test_supervisor_orchestrator.py
+   - Covers system-only/one-message history conversion, optional Gemini, xKiro planning
+     and control-loop fallback, ranked route-pool selection, 503 rotation, invalid
+     final-acceptance JSON rotation, aggregate failure diagnostics, and specialist
+     route reranking.
+
+5. scripts/agent/test_smoke_test.py
+   - Covers daily quota markers/no-retry behavior, ranking of planning and generic
+     tool-calling routes, successful preflight without a Gemini key, and skipping
+     additional OpenRouter free models after shared-key daily quota exhaustion.
+
+Automated validation
+--------------------
+py_compile / compileall: PENDING CI
+.github/scripts unittest discover: PENDING CI
+scripts/agent unittest discover: PENDING CI
+Run IDs and exact passed/failed/error counts: PENDING CI
+
+Live E2E
+--------
+Not yet executed for this branch.
+Expected live evidence to record after the workflow completes:
+- Run ID and Job ID
+- Whether the 400 GenerateContentRequest.contents error is absent
+- SUPERVISOR_FALLBACK_ROUTE_IDS actually selected by live preflight
+- Provider/model used for planning, supervisor control loop, and final acceptance
+- Whether a Draft PR was opened by the E2E task
+- Whether all short-lived tokens/grants were revoked
+- Any remaining redacted error
+
+Manual workflow trigger (if workflow_dispatch is not available to the connected tool)
+-------------------------------------------------------------------------------------
+Open GitHub Actions -> LINGUA LEARNING Dynamic Model Supervisor.
+Select branch: fix/flexible-model-pool-and-messages.
+Choose Run workflow and provide a prompt, for example:
+"Verify that planning, supervisor control-loop, and final acceptance work through the
+healthy dynamic tool-calling model pool with Gemini absent or unhealthy. Report the
+selected route IDs, actual provider/model for each stage, the absence or presence of
+the contents-not-specified error, Draft PR result, and token/grant revocation evidence.
+Do not modify main or merge any PR."
+
+Pull request policy
+-------------------
+A new Draft PR will target main. It must remain unmerged until explicitly approved.
+No direct main-branch write or automatic merge is permitted.
