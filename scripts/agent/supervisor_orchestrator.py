@@ -65,6 +65,16 @@ PLAN_SCHEMA = {
         "acceptance_criteria", "likely_files", "delegation", "risks_and_gates",
     ],
 }
+def final_acceptance_schema_instructions() -> str:
+    """Render the authoritative acceptance contract for every model route."""
+    return (
+        "Return only a JSON object matching this complete schema, with every required field: "
+        + json.dumps(FINAL_ACCEPTANCE_SCHEMA, ensure_ascii=False, sort_keys=True)
+        + ". final_report is mandatory and must be a non-empty string. Never fabricate acceptance "
+        "or evidence; if proof is insufficient, return REVISE with explicit findings and blockers."
+    )
+
+
 PLAN_KEYS = (
     "implementation_plan", "acceptance_criteria", "likely_files",
     "delegation", "risks_and_gates",
@@ -1191,10 +1201,7 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                 kwargs["messages"] = [*messages, {
                     "role": "system",
                     "content": (
-                        "Return only JSON matching this complete schema, with every required field: "
-                        + json.dumps(FINAL_ACCEPTANCE_SCHEMA, ensure_ascii=False)
-                        + ". final_report is mandatory and must be a non-empty string. Never fabricate "
-                        "acceptance or evidence; if proof is insufficient, return REVISE with blockers."
+                        final_acceptance_schema_instructions()
                     ),
                 }]
             elif stage == "planning":
@@ -1528,10 +1535,7 @@ Use tools until the work is actually complete. Review every specialist report an
             if final_review_rounds > max_final_review_rounds:
                 raise RuntimeError("The active supervisor could not satisfy the final acceptance gate within the bounded review rounds.")
             acceptance_prompt = f"""You are performing the mandatory FINAL ACCEPTANCE REVIEW as the active supervisor model.
-Return one JSON object matching this complete schema:
-{json.dumps(FINAL_ACCEPTANCE_SCHEMA, ensure_ascii=False, sort_keys=True)}
-All required keys must be present: decision, task_match, criteria_results, findings, unresolved_blockers, final_report.
-final_report is mandatory and must be a non-empty string. Never invent acceptance or evidence; if proof is insufficient, return REVISE with explicit findings and blockers.
+{final_acceptance_schema_instructions()}
 Compare the actual result with the original human request and every criterion in the approved plan.
 Inspect specialist outcomes, model choices, fallbacks, permission/revocation audit, current changed files,
 and test/review evidence. Do not infer a PASS from a claim without evidence. If anything is missing,
