@@ -203,23 +203,23 @@ def main() -> int:
     if not healthy:
         print("No specialist route passed live tool-call verification.", file=sys.stderr)
         return 1
+    executable = {
+        route_id: all_routes[route_id]
+        for route_id in sorted(set(healthy))
+        if route_id in all_routes and route_supports_work_type(all_routes[route_id], "planning")
+    }
+    ranked = rank_model_routes("planning", executable)
+    fallback_route_ids = [route_id for route_id, _score in ranked]
+    github_env = os.environ.get("GITHUB_ENV", "").strip()
+    if github_env:
+        with open(github_env, "a", encoding="utf-8") as handle:
+            handle.write("SUPERVISOR_FALLBACK_ROUTE_IDS=" + json.dumps(fallback_route_ids) + "\n")
+            if fallback_route_ids:
+                handle.write("SUPERVISOR_FALLBACK_ROUTE_ID=" + fallback_route_ids[0] + "\n")
     if not gemini_ok:
-        executable = {
-            route_id: all_routes[route_id]
-            for route_id in sorted(set(healthy))
-            if route_id in all_routes and route_supports_work_type(all_routes[route_id], "planning")
-        }
-        ranked = rank_model_routes("planning", executable)
-        if not ranked:
+        if not fallback_route_ids:
             print("Gemini Helium is unavailable and no healthy tool-capable planning route can supervise this run.", file=sys.stderr)
             return 1
-        fallback_route_ids = [route_id for route_id, _score in ranked]
-        fallback_route_id = fallback_route_ids[0]
-        github_env = os.environ.get("GITHUB_ENV", "").strip()
-        if github_env:
-            with open(github_env, "a", encoding="utf-8") as handle:
-                handle.write("SUPERVISOR_FALLBACK_ROUTE_IDS=" + json.dumps(fallback_route_ids) + "\n")
-                handle.write("SUPERVISOR_FALLBACK_ROUTE_ID=" + fallback_route_id + "\n")
         print("SUPERVISOR FALLBACK ROUTES SELECTED | " + json.dumps(fallback_route_ids) + " | Gemini Helium unavailable")
     print("Live model preflight passed. Failed routes are excluded from this run's dynamic registry.")
     return 0
