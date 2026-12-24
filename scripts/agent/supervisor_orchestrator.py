@@ -953,7 +953,7 @@ def _generate_with_openai_fallback(contents, config, stage):
     response = client.chat.completions.create(**kwargs)
     message = response.choices[0].message
     text = message.content or ""
-    parts = [types.Part.from_text(text)] if text else []
+    parts = [types.Part.from_text(text=text)] if text else []
     for call in (message.tool_calls or []):
         try:
             arguments = json.loads(call.function.arguments or "{}")
