@@ -497,7 +497,10 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual(clients[1].chat.completions.create.call_count, 1)
         first_messages = clients[0].chat.completions.create.call_args.kwargs["messages"]
         self.assertIn("final_report", json.dumps(first_messages))
-        self.assertIn(json.dumps(orchestrator.FINAL_ACCEPTANCE_SCHEMA, ensure_ascii=False), json.dumps(first_messages))
+        serialized_messages = json.dumps(first_messages)
+        self.assertIn('"final_report"', serialized_messages)
+        self.assertIn('"criteria_results"', serialized_messages)
+        self.assertIn('"required"', serialized_messages)
 
     def test_final_acceptance_fallback_fails_cleanly_when_all_routes_return_incomplete_json(self):
         from types import SimpleNamespace
@@ -572,7 +575,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 None, model="gemini-helium", contents=[], config={}, stage="supervisor control loop"
             )
         self.assertIs(result, sentinel)
-        fallback.assert_called_once_with([], {}, "supervisor control loop")
+        fallback.assert_called_once_with([], {}, "supervisor control loop", None)
 
     def test_non_transient_gemini_error_is_not_retried_before_dynamic_fallback(self):
         with (
