@@ -32,6 +32,8 @@ def is_daily_quota_exhaustion(detail: str) -> bool:
     markers = (
         "DAILY QUOTA", "QUOTA EXCEEDED", "PER-DAY QUOTA", "PER DAY QUOTA",
         "REQUESTS PER DAY", "DAILY REQUEST LIMIT", "FREE_TIER_DAILY",
+        "EXCEEDED YOUR CURRENT QUOTA", "FREE-MODELS-PER-DAY",
+        "OPENROUTER_FREE_TIER", "X-RATELIMIT-REMAINING': '0'",
         "LIMIT: 0", "QUOTA LIMIT REACHED",
     )
     return any(marker in message for marker in markers)
@@ -170,8 +172,14 @@ def main() -> int:
 
     healthy: list[str] = []
     failures = 0
+    exhausted_openrouter_keys: set[str] = set()
     for identity, route_ids in aliases.items():
         route = all_routes[route_ids[0]]
+        if route.provider.casefold() == "openrouter" and route.secret_name in exhausted_openrouter_keys:
+            for route_id in route_ids:
+                print(f"SKIP | {route_id} | {route.provider}/{route.model} | OpenRouter daily quota already exhausted for this key in this run")
+            failures += len(route_ids)
+            continue
         secret = provider_secret_value(route.secret_name)
         ok, detail = probe_with_retries(probe_specialist, route, secret)
         for route_id in route_ids:
@@ -180,6 +188,9 @@ def main() -> int:
                 healthy.append(route_id)
         if not ok:
             failures += len(route_ids)
+            if route.provider.casefold() == "openrouter" and route.secret_name == "OPENROUTER_API_KEY" and is_daily_quota_exhaustion(detail):
+                exhausted_openrouter_keys.add(route.secret_name)
+                print("OPENROUTER DAILY QUOTA EXHAUSTED | remaining OpenRouter free routes using this key will be skipped for this run.")
 
     # Persist only route IDs, never credential values. The orchestrator will expose only
     # routes that passed this exact live tool-call preflight during this workflow run.
@@ -202,12 +213,14 @@ def main() -> int:
         if not ranked:
             print("Gemini Helium is unavailable and no healthy tool-capable planning route can supervise this run.", file=sys.stderr)
             return 1
-        fallback_route_id = ranked[0][0]
+        fallback_route_ids = [route_id for route_id, _score in ranked]
+        fallback_route_id = fallback_route_ids[0]
         github_env = os.environ.get("GITHUB_ENV", "").strip()
         if github_env:
             with open(github_env, "a", encoding="utf-8") as handle:
+                handle.write("SUPERVISOR_FALLBACK_ROUTE_IDS=" + json.dumps(fallback_route_ids) + "\n")
                 handle.write("SUPERVISOR_FALLBACK_ROUTE_ID=" + fallback_route_id + "\n")
-        print(f"SUPERVISOR FALLBACK SELECTED | {fallback_route_id} | Gemini Helium unavailable")
+        print("SUPERVISOR FALLBACK ROUTES SELECTED | " + json.dumps(fallback_route_ids) + " | Gemini Helium unavailable")
     print("Live model preflight passed. Failed routes are excluded from this run's dynamic registry.")
     return 0
 
