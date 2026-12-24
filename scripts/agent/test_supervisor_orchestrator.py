@@ -572,7 +572,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         orchestrator.ORCHESTRATION_AUDIT.clear()
         with (
             patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[("route-a", route_a), ("route-b", route_b)]),
-            patch("openai.OpenAI", side_effect=[failed_client, success_client]),
+            patch("openai.OpenAI", side_effect=[failed_client, failed_client, failed_client, success_client]),
             patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
             patch.object(orchestrator.time, "sleep") as sleep,
         ):
@@ -582,7 +582,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 audit = list(orchestrator.ORCHESTRATION_AUDIT)
                 orchestrator.ORCHESTRATION_AUDIT[:] = previous
         self.assertEqual(json.loads(result)["objective"], "test")
-        self.assertEqual(sleep.call_args_list[0].args, (5,))
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 15])
         self.assertTrue(any(item.get("event") == "supervisor_fallback_route_rotation" for item in audit))
         success = next(item for item in audit if item.get("event") == "supervisor_fallback_succeeded")
         self.assertEqual((success["provider"], success["model"]), ("NVIDIA", "model-b"))
