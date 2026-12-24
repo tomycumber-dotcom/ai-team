@@ -8,7 +8,7 @@ Base branch: main
 Working branch: fix/flexible-model-pool-and-messages
 Draft PR: #43 — https://github.com/tomycumber-dotcom/Lingua-learning/pull/43
 Validated code commit SHA: bcd58e4912d761bfaf3c6ed8fcf386ce49282cdf
-Report/live-trigger commit: pending this update
+Report/live-trigger commit: e26a110e131bd95ca9586b415c2432dcbd2d0a71
 PR state: OPEN, DRAFT, NOT MERGED
 Secrets policy: no GitHub secret or variable was deleted or changed; no model was removed.
 No credentials or secret values are included.
@@ -92,21 +92,21 @@ Workflow runner diagnostics:
 
 Live E2E
 --------
-Live E2E has not yet run for this revision.
-A push-triggered one-shot live-preflight will be initiated by the report commit
-that carries the exact configured commit message. The result will be appended
-after the run completes.
+Live E2E
+--------
+The configured push trigger successfully launched the live workflow:
+- Run ID: 51489786368
+- Job ID: 159122494828
+- Status at report update: IN PROGRESS
+- Current step: "Run optional Gemini and dynamic tool-calling model preflight"
+- The preflight has not yet completed, so the selected route list and smoke_test.py
+  duration are not available at this time.
+- The supervisor planning/control-loop/final-acceptance stages have not started.
+- The 400 GenerateContentRequest.contents result is NOT YET VERIFIED.
+- E2E Draft PR creation and token/grant revocation are NOT YET VERIFIED.
+- No live error can be reported while the job remains in progress.
 
-Evidence to record:
-- Live run ID and Job ID
-- Whether HTTP 400 GenerateContentRequest.contents is absent
-- Actual SUPERVISOR_FALLBACK_ROUTE_IDS selected by live preflight
-- Provider/model used for planning, supervisor control loop, and final acceptance
-- Whether the E2E task opened its own Draft PR
-- Whether all scoped tokens and grants were revoked
-- Any remaining redacted error
-
-If the live push trigger does not start, run manually:
+If the live job later fails or is cancelled, manual workflow_dispatch remains available:
 GitHub Actions -> LINGUA LEARNING Dynamic Model Supervisor
 Branch: fix/flexible-model-pool-and-messages
 Choose Run workflow and provide:
