@@ -1,0 +1,69 @@
+LINGUA LEARNING — SUPERVISOR FALLBACK ROTATION FIX REPORT
+=========================================================
+
+Repository
+----------
+Repository: tomycumber-dotcom/Lingua-learning
+Working branch: fix/supervisor-fallback-and-fast-preflight
+Requested PR: #42
+Report status: LIVE E2E VERIFICATION PENDING
+Secrets policy: No model was removed. No GitHub secret or variable was deleted or changed.
+No credentials, tokens, private keys, or secret values are included.
+
+Code revision
+-------------
+Implementation commit SHA: f6d901bda507282abad12483822f98aed8c07ef0
+Automated validation:
+- Supervisor Validation run 51484891801: SUCCESS
+- Validation job ID: 159106200740
+- Python compilation: SUCCESS
+- .github/scripts: 15 tests, OK
+- scripts/agent: 158 tests, OK
+- Latest observed Agent Guard Check: run 51480252429 SUCCESS on commit 8985351cf30abceeb21f4b7c8da32555cae29794.
+  This Agent Guard Check is not a new run on the post-merge rotation branch revision.
+
+Changed files
+-------------
+1. scripts/agent/smoke_test.py
+   - Added quota markers: EXCEEDED YOUR CURRENT QUOTA, FREE-MODELS-PER-DAY,
+     OPENROUTER_FREE_TIER, and X-RATELIMIT-REMAINING': '0'.
+   - Skips remaining OpenRouter free routes for the same API key after daily quota exhaustion.
+   - Writes the complete ranked planning-capable route list to
+     SUPERVISOR_FALLBACK_ROUTE_IDS and preserves SUPERVISOR_FALLBACK_ROUTE_ID.
+
+2. scripts/agent/supervisor_orchestrator.py
+   - Added _fallback_supervisor_routes() with compatibility and healthy-registry discovery.
+   - Added bounded per-route retries and rotation for planning, supervisor control,
+     and final acceptance.
+   - Audits failed attempts, retries, route transitions, and successful provider/model.
+   - Rotates after 404/410, daily quota exhaustion, exhausted retries, and invalid JSON.
+   - Strips Markdown JSON fences before plan and final acceptance parsing.
+   - Reports a redacted per-route failure summary if all candidates fail.
+
+3. .github/workflows/gemini-helium-central-supervisor.yml
+   - Passes SUPERVISOR_FALLBACK_ROUTE_IDS into both orchestration steps.
+
+4. scripts/agent/test_smoke_test.py
+   - Covers quota markers, no-retry quota handling, OpenRouter key-level route skipping,
+     and ordered fallback route export.
+
+5. scripts/agent/test_supervisor_orchestrator.py
+   - Covers 503 rotation, control-loop rotation, invalid final-acceptance JSON rotation,
+     compatibility route list handling, and aggregate failure reporting.
+
+Live E2E
+--------
+A live-preflight run is being triggered using the workflow's configured push-event
+trigger (commit message: "ci: run one-shot live Gemini preflight"), because the
+available GitHub connection does not expose a workflow_dispatch action.
+The resulting run ID, job ID, route list, smoke_test.py duration, 503/429 transitions,
+E2E completion, Draft PR status, credential revocation, and any redacted error
+will be appended after the workflow completes.
+
+Pull request state
+------------------
+GitHub currently reports PR #42 as closed and merged before these rotation-fix
+commits were added. The rotation changes remain on the named working branch and
+have not been merged into main by this task. main was not modified by this task.
+The existing merged PR #42 cannot receive new commits as an open review request.
+No replacement code PR has been created without user approval.
