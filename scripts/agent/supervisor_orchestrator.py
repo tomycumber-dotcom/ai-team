@@ -300,7 +300,6 @@ def build_plan(task: str) -> str:
         return _generate_plan_with_openai_fallback(task)
 
     last_error: Exception | None = None
-    short_429_retries = 0
     for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
         try:
             plan = build_plan_with_gemini(task)
@@ -1254,6 +1253,7 @@ def generate_gemini_with_retries(
     if client is None:
         return _generate_with_openai_fallback(contents, config, stage)
     last_error: Exception | None = None
+    short_429_retries = 0
     for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
         try:
             response = client.models.generate_content(
