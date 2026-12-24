@@ -24,6 +24,9 @@ class PreflightRetryTests(unittest.TestCase):
 
     def test_daily_quota_exhaustion_is_classified_separately(self):
         self.assertTrue(is_daily_quota_exhaustion("429 daily quota exceeded; requests per day limit reached"))
+        for marker in ("EXCEEDED YOUR CURRENT QUOTA", "FREE-MODELS-PER-DAY", "OPENROUTER_FREE_TIER", "X-RATELIMIT-REMAINING': '0'"):
+            with self.subTest(marker=marker):
+                self.assertTrue(is_daily_quota_exhaustion(marker))
         self.assertFalse(is_daily_quota_exhaustion("429 rate limit; retry after 30 seconds"))
 
     @patch("time.sleep")
@@ -66,6 +69,63 @@ class PreflightRetryTests(unittest.TestCase):
         self.assertEqual(result, (False, "503 UNAVAILABLE"))
         self.assertEqual(probe.call_count, 3)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 5])
+
+
+    @patch("time.sleep")
+    def test_openrouter_daily_quota_skips_remaining_free_routes_for_same_key(self, sleep):
+        import os
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        routes = {
+            "or:first": SimpleNamespace(provider="OpenRouter", model="free-model-a", base_url="https://openrouter.ai/api/v1", secret_name="OPENROUTER_API_KEY", supports_tools=True),
+            "or:second": SimpleNamespace(provider="OpenRouter", model="free-model-b", base_url="https://openrouter.ai/api/v1", secret_name="OPENROUTER_API_KEY", supports_tools=True),
+            "xkiro:third": SimpleNamespace(provider="xKiro", model="coder", base_url="https://api.xkiro.com/v1", secret_name="XKIRO_API_KEY", supports_tools=True),
+        }
+        with tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8") as env_file:
+            probe_calls = []
+            def probe(_probe, route, _secret):
+                probe_calls.append(route.model)
+                if route.provider == "OpenRouter":
+                    return False, "429 FREE-MODELS-PER-DAY"
+                return True, "tool_call=PASS"
+            with (
+                patch.dict(os.environ, {"GITHUB_ENV": env_file.name, "MODEL_ROUTES_JSON": "configured"}),
+                patch("smoke_test.probe_gemini_helium", return_value=(True, "Gemini PASS")),
+                patch("smoke_test.configured_model_routes", return_value=routes),
+                patch("smoke_test.available_model_routes", return_value=routes),
+                patch("smoke_test.provider_secret_value", return_value="test-key"),
+                patch("smoke_test.probe_with_retries", side_effect=probe),
+            ):
+                self.assertEqual(__import__("smoke_test").main(), 0)
+            self.assertEqual(probe_calls, ["free-model-a", "coder"])
+            self.assertEqual(env_file.read() if False else open(env_file.name, encoding="utf-8").read().count("MODEL_ROUTE_HEALTH_JSON="), 1)
+            sleep.assert_not_called()
+
+    def test_all_ranked_supervisor_fallback_routes_are_written_to_github_env(self):
+        import os
+        import tempfile
+        from types import SimpleNamespace
+        routes = {
+            "route-a": SimpleNamespace(provider="xKiro", model="a", base_url="https://a", secret_name="XKIRO_API_KEY", supports_tools=True),
+            "route-b": SimpleNamespace(provider="NVIDIA", model="b", base_url="https://b", secret_name="NVIDIA_API_KEY", supports_tools=True),
+        }
+        with tempfile.NamedTemporaryFile(mode="w+", encoding="utf-8") as env_file:
+            with (
+                patch.dict(os.environ, {"GITHUB_ENV": env_file.name, "MODEL_ROUTES_JSON": "configured"}),
+                patch("smoke_test.probe_gemini_helium", return_value=(False, "503 UNAVAILABLE")),
+                patch("smoke_test.configured_model_routes", return_value=routes),
+                patch("smoke_test.available_model_routes", return_value=routes),
+                patch("smoke_test.provider_secret_value", return_value="test-key"),
+                patch("smoke_test.probe_with_retries", return_value=(True, "tool_call=PASS")),
+                patch("smoke_test.route_supports_work_type", return_value=True),
+                patch("smoke_test.rank_model_routes", return_value=[("route-a", 10), ("route-b", 9)]),
+            ):
+                self.assertEqual(__import__("smoke_test").main(), 0)
+            contents = open(env_file.name, encoding="utf-8").read()
+            self.assertIn('SUPERVISOR_FALLBACK_ROUTE_IDS=["route-a", "route-b"]', contents)
+            self.assertIn("SUPERVISOR_FALLBACK_ROUTE_ID=route-a", contents)
 
 
 if __name__ == "__main__":
