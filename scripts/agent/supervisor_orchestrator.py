@@ -231,6 +231,7 @@ def build_plan_with_gemini(task: str) -> str:
         api_key=required_env("GEMINI_API_KEY"),
         http_options=types.HttpOptions(timeout=120000),
     )
+    record_provider_use("Gemini")
     response = client.models.generate_content(
         model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
         contents=plan_prompt(task),
@@ -1268,6 +1269,9 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                 "error": reason[:1000],
             })
             if index + 1 < len(routes):
+                routes[index + 1:] = _diversify_route_order(
+                    routes[index + 1:], avoid_provider=route.provider
+                )
                 next_id, next_route = routes[index + 1]
                 ORCHESTRATION_AUDIT.append({
                     "event": "supervisor_route_rotation",
