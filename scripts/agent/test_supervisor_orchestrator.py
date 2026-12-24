@@ -269,9 +269,9 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
     def test_fallback_history_preserves_supervisor_system_role(self):
         history = [
-            types.Content(role="user", parts=[types.Part.from_text("Supervisor policy and task context.")]),
-            types.Content(role="model", parts=[types.Part.from_text("Previous assistant reasoning.")]),
-            types.Content(role="user", parts=[types.Part.from_text("Continue.")]),
+            types.Content(role="user", parts=[types.Part.from_text(text="Supervisor policy and task context.")]),
+            types.Content(role="model", parts=[types.Part.from_text(text="Previous assistant reasoning.")]),
+            types.Content(role="user", parts=[types.Part.from_text(text="Continue.")]),
         ]
         messages = orchestrator._fallback_messages(history)
         self.assertEqual([item["role"] for item in messages], ["system", "assistant", "user"])
@@ -291,7 +291,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         ):
             try:
                 result = orchestrator._generate_with_openai_fallback(
-                    [types.Content(role="user", parts=[types.Part.from_text("Run the repository read tool.")])],
+                    [types.Content(role="user", parts=[types.Part.from_text(text="Run the repository read tool.")])],
                     {},
                     "supervisor control loop",
                 )
