@@ -1198,19 +1198,17 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                 kwargs["tool_choice"] = "auto"
             elif stage == "final acceptance review":
                 kwargs["response_format"] = {"type": "json_object"}
-                kwargs["messages"] = [*messages, {
+                kwargs["messages"] = [{
                     "role": "system",
-                    "content": (
-                        final_acceptance_schema_instructions()
-                    ),
-                }]
+                    "content": final_acceptance_schema_instructions(),
+                }, *messages]
             elif stage == "planning":
                 kwargs["response_format"] = {"type": "json_object"}
-                kwargs["messages"] = [*messages, {
+                kwargs["messages"] = [{
                     "role": "system",
                     "content": "Return only JSON matching this exact schema and all required fields: "
                     + json.dumps(PLAN_SCHEMA, ensure_ascii=False),
-                }]
+                }, *messages]
 
             response = client.chat.completions.create(**kwargs)
             message = response.choices[0].message
