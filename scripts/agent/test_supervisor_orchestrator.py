@@ -227,20 +227,30 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual(result, '{"objective":"ok"}')
         gemini.assert_called_once()
 
-    def test_transient_gemini_outage_retries_without_promoting_another_model(self):
+    def test_transient_gemini_outage_retries_then_uses_preflight_fallback(self):
         with (
-            patch.object(
-                orchestrator,
-                "build_plan_with_gemini",
-                side_effect=RuntimeError("503 UNAVAILABLE"),
-            ) as gemini,
+            patch.object(orchestrator, "build_plan_with_gemini", side_effect=RuntimeError("503 UNAVAILABLE")) as gemini,
+            patch.object(orchestrator, "_generate_plan_with_openai_fallback", return_value='{"objective":"fallback"}') as fallback,
             patch.object(orchestrator.time, "sleep") as sleep,
         ):
-            with self.assertRaisesRegex(RuntimeError, "will not transfer its authority"):
-                orchestrator.build_plan("Inspect the repository.")
+            result = orchestrator.build_plan("Inspect the repository.")
+        self.assertEqual(result, '{"objective":"fallback"}')
         self.assertEqual(gemini.call_count, 4)
         self.assertEqual(sleep.call_count, 3)
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 15, 30])
+        fallback.assert_called_once_with("Inspect the repository.")
+
+    def test_daily_quota_uses_fallback_without_waiting_for_retries(self):
+        with (
+            patch.object(orchestrator, "build_plan_with_gemini", side_effect=RuntimeError("429 daily quota exceeded")) as gemini,
+            patch.object(orchestrator, "_generate_plan_with_openai_fallback", return_value='{"objective":"fallback"}') as fallback,
+            patch.object(orchestrator.time, "sleep") as sleep,
+        ):
+            result = orchestrator.build_plan("Inspect the repository.")
+        self.assertEqual(result, '{"objective":"fallback"}')
+        gemini.assert_called_once()
+        fallback.assert_called_once()
+        sleep.assert_not_called()
 
     def test_non_transient_gemini_error_is_not_retried(self):
         with patch.object(
@@ -331,6 +341,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
             "RESOURCE_EXHAUSTED", "UNAVAILABLE", "DEADLINE_EXCEEDED",
             "TOO MANY REQUESTS", "RATE_LIMIT", "RATE-LIMITED",
             "TIMED OUT", "TIMEOUT", "CONNECTION RESET", "TEMPORARILY UNAVAILABLE",
+            "DAILY QUOTA EXCEEDED",
         ):
             with self.subTest(marker=marker):
                 self.assertTrue(orchestrator.is_transient_provider_error(RuntimeError(marker)))
