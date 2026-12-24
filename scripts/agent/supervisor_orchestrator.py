@@ -911,16 +911,76 @@ def close_control_plane_or_raise(control_plane: SupervisorControlPlane) -> None:
     })
 
 
-def _fallback_supervisor_route():
-    """Resolve the exact route selected by the live preflight; fail closed otherwise."""
-    route_id = os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip()
-    if not route_id:
-        raise RuntimeError("Gemini Helium is unavailable and preflight did not select a supervisor fallback route.")
+def _fallback_supervisor_routes():
+    """Return every executable tool route, preferring strong supervisor-fit profiles."""
     routes = available_executable_model_routes()
-    route = routes.get(route_id)
-    if route is None or not route_supports_work_type(route, "planning"):
-        raise RuntimeError(f"Preflight supervisor fallback route {route_id!r} is not currently executable for planning.")
-    return route_id, route
+    if not routes:
+        raise RuntimeError("No healthy credentialed tool-calling model routes are available for supervision.")
+
+    configured_order: list[str] = []
+    raw_ids = os.environ.get("SUPERVISOR_FALLBACK_ROUTE_IDS", "").strip()
+    if raw_ids:
+        try:
+            parsed = json.loads(raw_ids)
+            if isinstance(parsed, list):
+                configured_order = [item for item in parsed if isinstance(item, str)]
+        except json.JSONDecodeError:
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_list_invalid",
+                "detail": "SUPERVISOR_FALLBACK_ROUTE_IDS was not valid JSON; runtime registry ranking used.",
+            })
+    legacy_id = os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip()
+    if legacy_id:
+        configured_order.append(legacy_id)
+    preferred = {route_id: index for index, route_id in enumerate(dict.fromkeys(configured_order))}
+
+    weights = {
+        "planning": 1000,
+        "architecture": 850,
+        "reasoning": 700,
+        "structured_output": 550,
+    }
+
+    def priority(item):
+        route_id, route = item
+        capabilities = {str(value).lower() for value in route.capabilities}
+        task_types = {str(value).lower() for value in route.task_types}
+        planning_fit = (
+            "planning" in capabilities
+            and "reasoning" in capabilities
+            and "tool_calling" in capabilities
+        )
+        fit_score = sum(
+            weight for label, weight in weights.items()
+            if label in capabilities or label in task_types
+        )
+        generic_rank = dict(rank_model_routes("planning", {route_id: route})).get(route_id, 0)
+        context = int(route.context_window or 0)
+        return (
+            0 if planning_fit else 1,
+            -fit_score,
+            -generic_rank,
+            -context,
+            preferred.get(route_id, 10**9),
+            route_id,
+        )
+
+    return sorted(
+        ((route_id, route) for route_id, route in routes.items() if route.supports_tools),
+        key=priority,
+    )
+
+
+def _fallback_supervisor_route():
+    """Compatibility wrapper returning the highest-ranked currently executable route."""
+    return _fallback_supervisor_routes()[0]
+
+
+def _strip_json_fence(raw: str) -> str:
+    """Remove an optional Markdown JSON code fence before parsing."""
+    value = (raw or "").strip()
+    match = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", value, flags=re.IGNORECASE | re.DOTALL)
+    return match.group(1).strip() if match else value
 
 
 def _openai_json_schema(value):
@@ -936,10 +996,12 @@ def _openai_json_schema(value):
 
 
 def _fallback_messages(contents):
-    """Preserve the full supervisor/tool history when moving to an OpenAI-compatible route."""
+    """Translate GenAI history into provider-neutral OpenAI-compatible messages."""
     messages = []
-    for index, item in enumerate(contents if isinstance(contents, (list, tuple)) else [contents]):
-        role = "assistant" if getattr(item, "role", "") == "model" else ("system" if index == 0 else "user")
+    items = contents if isinstance(contents, (list, tuple)) else [contents]
+    for item in items:
+        raw_role = str(getattr(item, "role", "") or "").lower()
+        role = "assistant" if raw_role == "model" else "user"
         chunks = []
         for part in getattr(item, "parts", []) or []:
             text = getattr(part, "text", None)
@@ -959,65 +1021,100 @@ def _fallback_messages(contents):
                 )
         if chunks:
             messages.append({"role": role, "content": "\n\n".join(chunks)})
+    if not any(item["role"] == "user" for item in messages):
+        messages.append({
+            "role": "user",
+            "content": "Proceed with the task described above using the available tools.",
+        })
     return messages
 
 
 def _generate_with_openai_fallback(contents, config, stage):
-    """Use only the route explicitly selected by live tool-call preflight."""
+    """Rotate through every healthy tool-capable route for any supervisor stage."""
     from types import SimpleNamespace
     from openai import OpenAI
     from google.genai import types
 
-    route_id, route = _fallback_supervisor_route()
-    client = OpenAI(
-        api_key=provider_secret_value(route.secret_name),
-        base_url=route.base_url,
-        timeout=120.0,
-        max_retries=0,
-    )
     messages = _fallback_messages(contents)
-    if not messages:
-        raise RuntimeError("Cannot transfer supervisor control without conversation history.")
-    kwargs = {
-        "model": route.model,
-        "messages": messages,
-        "max_tokens": 7000,
-    }
-    is_control_loop = stage == "supervisor control loop"
-    if is_control_loop:
-        declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
-        kwargs["tools"] = [{
-            "type": "function",
-            "function": {
-                "name": item["name"],
-                "description": item["description"],
-                "parameters": _openai_json_schema(item["parameters"]),
-            },
-        } for item in declarations]
-        kwargs["tool_choice"] = "auto"
-    elif stage == "final acceptance review":
-        kwargs["response_format"] = {"type": "json_object"}
-    response = client.chat.completions.create(**kwargs)
-    message = response.choices[0].message
-    text = message.content or ""
-    parts = [types.Part.from_text(text=text)] if text else []
-    for call in (message.tool_calls or []):
+    failures: list[str] = []
+    routes = _fallback_supervisor_routes()
+    for index, (route_id, route) in enumerate(routes):
         try:
-            arguments = json.loads(call.function.arguments or "{}")
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(f"Fallback supervisor returned invalid arguments for {call.function.name}.") from exc
-        parts.append(types.Part.from_function_call(name=call.function.name, args=arguments))
-    content = types.Content(role="model", parts=parts)
-    print(f"SUPERVISOR FALLBACK USED | route={route_id} | stage={stage}")
-    ORCHESTRATION_AUDIT.append({
-        "event": "supervisor_fallback_used",
-        "route_id": route_id,
-        "stage": stage,
-    })
-    return SimpleNamespace(
-        candidates=[SimpleNamespace(content=content)],
-        text=text,
-    )
+            client = OpenAI(
+                api_key=provider_secret_value(route.secret_name),
+                base_url=route.base_url,
+                timeout=120.0,
+                max_retries=0,
+            )
+            kwargs = {
+                "model": route.model,
+                "messages": messages,
+                "max_tokens": 7000,
+            }
+            if stage == "supervisor control loop":
+                declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
+                kwargs["tools"] = [{
+                    "type": "function",
+                    "function": {
+                        "name": item["name"],
+                        "description": item["description"],
+                        "parameters": _openai_json_schema(item["parameters"]),
+                    },
+                } for item in declarations]
+                kwargs["tool_choice"] = "auto"
+            elif stage == "final acceptance review":
+                kwargs["response_format"] = {"type": "json_object"}
+
+            response = client.chat.completions.create(**kwargs)
+            message = response.choices[0].message
+            text = message.content or ""
+            calls = message.tool_calls or []
+            if stage == "final acceptance review":
+                text = _strip_json_fence(text)
+                json.loads(text)
+            if not text.strip() and not calls:
+                raise RuntimeError("Provider returned neither supervisor text nor a tool call.")
+
+            parts = [types.Part.from_text(text=text)] if text else []
+            for call in calls:
+                arguments = json.loads(call.function.arguments or "{}")
+                parts.append(types.Part.from_function_call(name=call.function.name, args=arguments))
+            content = types.Content(role="model", parts=parts)
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_fallback_used",
+                "route_id": route_id,
+                "provider": route.provider,
+                "model": route.model,
+                "stage": stage,
+            })
+            print(f"SUPERVISOR ROUTE SUCCEEDED | route={route_id} | provider={route.provider}/{route.model} | stage={stage}")
+            return SimpleNamespace(
+                candidates=[SimpleNamespace(content=content)],
+                text=text,
+            )
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {redact_sensitive_text(exc)}"
+            failures.append(f"{route_id} ({route.provider}/{route.model}): {reason[:500]}")
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_failed",
+                "route_id": route_id,
+                "provider": route.provider,
+                "model": route.model,
+                "stage": stage,
+                "error": reason[:1000],
+            })
+            if index + 1 < len(routes):
+                next_id, next_route = routes[index + 1]
+                ORCHESTRATION_AUDIT.append({
+                    "event": "supervisor_route_rotation",
+                    "stage": stage,
+                    "from_route": route_id,
+                    "to_route": next_id,
+                    "to_provider": next_route.provider,
+                    "to_model": next_route.model,
+                })
+                print(f"SUPERVISOR ROUTE ROTATION | {route_id} failed; trying {next_id}.")
+    raise RuntimeError(f"All healthy supervisor routes failed during {stage}: " + " | ".join(failures))
 
 
 def generate_gemini_with_retries(
