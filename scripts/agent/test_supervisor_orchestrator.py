@@ -6,6 +6,7 @@ import inspect
 import json
 import os
 import unittest
+from dataclasses import replace
 from unittest.mock import Mock, patch
 
 import supervisor_orchestrator as orchestrator
@@ -14,6 +15,9 @@ from github_tools import TOOL_DECLARATIONS
 
 
 class SupervisorAuthorityTests(unittest.TestCase):
+    def setUp(self):
+        orchestrator.reset_provider_usage()
+
     def test_part_from_text_calls_always_pass_text_as_keyword(self):
         source = inspect.getsource(orchestrator)
         tree = ast.parse(source)
@@ -676,6 +680,78 @@ class SupervisorAuthorityTests(unittest.TestCase):
             and event.get("model") == orchestrator.ROUTES["coder"].model
             for event in events
         ))
+
+    def _provider_test_routes(self):
+        base = orchestrator.ROUTES["planner"]
+        return {
+            "gemini-plan": replace(base, provider="Gemini", secret_name="GEMINI_API_KEY"),
+            "xkiro-plan": replace(base, provider="xKiro", secret_name="XKIRO_API_KEY"),
+        }
+
+    def test_consecutive_specialist_assignments_spread_across_providers(self):
+        orchestrator.reset_provider_usage()
+        routes = self._provider_test_routes()
+        orchestrator.record_provider_use("Gemini")
+        first = orchestrator._rank_specialist_routes("planning", "gemini-plan", [], routes)[0]
+        self.assertEqual(first, "xkiro-plan")
+        orchestrator.record_provider_use(routes[first].provider, kind="delegations")
+        second = orchestrator._rank_specialist_routes("planning", "xkiro-plan", [], routes)[0]
+        self.assertEqual(second, "gemini-plan")
+        usage = orchestrator.provider_usage_snapshot()
+        self.assertEqual(usage["Gemini"]["calls"], 1)
+        self.assertEqual(usage["xKiro"]["delegations"], 1)
+
+    def test_fallback_rotation_prefers_different_provider_after_429_and_503(self):
+        from types import SimpleNamespace
+        routes = [
+            ("gemini-primary", replace(orchestrator.ROUTES["planner"], provider="Gemini", model="gemini-primary")),
+            ("gemini-secondary", replace(orchestrator.ROUTES["planner"], provider="Gemini", model="gemini-secondary")),
+            ("nvidia-route", replace(orchestrator.ROUTES["planner"], provider="NVIDIA", model="nvidia-model")),
+        ]
+        for error_text in ("429 RESOURCE_EXHAUSTED", "503 UNAVAILABLE"):
+            with self.subTest(error=error_text):
+                orchestrator.reset_provider_usage()
+                orchestrator.ORCHESTRATION_AUDIT.clear()
+                failed = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+                    create=Mock(side_effect=RuntimeError(error_text))
+                )))
+                response = SimpleNamespace(choices=[SimpleNamespace(
+                    message=SimpleNamespace(content="fallback succeeded", tool_calls=[])
+                )])
+                succeeded = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+                    create=Mock(return_value=response)
+                )))
+                with (
+                    patch.object(orchestrator, "_fallback_supervisor_routes", return_value=list(routes)),
+                    patch("openai.OpenAI", side_effect=[failed, succeeded]),
+                    patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+                ):
+                    result = orchestrator._generate_with_openai_fallback(
+                        [types.Content(role="user", parts=[types.Part.from_text(text="continue")])],
+                        {}, "supervisor control loop",
+                    )
+                self.assertEqual(result.text, "fallback succeeded")
+                self.assertEqual(succeeded.chat.completions.create.call_args.kwargs["model"], "nvidia-model")
+                self.assertEqual(orchestrator.provider_usage_snapshot()["NVIDIA"]["calls"], 1)
+                rotations = [
+                    event for event in orchestrator.ORCHESTRATION_AUDIT
+                    if event.get("event") == "supervisor_route_rotation"
+                    and event.get("stage") == "supervisor control loop"
+                ]
+                self.assertTrue(rotations)
+                self.assertEqual(rotations[-1]["to_provider"], "NVIDIA")
+
+    def test_single_healthy_provider_remains_eligible_without_diversity_alternative(self):
+        orchestrator.reset_provider_usage()
+        routes = self._provider_test_routes()
+        routes = {
+            "gemini-one": routes["gemini-plan"],
+            "gemini-two": replace(routes["gemini-plan"], model="gemini-secondary"),
+        }
+        orchestrator.record_provider_use("Gemini")
+        ranked = orchestrator._rank_specialist_routes("planning", "gemini-one", [], routes)
+        self.assertEqual(set(ranked), {"gemini-one", "gemini-two"})
+        self.assertEqual(len(ranked), 2)
 
     def test_missing_specialist_route_is_reranked_to_a_healthy_tool_route(self):
         routes = {"coder": orchestrator.ROUTES["coder"], "planner": orchestrator.ROUTES["planner"]}
