@@ -447,6 +447,13 @@ class SupervisorAuthorityTests(unittest.TestCase):
             )
         self.assertEqual(json.loads(result.text)["decision"], "ACCEPT")
 
+    def test_final_acceptance_schema_instructions_are_shared_by_prompt_and_fallback(self):
+        instructions = orchestrator.final_acceptance_schema_instructions()
+        self.assertIn('"final_report"', instructions)
+        self.assertIn('"required"', instructions)
+        for field in orchestrator.FINAL_ACCEPTANCE_SCHEMA["required"]:
+            self.assertIn(field, instructions)
+
     def test_final_acceptance_fallback_rotates_when_final_report_is_missing(self):
         from types import SimpleNamespace
         sha = "a" * 40
