@@ -570,9 +570,6 @@ def run_delegated_specialist(
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", work_type):
         raise ValueError("work_type must be a short alphanumeric category; custom categories are allowed.")
     available_routes = available_executable_model_routes()
-    if route not in available_routes:
-        raise PermissionError("Gemini selected a model route that is not currently available.")
-    selected_route = available_routes[route]
     fallback_ids = arguments.get("fallback_routes", [])
     if not isinstance(fallback_ids, list) or not all(isinstance(item, str) for item in fallback_ids):
         raise ValueError("fallback_routes must be a list of route IDs.")
@@ -581,15 +578,48 @@ def run_delegated_specialist(
     if not isinstance(raw_capabilities, list) or not all(isinstance(item, str) and item.strip() for item in raw_capabilities):
         raise ValueError("capabilities must be a list of non-empty strings.")
     capabilities = set(raw_capabilities)
-    candidate_ids = list(dict.fromkeys([route, *fallback_ids]))[:4]
-    for candidate_id in candidate_ids:
-        candidate = available_routes.get(candidate_id)
-        if candidate is None:
-            raise PermissionError(f"Gemini selected an unavailable fallback route: {candidate_id}")
-        if not route_supports_work_type(candidate, work_type):
-            raise PermissionError(
-                f"Model route {candidate_id} does not support tools and the capabilities required for {work_type}."
-            )
+
+    # Prefer exact work-type matches, then retain every remaining healthy tool route as a
+    # capability-neutral fallback. A stale model-selected route is a routing signal, not a
+    # permission failure; TaskGrant and tool authorization remain unchanged.
+    exact_routes = {
+        route_id: candidate for route_id, candidate in available_routes.items()
+        if candidate.supports_tools and route_supports_work_type(candidate, work_type)
+    }
+    exact_ranked = [route_id for route_id, _score in rank_model_routes(work_type, exact_routes)]
+    generic_routes = {
+        route_id: candidate for route_id, candidate in available_routes.items()
+        if candidate.supports_tools and route_id not in exact_routes
+    }
+    generic_ranked = [route_id for route_id, _score in rank_model_routes(work_type, generic_routes)]
+    preferred_fallbacks = [
+        candidate_id for candidate_id in fallback_ids
+        if candidate_id in available_routes and available_routes[candidate_id].supports_tools
+    ]
+    candidate_ids = list(dict.fromkeys([*exact_ranked, *preferred_fallbacks, *generic_ranked]))
+    if not candidate_ids:
+        raise PermissionError(
+            f"No currently executable tool-calling route can accept the delegated {work_type} task."
+        )
+    if route not in candidate_ids:
+        ORCHESTRATION_AUDIT.append({
+            "event": "specialist_route_reselected",
+            "agent_id": agent_id,
+            "work_type": work_type,
+            "requested_route": route or None,
+            "selected_route": candidate_ids[0],
+            "reason": "requested route unavailable or not eligible; dynamically ranked healthy route selected",
+        })
+    elif route in candidate_ids:
+        # Keep the supervisor's route first only when it belongs to the best-fit tier.
+        if route in exact_ranked:
+            candidate_ids.remove(route)
+            candidate_ids.insert(0, route)
+        else:
+            candidate_ids.remove(route)
+            candidate_ids.append(route)
+    route = candidate_ids[0]
+    selected_route = available_routes[route]
     ttl = max(1, min(int(arguments.get("ttl_seconds", 1800)), 3600))
     synchronize_task_branch(control_plane, agent_id + "-pre")
     before_agent_sha = current_head_sha()
@@ -1188,10 +1218,18 @@ def run_gemini_supervisor(
         ]
     )
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
+    gemini_usable = bool(gemini_key) and gemini_preflight not in {"false", "0", "no"}
     client = (
         genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=120000))
-        if gemini_key else None
+        if gemini_usable else None
     )
+    if not gemini_usable:
+        ORCHESTRATION_AUDIT.append({
+            "event": "supervisor_primary_route_skipped",
+            "stage": "supervisor control loop",
+            "reason": "Gemini key absent or Gemini route failed live preflight",
+        })
     branch = os.environ.get("SUPERVISOR_BRANCH", "supervisor/task-branch")
     plan = build_plan(task)
     system = f"""You are the lead engineer, architect, execution manager, and central supervisor of the LINGUA LEARNING repository.
