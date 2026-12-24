@@ -1189,6 +1189,13 @@ def generate_gemini_with_retries(
                 candidate = response.candidates[0].content if response.candidates else None
                 if candidate is None:
                     raise RuntimeError("Primary supervisor returned no candidate content.")
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_succeeded",
+                "stage": stage,
+                "route_id": "gemini-primary",
+                "provider": "Gemini",
+                "model": model,
+            })
             return response
         except Exception as exc:
             last_error = exc
@@ -1208,6 +1215,25 @@ def generate_gemini_with_retries(
                 )
                 time.sleep(delay)
     if last_error is not None:
+        ORCHESTRATION_AUDIT.append({
+            "event": "supervisor_primary_route_failed",
+            "stage": stage,
+            "route_id": "gemini-primary",
+            "provider": "Gemini",
+            "model": model,
+            "error": f"{type(last_error).__name__}: {redact_sensitive_text(last_error)}",
+        })
+        fallback_routes = _fallback_supervisor_routes()
+        if fallback_routes:
+            route_id, route = fallback_routes[0]
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_rotation",
+                "stage": stage,
+                "from_route": "gemini-primary",
+                "to_route": route_id,
+                "to_provider": route.provider,
+                "to_model": route.model,
+            })
         return _generate_with_openai_fallback(contents, config, stage)
     raise RuntimeError(
         f"Gemini Helium {stage} failed with a non-transient error: "
