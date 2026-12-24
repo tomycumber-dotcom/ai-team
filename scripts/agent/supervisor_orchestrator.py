@@ -1286,7 +1286,7 @@ Return only the required structured decision. Every plan criterion must be liste
                 stage="final acceptance review",
             )
             decision = validate_final_acceptance(
-                acceptance_response.text or "",
+                _strip_json_fence(acceptance_response.text or ""),
                 json.loads(plan)["acceptance_criteria"],
                 expected_sha=current_sha,
                 verified_evidence=verified_acceptance_evidence(current_sha),
