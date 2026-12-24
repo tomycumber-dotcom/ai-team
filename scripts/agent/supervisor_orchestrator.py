@@ -169,36 +169,87 @@ def build_plan_with_gemini(task: str) -> str:
 
 
 def _generate_plan_with_openai_fallback(task: str) -> str:
-    """Generate and validate the initial plan with the preflight-approved fallback route."""
+    """Try every currently executable supervisor route in ranked order."""
     from openai import OpenAI
 
-    route_id, route = _fallback_supervisor_route()
-    client = OpenAI(
-        api_key=provider_secret_value(route.secret_name),
-        base_url=route.base_url,
-        timeout=120.0,
-        max_retries=0,
-    )
-    response = client.chat.completions.create(
-        model=route.model,
-        messages=[
-            {"role": "system", "content": "You are the LINGUA LEARNING central engineering supervisor. Return only a JSON object with exactly these keys: objective, task_type, implementation_plan, acceptance_criteria, likely_files, delegation, risks_and_gates. The five list fields must be arrays of strings. Acceptance criteria must be non-empty and testable. Never request credentials or propose direct main-branch writes, force pushes, or automatic merges."},
-            {"role": "user", "content": plan_prompt(task)},
-        ],
-        response_format={"type": "json_object"},
-        max_tokens=5000,
-    )
-    raw = response.choices[0].message.content or ""
-    return validate_plan(raw, f"Fallback supervisor {route_id}")
+    failures: list[str] = []
+    routes = _fallback_supervisor_routes()
+    for index, (route_id, route) in enumerate(routes):
+        try:
+            client = OpenAI(
+                api_key=provider_secret_value(route.secret_name),
+                base_url=route.base_url,
+                timeout=120.0,
+                max_retries=0,
+            )
+            response = client.chat.completions.create(
+                model=route.model,
+                messages=[
+                    {"role": "system", "content": "You are the LINGUA LEARNING central engineering supervisor. Return only a JSON object with exactly these keys: objective, task_type, implementation_plan, acceptance_criteria, likely_files, delegation, risks_and_gates. The five list fields must be arrays of strings. Acceptance criteria must be non-empty and testable. Never request credentials or propose direct main-branch writes, force pushes, or automatic merges."},
+                    {"role": "user", "content": plan_prompt(task)},
+                ],
+                response_format={"type": "json_object"},
+                max_tokens=5000,
+            )
+            raw = _strip_json_fence(response.choices[0].message.content or "")
+            validated = validate_plan(raw, f"Fallback supervisor {route_id}")
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_succeeded",
+                "stage": "planning",
+                "route_id": route_id,
+                "provider": route.provider,
+                "model": route.model,
+            })
+            print(f"SUPERVISOR PLANNING ROUTE SUCCEEDED | {route_id} | {route.provider}/{route.model}")
+            return validated
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {redact_sensitive_text(exc)}"
+            failures.append(f"{route_id} ({route.provider}/{route.model}): {reason[:500]}")
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_failed",
+                "stage": "planning",
+                "route_id": route_id,
+                "provider": route.provider,
+                "model": route.model,
+                "error": reason[:1000],
+            })
+            if index + 1 < len(routes):
+                next_id, next_route = routes[index + 1]
+                ORCHESTRATION_AUDIT.append({
+                    "event": "supervisor_route_rotation",
+                    "stage": "planning",
+                    "from_route": route_id,
+                    "to_route": next_id,
+                    "to_provider": next_route.provider,
+                    "to_model": next_route.model,
+                })
+    raise RuntimeError("All healthy supervisor routes failed during planning: " + " | ".join(failures))
 
 
 def build_plan(task: str) -> str:
-    """Prefer Gemini Helium, then use the preflight-approved tool-capable supervisor route."""
+    """Use Gemini only when configured and preflight-approved; otherwise use the dynamic pool."""
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
+    if not gemini_key or gemini_preflight in {"false", "0", "no"}:
+        ORCHESTRATION_AUDIT.append({
+            "event": "supervisor_primary_route_skipped",
+            "stage": "planning",
+            "reason": "Gemini key absent or Gemini route failed live preflight",
+        })
+        return _generate_plan_with_openai_fallback(task)
+
     last_error: Exception | None = None
     for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
         try:
             plan = build_plan_with_gemini(task)
-            print("Central planning succeeded with Gemini Helium.")
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_succeeded",
+                "stage": "planning",
+                "route_id": "gemini-primary",
+                "provider": "Gemini",
+                "model": os.environ.get("GEMINI_MODEL", "gemini-helium"),
+            })
+            print("Central planning succeeded with the configured Gemini route.")
             return plan
         except Exception as exc:
             last_error = exc
@@ -206,20 +257,16 @@ def build_plan(task: str) -> str:
                 break
             if attempt < len(GEMINI_RETRY_DELAYS):
                 delay = GEMINI_RETRY_DELAYS[attempt]
-                print(
-                    f"Gemini Helium temporary outage; retrying in {delay} seconds "
-                    f"({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
-                )
+                print(f"Configured Gemini route temporarily unavailable; retrying in {delay}s.")
                 time.sleep(delay)
-    fallback_selected = bool(os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip())
-    if last_error is not None and fallback_selected:
-        fallback = _generate_plan_with_openai_fallback(task)
-        print("Central planning succeeded with the preflight-approved fallback route.")
-        return fallback
-    raise RuntimeError(
-        "Gemini Helium is unavailable and the failure is not eligible for automatic fallback. "
-        f"Last error: {type(last_error).__name__}: {redact_sensitive_text(last_error)}"
-    ) from last_error
+    ORCHESTRATION_AUDIT.append({
+        "event": "supervisor_primary_route_failed",
+        "stage": "planning",
+        "provider": "Gemini",
+        "model": os.environ.get("GEMINI_MODEL", "gemini-helium"),
+        "error": f"{type(last_error).__name__}: {redact_sensitive_text(last_error)}" if last_error else "unknown",
+    })
+    return _generate_plan_with_openai_fallback(task)
 
 
 DELEGATE_DECLARATION = {
