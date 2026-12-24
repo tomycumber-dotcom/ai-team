@@ -100,6 +100,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         })()
         fallback = object()
         with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[]),
             patch.object(orchestrator, "_generate_with_openai_fallback", return_value=fallback),
             patch.object(orchestrator.time, "sleep") as daily_sleep,
         ):
