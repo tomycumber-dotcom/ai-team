@@ -416,7 +416,15 @@ class SupervisorAuthorityTests(unittest.TestCase):
     def test_final_acceptance_invalid_json_rotates_to_next_route(self):
         from types import SimpleNamespace
         invalid_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="not json", tool_calls=[]))])
-        valid_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"decision":"ACCEPT"}', tool_calls=[]))])
+        valid_payload = {
+            "decision": "ACCEPT", "task_match": "PASS",
+            "criteria_results": [{
+                "criterion": "criterion", "status": "PASS",
+                "evidence": {"kind": "test", "reference": "run-1", "sha": "a" * 40},
+            }],
+            "findings": [], "unresolved_blockers": [], "final_report": "All criteria passed with verified evidence.",
+        }
+        valid_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(valid_payload), tool_calls=[]))])
         invalid = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=invalid_response))))
         valid = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=valid_response))))
         with (
@@ -431,6 +439,11 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 [types.Content(role="user", parts=[types.Part.from_text(text="Review acceptance.")])],
                 {},
                 "final acceptance review",
+                acceptance_context={
+                    "acceptance_criteria": ["criterion"],
+                    "expected_sha": "a" * 40,
+                    "verified_evidence": {"run-1": "test"},
+                },
             )
         self.assertEqual(json.loads(result.text)["decision"], "ACCEPT")
 
@@ -477,7 +490,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual(clients[1].chat.completions.create.call_count, 1)
         first_messages = clients[0].chat.completions.create.call_args.kwargs["messages"]
         self.assertIn("final_report", json.dumps(first_messages))
-        self.assertIn("FINAL_ACCEPTANCE_SCHEMA", json.dumps(first_messages))
+        self.assertIn(json.dumps(orchestrator.FINAL_ACCEPTANCE_SCHEMA, ensure_ascii=False), json.dumps(first_messages))
 
     def test_final_acceptance_fallback_fails_cleanly_when_all_routes_return_incomplete_json(self):
         from types import SimpleNamespace
