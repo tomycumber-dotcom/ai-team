@@ -657,7 +657,7 @@ def run_delegated_specialist(
             route_key_value = provider_secret_value(attempt_route.secret_name)
             if not route_key_value:
                 route_failures.append(f"{candidate_id}: missing credential {attempt_route.secret_name}")
-                print(f"MODEL FALLBACK — {candidate_id} skipped because its credential is unavailable.")
+                print(f"MODEL FALLBACK — {candidate_id} failed: {route_failures[-1]}")
                 continue
             attempt_env = env.copy()
             attempt_env[attempt_route.secret_name] = route_key_value
@@ -737,7 +737,7 @@ def run_delegated_specialist(
                     "reason": route_failures[-1],
                 })
                 before_agent_sha = rollback_sha
-            print(f"MODEL FALLBACK — {candidate_id} failed; partial changes reconciled and rolled back before trying the next candidate.")
+            print(f"MODEL FALLBACK — {candidate_id} failed: {route_failures[-1]}")
         if result is None:
             raise RuntimeError("All selected model routes failed: " + " | ".join(route_failures))
         output = (result.stdout or "")[-12000:]
@@ -1396,7 +1396,7 @@ Use tools until the work is actually complete. Review every specialist report an
                 history.append(types.Content(
                     role="user",
                     parts=[types.Part.from_text(
-                        "Do not finalize yet. Required orchestration gates remain: "
+                        text="Do not finalize yet. Required orchestration gates remain: "
                         + "; ".join(missing_roles)
                         + ". Select suitable configured specialist routes, grant only the required capabilities, inspect their reports, and then continue."
                     )],
@@ -1457,7 +1457,7 @@ Return only the required structured decision. Every plan criterion must be liste
             history.append(types.Content(
                 role="user",
                 parts=[types.Part.from_text(
-                    "FINAL ACCEPTANCE REVIEW REJECTED THIS ATTEMPT. Do not report completion. "
+                    text="FINAL ACCEPTANCE REVIEW REJECTED THIS ATTEMPT. Do not report completion. "
                     "Resolve every finding and blocker below, re-run affected checks, and obtain fresh "
                     "independent review/testing for the resulting HEAD SHA before requesting acceptance again.\n"
                     + json.dumps(decision, ensure_ascii=False, sort_keys=True)
