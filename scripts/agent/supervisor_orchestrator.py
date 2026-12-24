@@ -170,30 +170,6 @@ def build_plan_with_gemini(task: str) -> str:
     return validate_plan(response.text or "", "Gemini Helium")
 
 
-def _generate_plan_with_openai_fallback(task: str) -> str:
-    """Generate and validate the initial plan with the preflight-approved fallback route."""
-    from openai import OpenAI
-
-    route_id, route = _fallback_supervisor_route()
-    client = OpenAI(
-        api_key=provider_secret_value(route.secret_name),
-        base_url=route.base_url,
-        timeout=120.0,
-        max_retries=0,
-    )
-    response = client.chat.completions.create(
-        model=route.model,
-        messages=[
-            {"role": "system", "content": "You are the LINGUA LEARNING central engineering supervisor. Return only a JSON object with exactly these keys: objective, task_type, implementation_plan, acceptance_criteria, likely_files, delegation, risks_and_gates. The five list fields must be arrays of strings. Acceptance criteria must be non-empty and testable. Never request credentials or propose direct main-branch writes, force pushes, or automatic merges."},
-            {"role": "user", "content": plan_prompt(task)},
-        ],
-        response_format={"type": "json_object"},
-        max_tokens=5000,
-    )
-    raw = response.choices[0].message.content or ""
-    return validate_plan(raw, f"Fallback supervisor {route_id}")
-
-
 def build_plan(task: str) -> str:
     """Prefer Gemini Helium, then use the preflight-approved tool-capable supervisor route."""
     last_error: Exception | None = None
