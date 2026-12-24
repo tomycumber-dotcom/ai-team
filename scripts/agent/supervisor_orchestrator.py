@@ -864,16 +864,15 @@ def _fallback_supervisor_routes():
     single = os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip()
     if single:
         candidates.append(single)
-    if not candidates:
-        raw_health = os.environ.get("MODEL_ROUTE_HEALTH_JSON", "").strip()
-        try:
-            health = json.loads(raw_health) if raw_health else []
-        except json.JSONDecodeError:
-            health = []
-        healthy = set(health if isinstance(health, list) else health.keys() if isinstance(health, dict) else [])
-        eligible = {key: route for key, route in executable.items()
-                    if key in healthy and route_supports_work_type(route, "planning")}
-        candidates.extend(key for key, _score in rank_model_routes("planning", eligible))
+    raw_health = os.environ.get("MODEL_ROUTE_HEALTH_JSON", "").strip()
+    try:
+        health = json.loads(raw_health) if raw_health else []
+    except json.JSONDecodeError:
+        health = []
+    healthy = set(health if isinstance(health, list) else health.keys() if isinstance(health, dict) else [])
+    eligible = {key: route for key, route in executable.items()
+                if key in healthy and route_supports_work_type(route, "planning")}
+    candidates.extend(key for key, _score in rank_model_routes("planning", eligible))
     result, seen = [], set()
     for route_id in candidates:
         route = executable.get(route_id)
