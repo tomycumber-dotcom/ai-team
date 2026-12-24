@@ -12,6 +12,23 @@ from github_tools import TOOL_DECLARATIONS
 
 
 class SupervisorAuthorityTests(unittest.TestCase):
+    def test_part_from_text_calls_always_pass_text_as_keyword(self):
+        source = inspect.getsource(orchestrator)
+        tree = ast.parse(source)
+        calls = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "from_text"
+            and isinstance(node.func.value, ast.Attribute)
+            and node.func.value.attr == "Part"
+        ]
+        self.assertGreaterEqual(len(calls), 1)
+        for call in calls:
+            with self.subTest(line=call.lineno):
+                self.assertEqual(call.args, [], "Part.from_text must not receive positional arguments")
+                self.assertIn("text", {keyword.arg for keyword in call.keywords})
+
     def test_gemini_control_loop_retries_transient_429_without_model_fallback(self):
         class QuotaError(Exception):
             code = 429
