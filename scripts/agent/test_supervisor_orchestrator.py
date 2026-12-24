@@ -267,6 +267,16 @@ class SupervisorAuthorityTests(unittest.TestCase):
         fallback.assert_called_once()
         sleep.assert_not_called()
 
+    def test_fallback_history_preserves_supervisor_system_role(self):
+        history = [
+            types.Content(role="user", parts=[types.Part.from_text("Supervisor policy and task context.")]),
+            types.Content(role="model", parts=[types.Part.from_text("Previous assistant reasoning.")]),
+            types.Content(role="user", parts=[types.Part.from_text("Continue.")]),
+        ]
+        messages = orchestrator._fallback_messages(history)
+        self.assertEqual([item["role"] for item in messages], ["system", "assistant", "user"])
+        self.assertIn("Supervisor policy", messages[0]["content"])
+
     def test_control_loop_uses_fallback_when_gemini_client_is_unavailable(self):
         sentinel = object()
         with patch.object(orchestrator, "_generate_with_openai_fallback", return_value=sentinel) as fallback:
