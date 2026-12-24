@@ -37,7 +37,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         response = object()
         client = type("Client", (), {
             "models": type("Models", (), {
-                "generate_content": Mock(side_effect=[QuotaError("RESOURCE_EXHAUSTED"), response])
+                "generate_content": Mock(side_effect=[QuotaError('429 RESOURCE_EXHAUSTED retryDelay: "5s"'), response])
             })()
         })()
         with patch.object(orchestrator.time, "sleep") as sleep:
