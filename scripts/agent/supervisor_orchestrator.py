@@ -213,7 +213,7 @@ def build_plan(task: str) -> str:
                     f"({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
                 )
                 time.sleep(delay)
-    fallback_selected = bool(os.environ.get("SUPERVISOR_FALLBACK_ROUTE_IDS", "").strip() or os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip())
+    fallback_selected = bool(os.environ.get("SUPERVISOR_FALLBACK_ROUTE_IDS", "").strip() or os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip() or os.environ.get("MODEL_ROUTE_HEALTH_JSON", "").strip())
     if last_error is not None and fallback_selected:
         fallback = _generate_plan_with_openai_fallback(task)
         print("Central planning succeeded with the preflight-approved fallback route.")
@@ -1077,7 +1077,7 @@ def generate_gemini_with_retries(
         except Exception as exc:
             last_error = exc
             if not is_transient_provider_error(exc):
-                if not (os.environ.get("SUPERVISOR_FALLBACK_ROUTE_IDS", "").strip() or os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip()):
+                if not (os.environ.get("SUPERVISOR_FALLBACK_ROUTE_IDS", "").strip() or os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip() or os.environ.get("MODEL_ROUTE_HEALTH_JSON", "").strip()):
                     raise
                 break
             if is_daily_quota_error(exc):
@@ -1089,7 +1089,7 @@ def generate_gemini_with_retries(
                     f"({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
                 )
                 time.sleep(delay)
-    fallback_selected = bool(os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip())
+    fallback_selected = bool(os.environ.get("SUPERVISOR_FALLBACK_ROUTE_IDS", "").strip() or os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip() or os.environ.get("MODEL_ROUTE_HEALTH_JSON", "").strip())
     if last_error is not None and fallback_selected:
         return _generate_with_openai_fallback(contents, config, stage)
     raise RuntimeError(
