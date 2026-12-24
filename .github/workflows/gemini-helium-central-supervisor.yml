@@ -53,12 +53,12 @@ jobs:
 
   live-preflight:
     # ci: run one-shot live Gemini preflight — explicit live verification trigger.
-    name: One-shot live Gemini Helium preflight and full supervisor E2E
+    name: Dynamic supervisor model-pool preflight and full E2E
     # Final attempt: transient Gemini retry and credential-audit evidence are enabled.
     # Final live verification: current retry, route-profile, and NVIDIA endpoint fixes.
     if: >-
       (github.event_name == 'push' && github.event.head_commit.message == 'ci: run one-shot live Gemini preflight') ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fix/supervisor-fallback-and-fast-preflight')
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fix/flexible-model-pool-and-messages')
     runs-on: ubuntu-latest
     timeout-minutes: 50
     permissions:
@@ -107,10 +107,12 @@ jobs:
 
       - name: Execute real Gemini Helium supervised task
         env:
-          TASK_TEXT: "Read LINGUA_LEARNING_Fallback_Fix_Report.txt as a claim inventory and independently verify its assertions against repository code and live evidence. Then create docs/supervisor-live-smoke.md. Document the actual Gemini Helium supervisor lifecycle from this repository: planning, signed TaskGrant issuance, live route preflight, scoped specialist delegation, independent review, test verification, SHA-bound acceptance, draft PR publication, and token/grant revocation. Base every statement on repository code. Modify only this new documentation file. Do not claim any live success not evidenced in this run. Run the relevant repository checks."
+          TASK_TEXT: ${{ inputs.prompt || 'Verify that supervisor planning, control-loop, and final-acceptance stages can operate through the dynamically ranked healthy tool-calling model pool when Gemini is absent or unhealthy. Create docs/supervisor-live-smoke.md documenting only observed lifecycle evidence, run relevant checks, and do not claim any unverified live success.' }}
           GEMINI_MODEL: gemini-helium
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           MODEL_ROUTE_HEALTH_JSON: ${{ env.MODEL_ROUTE_HEALTH_JSON }}
+          GEMINI_HELIUM_PREFLIGHT_OK: ${{ env.GEMINI_HELIUM_PREFLIGHT_OK }}
+          SUPERVISOR_FALLBACK_ROUTE_IDS: ${{ env.SUPERVISOR_FALLBACK_ROUTE_IDS }}
           SUPERVISOR_FALLBACK_ROUTE_ID: ${{ env.SUPERVISOR_FALLBACK_ROUTE_ID }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -298,7 +300,7 @@ jobs:
           python -m unittest discover -s .github/scripts -p "test_*.py" -v
           python -m unittest discover -s scripts/agent -p "test_*.py" -v
 
-      - name: Live preflight for Gemini Helium and configured specialist routes
+      - name: Live preflight for optional Gemini and all configured tool-capable routes
         env:
           GEMINI_MODEL: gemini-helium
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -327,7 +329,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           echo "SUPERVISOR_BRANCH=$BRANCH" >> "$GITHUB_ENV"
 
-      - name: Run Gemini Helium central orchestration
+      - name: Run dynamic central supervisor orchestration
         env:
           TASK_TEXT: ${{ inputs.prompt }}
           GEMINI_MODEL: gemini-helium
