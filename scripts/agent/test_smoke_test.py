@@ -118,7 +118,11 @@ class PreflightRetryTests(unittest.TestCase):
                 patch("smoke_test.configured_model_routes", return_value=routes),
                 patch("smoke_test.available_model_routes", return_value=routes),
                 patch("smoke_test.provider_secret_value", return_value="test-key"),
-                patch("smoke_test.probe_with_retries", return_value=(True, "tool_call=PASS")),
+                patch("smoke_test.probe_with_retries", side_effect=[
+                    (False, "503 UNAVAILABLE"),
+                    (True, "tool_call=PASS"),
+                    (True, "tool_call=PASS"),
+                ]),
                 patch("smoke_test.route_supports_work_type", return_value=True),
                 patch("smoke_test.rank_model_routes", return_value=[("route-a", 10), ("route-b", 9)]),
             ):
