@@ -1454,6 +1454,7 @@ def run_gemini_supervisor(
     github: GitHubOperationBroker,
 ) -> str:
     """The best currently available supervisor route runs the tool-gated control loop."""
+    reset_provider_usage()
     from google import genai
     from google.genai import types
 
