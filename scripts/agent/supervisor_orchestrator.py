@@ -211,8 +211,8 @@ def build_plan(task: str) -> str:
                     f"({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
                 )
                 time.sleep(delay)
-    missing_gemini_key = isinstance(last_error, RuntimeError) and "GEMINI_API_KEY" in str(last_error)
-    if last_error is not None and (is_transient_provider_error(last_error) or missing_gemini_key):
+    fallback_selected = bool(os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip())
+    if last_error is not None and fallback_selected:
         fallback = _generate_plan_with_openai_fallback(task)
         print("Central planning succeeded with the preflight-approved fallback route.")
         return fallback
@@ -1003,8 +1003,8 @@ def generate_gemini_with_retries(
                     f"({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
                 )
                 time.sleep(delay)
-    missing_gemini_key = isinstance(last_error, RuntimeError) and "GEMINI_API_KEY" in str(last_error)
-    if last_error is not None and (is_transient_provider_error(last_error) or missing_gemini_key):
+    fallback_selected = bool(os.environ.get("SUPERVISOR_FALLBACK_ROUTE_ID", "").strip())
+    if last_error is not None and fallback_selected:
         return _generate_with_openai_fallback(contents, config, stage)
     raise RuntimeError(
         f"Gemini Helium {stage} failed with a non-transient error: "
