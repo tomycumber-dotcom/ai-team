@@ -211,7 +211,8 @@ def build_plan(task: str) -> str:
                     f"({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
                 )
                 time.sleep(delay)
-    if last_error is not None and is_transient_provider_error(last_error):
+    missing_gemini_key = isinstance(last_error, RuntimeError) and "GEMINI_API_KEY" in str(last_error)
+    if last_error is not None and (is_transient_provider_error(last_error) or missing_gemini_key):
         fallback = _generate_plan_with_openai_fallback(task)
         print("Central planning succeeded with the preflight-approved fallback route.")
         return fallback
@@ -981,6 +982,8 @@ def generate_gemini_with_retries(
     stage: str,
 ) -> Any:
     """Retry transient Gemini Helium errors without transferring supervisor authority."""
+    if client is None:
+        return _generate_with_openai_fallback(contents, config, stage)
     last_error: Exception | None = None
     for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
         try:
@@ -1000,7 +1003,8 @@ def generate_gemini_with_retries(
                     f"({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
                 )
                 time.sleep(delay)
-    if last_error is not None and is_transient_provider_error(last_error):
+    missing_gemini_key = isinstance(last_error, RuntimeError) and "GEMINI_API_KEY" in str(last_error)
+    if last_error is not None and (is_transient_provider_error(last_error) or missing_gemini_key):
         return _generate_with_openai_fallback(contents, config, stage)
     raise RuntimeError(
         f"Gemini Helium {stage} failed with a non-transient error: "
@@ -1035,9 +1039,10 @@ def run_gemini_supervisor(
             for item in declarations
         ]
     )
-    client = genai.Client(
-        api_key=required_env("GEMINI_API_KEY"),
-        http_options=types.HttpOptions(timeout=120000),
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    client = (
+        genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=120000))
+        if gemini_key else None
     )
     branch = os.environ.get("SUPERVISOR_BRANCH", "supervisor/task-branch")
     plan = build_plan(task)
