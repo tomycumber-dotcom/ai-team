@@ -65,6 +65,16 @@ PLAN_SCHEMA = {
         "acceptance_criteria", "likely_files", "delegation", "risks_and_gates",
     ],
 }
+def final_acceptance_schema_instructions() -> str:
+    """Render the authoritative acceptance contract for every model route."""
+    return (
+        "Return only a JSON object matching this complete schema, with every required field: "
+        + json.dumps(FINAL_ACCEPTANCE_SCHEMA, ensure_ascii=False, sort_keys=True)
+        + ". final_report is mandatory and must be a non-empty string. Never fabricate acceptance "
+        "or evidence; if proof is insufficient, return REVISE with explicit findings and blockers."
+    )
+
+
 PLAN_KEYS = (
     "implementation_plan", "acceptance_criteria", "likely_files",
     "delegation", "risks_and_gates",
@@ -246,7 +256,7 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
             response = client.chat.completions.create(
                 model=route.model,
                 messages=[
-                    {"role": "system", "content": "You are the LINGUA LEARNING central engineering supervisor. Return only a JSON object with exactly these keys: objective, task_type, implementation_plan, acceptance_criteria, likely_files, delegation, risks_and_gates. The five list fields must be arrays of strings. Acceptance criteria must be non-empty and testable. Never request credentials or propose direct main-branch writes, force pushes, or automatic merges."},
+                    {"role": "system", "content": "You are the LINGUA LEARNING central engineering supervisor. Return only JSON matching this exact schema, including every required field and type: " + json.dumps(PLAN_SCHEMA, ensure_ascii=False) + ". Never request credentials or propose direct main-branch writes, force pushes, or automatic merges."},
                     {"role": "user", "content": plan_prompt(task)},
                 ],
                 response_format={"type": "json_object"},
@@ -1153,7 +1163,7 @@ def _fallback_messages(contents):
     return messages
 
 
-def _generate_with_openai_fallback(contents, config, stage):
+def _generate_with_openai_fallback(contents, config, stage, acceptance_context=None):
     """Rotate through every healthy tool-capable route for any supervisor stage."""
     from types import SimpleNamespace
     from openai import OpenAI
@@ -1188,6 +1198,17 @@ def _generate_with_openai_fallback(contents, config, stage):
                 kwargs["tool_choice"] = "auto"
             elif stage == "final acceptance review":
                 kwargs["response_format"] = {"type": "json_object"}
+                kwargs["messages"] = [{
+                    "role": "system",
+                    "content": final_acceptance_schema_instructions(),
+                }, *messages]
+            elif stage == "planning":
+                kwargs["response_format"] = {"type": "json_object"}
+                kwargs["messages"] = [{
+                    "role": "system",
+                    "content": "Return only JSON matching this exact schema and all required fields: "
+                    + json.dumps(PLAN_SCHEMA, ensure_ascii=False),
+                }, *messages]
 
             response = client.chat.completions.create(**kwargs)
             message = response.choices[0].message
@@ -1195,7 +1216,14 @@ def _generate_with_openai_fallback(contents, config, stage):
             calls = message.tool_calls or []
             if stage == "final acceptance review":
                 text = _strip_json_fence(text)
-                json.loads(text)
+                if acceptance_context is None:
+                    raise RuntimeError("Final acceptance fallback is missing its validation context.")
+                validate_final_acceptance(
+                    text,
+                    acceptance_context["acceptance_criteria"],
+                    expected_sha=acceptance_context["expected_sha"],
+                    verified_evidence=acceptance_context["verified_evidence"],
+                )
             if not text.strip() and not calls:
                 raise RuntimeError("Provider returned neither supervisor text nor a tool call.")
 
@@ -1248,10 +1276,11 @@ def generate_gemini_with_retries(
     contents: Any,
     config: Any,
     stage: str,
+    acceptance_context: dict[str, Any] | None = None,
 ) -> Any:
     """Retry the configured primary route before transferring to the healthy supervisor pool."""
     if client is None:
-        return _generate_with_openai_fallback(contents, config, stage)
+        return _generate_with_openai_fallback(contents, config, stage, acceptance_context)
     last_error: Exception | None = None
     short_429_retries = 0
     for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
@@ -1504,6 +1533,7 @@ Use tools until the work is actually complete. Review every specialist report an
             if final_review_rounds > max_final_review_rounds:
                 raise RuntimeError("The active supervisor could not satisfy the final acceptance gate within the bounded review rounds.")
             acceptance_prompt = f"""You are performing the mandatory FINAL ACCEPTANCE REVIEW as the active supervisor model.
+{final_acceptance_schema_instructions()}
 Compare the actual result with the original human request and every criterion in the approved plan.
 Inspect specialist outcomes, model choices, fallbacks, permission/revocation audit, current changed files,
 and test/review evidence. Do not infer a PASS from a claim without evidence. If anything is missing,
@@ -1533,6 +1563,11 @@ Return only the required structured decision. Every plan criterion must be liste
                     "temperature": 0.0,
                 },
                 stage="final acceptance review",
+                acceptance_context={
+                    "acceptance_criteria": json.loads(plan)["acceptance_criteria"],
+                    "expected_sha": current_sha,
+                    "verified_evidence": verified_acceptance_evidence(current_sha),
+                },
             )
             decision = validate_final_acceptance(
                 _strip_json_fence(acceptance_response.text or ""),

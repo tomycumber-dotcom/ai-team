@@ -416,7 +416,15 @@ class SupervisorAuthorityTests(unittest.TestCase):
     def test_final_acceptance_invalid_json_rotates_to_next_route(self):
         from types import SimpleNamespace
         invalid_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="not json", tool_calls=[]))])
-        valid_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"decision":"ACCEPT"}', tool_calls=[]))])
+        valid_payload = {
+            "decision": "ACCEPT", "task_match": "PASS",
+            "criteria_results": [{
+                "criterion": "criterion", "status": "PASS",
+                "evidence": {"kind": "test", "reference": "run-1", "sha": "a" * 40},
+            }],
+            "findings": [], "unresolved_blockers": [], "final_report": "All criteria passed with verified evidence.",
+        }
+        valid_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(valid_payload), tool_calls=[]))])
         invalid = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=invalid_response))))
         valid = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=valid_response))))
         with (
@@ -431,8 +439,119 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 [types.Content(role="user", parts=[types.Part.from_text(text="Review acceptance.")])],
                 {},
                 "final acceptance review",
+                acceptance_context={
+                    "acceptance_criteria": ["criterion"],
+                    "expected_sha": "a" * 40,
+                    "verified_evidence": {"run-1": "test"},
+                },
             )
         self.assertEqual(json.loads(result.text)["decision"], "ACCEPT")
+
+    def test_final_acceptance_schema_instructions_are_shared_by_prompt_and_fallback(self):
+        instructions = orchestrator.final_acceptance_schema_instructions()
+        self.assertIn('"final_report"', instructions)
+        self.assertIn('"required"', instructions)
+        for field in orchestrator.FINAL_ACCEPTANCE_SCHEMA["required"]:
+            self.assertIn(field, instructions)
+
+    def test_final_acceptance_fallback_rotates_when_final_report_is_missing(self):
+        from types import SimpleNamespace
+        sha = "a" * 40
+        incomplete = {
+            "decision": "REVISE", "task_match": "FAIL", "criteria_results": [],
+            "findings": [], "unresolved_blockers": [],
+        }
+        complete = {
+            "decision": "REVISE", "task_match": "FAIL",
+            "criteria_results": [{
+                "criterion": "criterion", "status": "FAIL",
+                "evidence": {"kind": "test", "reference": "run-1", "sha": sha},
+            }],
+            "findings": ["insufficient evidence"], "unresolved_blockers": ["review incomplete"],
+            "final_report": "Acceptance was not established; work remains blocked.",
+        }
+        def fake_client(payload):
+            response = SimpleNamespace(choices=[SimpleNamespace(
+                message=SimpleNamespace(content=json.dumps(payload), tool_calls=[])
+            )])
+            return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+                create=Mock(return_value=response)
+            )))
+        clients = [fake_client(incomplete), fake_client(complete)]
+        routes = [("planner", orchestrator.ROUTES["planner"]), ("coder", orchestrator.ROUTES["coder"])]
+        context = {
+            "acceptance_criteria": ["criterion"],
+            "expected_sha": sha,
+            "verified_evidence": {"run-1": "test"},
+        }
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=routes),
+            patch("openai.OpenAI", side_effect=clients),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+        ):
+            result = orchestrator._generate_with_openai_fallback(
+                [], {}, "final acceptance review", acceptance_context=context
+            )
+        self.assertEqual(json.loads(result.text)["final_report"], complete["final_report"])
+        self.assertEqual(clients[0].chat.completions.create.call_count, 1)
+        self.assertEqual(clients[1].chat.completions.create.call_count, 1)
+        first_messages = clients[0].chat.completions.create.call_args.kwargs["messages"]
+        self.assertIn("final_report", json.dumps(first_messages))
+        serialized_messages = first_messages[0]["content"]
+        self.assertIn("final_report", serialized_messages)
+        self.assertIn("criteria_results", serialized_messages)
+        self.assertIn("required", serialized_messages)
+
+    def test_final_acceptance_fallback_fails_cleanly_when_all_routes_return_incomplete_json(self):
+        from types import SimpleNamespace
+        incomplete = {"decision": "REVISE"}
+        clients = []
+        for _ in range(2):
+            response = SimpleNamespace(choices=[SimpleNamespace(
+                message=SimpleNamespace(content=json.dumps(incomplete), tool_calls=[])
+            )])
+            clients.append(SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+                create=Mock(return_value=response)
+            ))))
+        routes = [("planner", orchestrator.ROUTES["planner"]), ("coder", orchestrator.ROUTES["coder"])]
+        context = {
+            "acceptance_criteria": ["criterion"],
+            "expected_sha": "a" * 40,
+            "verified_evidence": {"run-1": "test"},
+        }
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=routes),
+            patch("openai.OpenAI", side_effect=clients),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+            self.assertRaisesRegex(RuntimeError, "All healthy supervisor routes failed.*final acceptance review"),
+        ):
+            orchestrator._generate_with_openai_fallback(
+                [], {}, "final acceptance review", acceptance_context=context
+            )
+
+    def test_planning_fallback_attaches_complete_plan_schema(self):
+        from types import SimpleNamespace
+        plan = {
+            "objective": "x", "task_type": "implementation", "implementation_plan": ["x"],
+            "acceptance_criteria": ["x"], "likely_files": [], "delegation": [], "risks_and_gates": [],
+        }
+        response = SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content=json.dumps(plan))
+        )])
+        fake = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+            create=Mock(return_value=response)
+        )))
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[
+                ("planner", orchestrator.ROUTES["planner"])
+            ]),
+            patch("openai.OpenAI", return_value=fake),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+        ):
+            orchestrator._generate_plan_with_openai_fallback("task")
+        messages = fake.chat.completions.create.call_args.kwargs["messages"]
+        self.assertIn("implementation_plan", json.dumps(messages))
+        self.assertIn("risks_and_gates", json.dumps(messages))
 
     def test_planning_fallback_reports_each_failed_route(self):
         from types import SimpleNamespace
@@ -456,7 +575,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 None, model="gemini-helium", contents=[], config={}, stage="supervisor control loop"
             )
         self.assertIs(result, sentinel)
-        fallback.assert_called_once_with([], {}, "supervisor control loop")
+        fallback.assert_called_once_with([], {}, "supervisor control loop", None)
 
     def test_non_transient_gemini_error_is_not_retried_before_dynamic_fallback(self):
         with (
