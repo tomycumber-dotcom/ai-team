@@ -277,6 +277,33 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual([item["role"] for item in messages], ["system", "assistant", "user"])
         self.assertIn("Supervisor policy", messages[0]["content"])
 
+    def test_openai_fallback_translates_tool_calls_back_to_genai_content(self):
+        from types import SimpleNamespace
+        call = SimpleNamespace(function=SimpleNamespace(name="read_repository_file", arguments='{"path":"README.md"}'))
+        message = SimpleNamespace(content=None, tool_calls=[call])
+        response = SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=response))))
+        previous_audit = list(orchestrator.ORCHESTRATION_AUDIT)
+        with (
+            patch("openai.OpenAI", return_value=fake_client),
+            patch.object(orchestrator, "_fallback_supervisor_route", return_value=("test-route", orchestrator.ROUTES["planner"])),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+        ):
+            try:
+                result = orchestrator._generate_with_openai_fallback(
+                    [types.Content(role="user", parts=[types.Part.from_text("Run the repository read tool.")])],
+                    {},
+                    "supervisor control loop",
+                )
+            finally:
+                orchestrator.ORCHESTRATION_AUDIT[:] = previous_audit
+        function_call = result.candidates[0].content.parts[0].function_call
+        self.assertEqual(function_call.name, "read_repository_file")
+        self.assertEqual(dict(function_call.args), {"path": "README.md"})
+        kwargs = fake_client.chat.completions.create.call_args.kwargs
+        self.assertEqual(kwargs["tool_choice"], "auto")
+        self.assertGreater(len(kwargs["tools"]), 10)
+
     def test_control_loop_uses_fallback_when_gemini_client_is_unavailable(self):
         sentinel = object()
         with patch.object(orchestrator, "_generate_with_openai_fallback", return_value=sentinel) as fallback:
