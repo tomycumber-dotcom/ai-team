@@ -102,6 +102,7 @@ class PreflightRetryTests(unittest.TestCase):
                 patch("smoke_test.provider_secret_value", return_value="test-key"),
                 patch("smoke_test.probe_with_retries", side_effect=probe),
                 patch("smoke_test.route_supports_work_type", return_value=True),
+                patch("smoke_test.rank_model_routes", return_value=[]),
             ):
                 self.assertEqual(__import__("smoke_test").main(), 0)
             self.assertEqual(probe_calls, ["free-model-a", "coder"])
