@@ -2,7 +2,10 @@
 import unittest
 from unittest.mock import patch
 
-from smoke_test import PREFLIGHT_RETRY_DELAYS, is_transient_preflight_failure, probe_with_retries
+from smoke_test import (
+    PREFLIGHT_RETRY_DELAYS, is_daily_quota_exhaustion,
+    is_transient_preflight_failure, probe_with_retries,
+)
 
 
 class PreflightRetryTests(unittest.TestCase):
@@ -18,6 +21,18 @@ class PreflightRetryTests(unittest.TestCase):
         ):
             with self.subTest(detail=detail):
                 self.assertTrue(is_transient_preflight_failure(detail))
+
+    def test_daily_quota_exhaustion_is_classified_separately(self):
+        self.assertTrue(is_daily_quota_exhaustion("429 daily quota exceeded; requests per day limit reached"))
+        self.assertFalse(is_daily_quota_exhaustion("429 rate limit; retry after 30 seconds"))
+
+    @patch("time.sleep")
+    def test_daily_quota_failure_skips_all_retries(self, sleep):
+        probe = unittest.mock.Mock(return_value=(False, "429 daily quota exceeded"))
+        result = probe_with_retries(probe, retry_delays=(2, 5, 10))
+        self.assertEqual(result, (False, "429 daily quota exceeded"))
+        probe.assert_called_once()
+        sleep.assert_not_called()
 
     def test_does_not_retry_permanent_configuration_failures(self):
         self.assertFalse(is_transient_preflight_failure("401 invalid API key"))
