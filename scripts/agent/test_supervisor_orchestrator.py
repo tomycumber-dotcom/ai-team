@@ -286,7 +286,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         previous_audit = list(orchestrator.ORCHESTRATION_AUDIT)
         with (
             patch("openai.OpenAI", return_value=fake_client),
-            patch.object(orchestrator, "_fallback_supervisor_route", return_value=("test-route", orchestrator.ROUTES["planner"])),
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[("test-route", orchestrator.ROUTES["planner"])]),
             patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
         ):
             try:
@@ -554,6 +554,71 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 orchestrator.reconcile_failed_specialist_attempt(
                     object(), "worker-failed", "base-sha"
                 )
+
+
+    def test_fallback_planning_rotates_after_503_and_accepts_second_route(self):
+        from types import SimpleNamespace
+        payload = {
+            "objective": "test", "task_type": "inspection",
+            "implementation_plan": ["inspect"], "acceptance_criteria": ["pass"],
+            "likely_files": [], "delegation": [], "risks_and_gates": [],
+        }
+        route_a = SimpleNamespace(provider="OpenRouter", model="free-a", base_url="https://a", secret_name="OPENROUTER_API_KEY")
+        route_b = SimpleNamespace(provider="NVIDIA", model="model-b", base_url="https://b", secret_name="NVIDIA_API_KEY")
+        failed_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=RuntimeError("InternalServerError: 503 UNAVAILABLE")))))
+        success_response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="\x60\x60\x60json\n" + json.dumps(payload) + "\n\x60\x60\x60"))])
+        success_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=success_response))))
+        previous = list(orchestrator.ORCHESTRATION_AUDIT)
+        orchestrator.ORCHESTRATION_AUDIT.clear()
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[("route-a", route_a), ("route-b", route_b)]),
+            patch("openai.OpenAI", side_effect=[failed_client, success_client]),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+            patch.object(orchestrator.time, "sleep") as sleep,
+        ):
+            try:
+                result = orchestrator._generate_plan_with_openai_fallback("Inspect the repository.")
+            finally:
+                audit = list(orchestrator.ORCHESTRATION_AUDIT)
+                orchestrator.ORCHESTRATION_AUDIT[:] = previous
+        self.assertEqual(json.loads(result)["objective"], "test")
+        self.assertEqual(sleep.call_args_list[0].args, (5,))
+        self.assertTrue(any(item.get("event") == "supervisor_fallback_route_rotation" for item in audit))
+        success = next(item for item in audit if item.get("event") == "supervisor_fallback_succeeded")
+        self.assertEqual((success["provider"], success["model"]), ("NVIDIA", "model-b"))
+
+    def test_all_fallback_routes_fail_with_redacted_per_route_summary(self):
+        from types import SimpleNamespace
+        route_a = SimpleNamespace(provider="OpenRouter", model="free-a", base_url="https://a", secret_name="OPENROUTER_API_KEY")
+        route_b = SimpleNamespace(provider="NVIDIA", model="model-b", base_url="https://b", secret_name="NVIDIA_API_KEY")
+        failed = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(side_effect=[
+            RuntimeError("404 model not found"), RuntimeError("410 route retired")
+        ]))))
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[("route-a", route_a), ("route-b", route_b)]),
+            patch("openai.OpenAI", return_value=failed),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+            self.assertRaisesRegex(RuntimeError, "All healthy supervisor fallback routes failed") as caught,
+        ):
+            orchestrator._generate_plan_with_openai_fallback("Inspect the repository.")
+        message = str(caught.exception)
+        self.assertIn("route-a", message)
+        self.assertIn("404 model not found", message)
+        self.assertIn("route-b", message)
+        self.assertIn("410 route retired", message)
+
+    def test_fallback_route_list_reads_all_configured_ids_then_single_compatibility_id(self):
+        from types import SimpleNamespace
+        route_a = SimpleNamespace(provider="NVIDIA", model="a")
+        route_b = SimpleNamespace(provider="xKiro", model="b")
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_FALLBACK_ROUTE_IDS": '["a","b"]', "SUPERVISOR_FALLBACK_ROUTE_ID": "a"}),
+            patch.object(orchestrator, "available_executable_model_routes", return_value={"a": route_a, "b": route_b}),
+            patch.object(orchestrator, "route_supports_work_type", return_value=True),
+        ):
+            result = orchestrator._fallback_supervisor_routes()
+        self.assertEqual([item[0] for item in result], ["a", "b"])
+
 
 
 if __name__ == "__main__":
