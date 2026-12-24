@@ -579,45 +579,22 @@ def run_delegated_specialist(
         raise ValueError("capabilities must be a list of non-empty strings.")
     capabilities = set(raw_capabilities)
 
-    # Prefer exact work-type matches, then retain every remaining healthy tool route as a
-    # capability-neutral fallback. A stale model-selected route is a routing signal, not a
-    # permission failure; TaskGrant and tool authorization remain unchanged.
-    exact_routes = {
-        route_id: candidate for route_id, candidate in available_routes.items()
-        if candidate.supports_tools and route_supports_work_type(candidate, work_type)
-    }
-    exact_ranked = [route_id for route_id, _score in rank_model_routes(work_type, exact_routes)]
-    generic_routes = {
-        route_id: candidate for route_id, candidate in available_routes.items()
-        if candidate.supports_tools and route_id not in exact_routes
-    }
-    generic_ranked = [route_id for route_id, _score in rank_model_routes(work_type, generic_routes)]
-    preferred_fallbacks = [
-        candidate_id for candidate_id in fallback_ids
-        if candidate_id in available_routes and available_routes[candidate_id].supports_tools
-    ]
-    candidate_ids = list(dict.fromkeys([*exact_ranked, *preferred_fallbacks, *generic_ranked]))
+    # A stale model-selected route is a routing signal, not a permission failure.
+    # Keep all healthy tool routes eligible; signed TaskGrant/tool gates remain authoritative.
+    candidate_ids = _rank_specialist_routes(work_type, route, fallback_ids, available_routes)
     if not candidate_ids:
         raise PermissionError(
             f"No currently executable tool-calling route can accept the delegated {work_type} task."
         )
-    if route not in candidate_ids:
+    if route != candidate_ids[0]:
         ORCHESTRATION_AUDIT.append({
             "event": "specialist_route_reselected",
             "agent_id": agent_id,
             "work_type": work_type,
             "requested_route": route or None,
             "selected_route": candidate_ids[0],
-            "reason": "requested route unavailable or not eligible; dynamically ranked healthy route selected",
+            "reason": "requested route unavailable or lower-fit; dynamically ranked healthy route selected",
         })
-    elif route in candidate_ids:
-        # Keep the supervisor's route first only when it belongs to the best-fit tier.
-        if route in exact_ranked:
-            candidate_ids.remove(route)
-            candidate_ids.insert(0, route)
-        else:
-            candidate_ids.remove(route)
-            candidate_ids.append(route)
     route = candidate_ids[0]
     selected_route = available_routes[route]
     ttl = max(1, min(int(arguments.get("ttl_seconds", 1800)), 3600))
@@ -1004,6 +981,45 @@ def _fallback_supervisor_routes():
 def _fallback_supervisor_route():
     """Compatibility wrapper returning the highest-ranked currently executable route."""
     return _fallback_supervisor_routes()[0]
+
+
+def _rank_specialist_routes(work_type: str, requested_route: str, fallback_ids: list[str], routes):
+    """Rank exact task matches first, then every remaining healthy tool-capable route."""
+    exact = {
+        route_id: route for route_id, route in routes.items()
+        if route.supports_tools and route_supports_work_type(route, work_type)
+    }
+    generic = {
+        route_id: route for route_id, route in routes.items()
+        if route.supports_tools and route_id not in exact
+    }
+    exact_ranked = [route_id for route_id, _score in rank_model_routes(work_type, exact)]
+    generic_ranked = [route_id for route_id, _score in rank_model_routes(work_type, generic)]
+    preferred = [
+        route_id for route_id in fallback_ids
+        if route_id in routes and routes[route_id].supports_tools
+    ]
+    # Explicit fallback hints only break ties in the generic tier; they never displace
+    # a stronger exact work-type match.
+    generic_ranked = sorted(
+        generic_ranked,
+        key=lambda route_id: (
+            0 if route_id in preferred else 1,
+            preferred.index(route_id) if route_id in preferred else 10**9,
+            -int(routes[route_id].context_window or 0),
+            route_id,
+        ),
+    )
+    ranked = list(dict.fromkeys([*exact_ranked, *generic_ranked]))
+    if requested_route in ranked:
+        if requested_route in exact:
+            score_map = dict(rank_model_routes(work_type, exact))
+            requested_score = score_map[requested_route]
+            top_score = score_map[exact_ranked[0]] if exact_ranked else requested_score
+            if requested_score == top_score:
+                ranked.remove(requested_route)
+                ranked.insert(0, requested_route)
+    return ranked
 
 
 def _strip_json_fence(raw: str) -> str:
