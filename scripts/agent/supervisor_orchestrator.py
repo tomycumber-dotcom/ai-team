@@ -994,16 +994,17 @@ def _rank_specialist_routes(work_type: str, requested_route: str, fallback_ids: 
         if route.supports_tools and route_id not in exact
     }
     exact_ranked = [route_id for route_id, _score in rank_model_routes(work_type, exact)]
-    generic_ranked = [route_id for route_id, _score in rank_model_routes(work_type, generic)]
+    generic_scores = dict(rank_model_routes(work_type, generic))
+    generic_ranked = list(generic_scores)
     preferred = [
         route_id for route_id in fallback_ids
         if route_id in routes and routes[route_id].supports_tools
     ]
-    # Explicit fallback hints only break ties in the generic tier; they never displace
-    # a stronger exact work-type match.
+    # Preserve capability score first; explicit fallback hints and context break ties.
     generic_ranked = sorted(
         generic_ranked,
         key=lambda route_id: (
+            -generic_scores[route_id],
             0 if route_id in preferred else 1,
             preferred.index(route_id) if route_id in preferred else 10**9,
             -int(routes[route_id].context_window or 0),
