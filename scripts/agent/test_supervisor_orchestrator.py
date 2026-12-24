@@ -252,6 +252,27 @@ class SupervisorAuthorityTests(unittest.TestCase):
         fallback.assert_called_once()
         sleep.assert_not_called()
 
+    def test_missing_gemini_key_uses_the_preflight_fallback(self):
+        with (
+            patch.object(orchestrator, "build_plan_with_gemini", side_effect=RuntimeError("Missing required environment variable: GEMINI_API_KEY")) as gemini,
+            patch.object(orchestrator, "_generate_plan_with_openai_fallback", return_value='{"objective":"fallback"}') as fallback,
+            patch.object(orchestrator.time, "sleep") as sleep,
+        ):
+            result = orchestrator.build_plan("Inspect the repository.")
+        self.assertEqual(result, '{"objective":"fallback"}')
+        gemini.assert_called_once()
+        fallback.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_control_loop_uses_fallback_when_gemini_client_is_unavailable(self):
+        sentinel = object()
+        with patch.object(orchestrator, "_generate_with_openai_fallback", return_value=sentinel) as fallback:
+            result = orchestrator.generate_gemini_with_retries(
+                None, model="gemini-helium", contents=[], config={}, stage="supervisor control loop"
+            )
+        self.assertIs(result, sentinel)
+        fallback.assert_called_once_with([], {}, "supervisor control loop")
+
     def test_non_transient_gemini_error_is_not_retried(self):
         with patch.object(
             orchestrator,
@@ -333,6 +354,11 @@ class SupervisorAuthorityTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "Duplicate Gemini tool"):
             orchestrator.validate_gemini_tool_declarations([declaration, declaration])
+
+    def test_daily_quota_is_transient_but_skips_retry_window(self):
+        error = RuntimeError("429 daily quota exceeded")
+        self.assertTrue(orchestrator.is_transient_provider_error(error))
+        self.assertTrue(orchestrator.is_daily_quota_error(error))
 
     def test_transient_error_classifier_matches_preflight_markers(self):
         self.assertFalse(orchestrator.is_transient_provider_error(RuntimeError("invalid API key")))
