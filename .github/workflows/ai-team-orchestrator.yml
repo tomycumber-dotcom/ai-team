@@ -1,0 +1,179 @@
+name: "AI Team — Central Dynamic Orchestrator"
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_repo:
+        description: "Target repository (owner/repo). Leave default to run on this repo."
+        required: true
+        type: string
+        default: "tomycumber-dotcom/Lingua-learning"
+      base_branch:
+        description: "Base branch in target repository"
+        required: false
+        type: string
+        default: "main"
+      prompt:
+        description: "Describe your goal / task for the 3-layer AI Team"
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      target_repo:
+        required: true
+        type: string
+      base_branch:
+        required: false
+        type: string
+        default: "main"
+      prompt:
+        required: true
+        type: string
+    secrets:
+      inherit
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-team-${{ inputs.target_repo }}-${{ inputs.base_branch || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  orchestrate:
+    name: Run 3-Layer AI Team
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Check out AI Team engine
+        uses: actions/checkout@v4
+        with:
+          path: .ai-team-engine
+          persist-credentials: false
+
+      - name: Mint short-lived checkout token for target repo
+        id: target-token
+        env:
+          SUPERVISOR_APP_ID: ${{ secrets.SUPERVISOR_APP_ID }}
+          SUPERVISOR_APP_PRIVATE_KEY: ${{ secrets.SUPERVISOR_APP_PRIVATE_KEY }}
+          SUPERVISOR_APP_INSTALLATION_ID: ${{ secrets.SUPERVISOR_APP_INSTALLATION_ID }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          sys.path.insert(0, ".ai-team-engine/scripts/agent")
+          from github_app import GitHubAppTokenBroker
+          broker = GitHubAppTokenBroker.from_environment()
+          issued = broker.mint_for_capabilities({"repo.read", "repo.write", "pull_request.create"})
+          token = issued["token"]
+          print(f"::add-mask::{token}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
+              handle.write(f"token={token}\n")
+          PY
+
+      - name: Check out target repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.target_repo }}
+          ref: ${{ inputs.base_branch || 'main' }}
+          token: ${{ steps.target-token.outputs.token }}
+          path: target-repo
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: .ai-team-engine/scripts/agent/requirements.txt
+
+      - name: Install AI Team runtime dependencies
+        run: python -m pip install --disable-pip-version-check -r .ai-team-engine/scripts/agent/requirements.txt
+
+      - name: Live preflight across all configured free-tier providers
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
+          GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
+          NVIDIA_BASE_URL: ${{ vars.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1' }}
+          NVIDIA_MODELS: ${{ vars.NVIDIA_MODELS }}
+          OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL }}
+          OPENROUTER_MODELS: ${{ vars.OPENROUTER_MODELS }}
+          XKIRO_BASE_URL: ${{ vars.XKIRO_BASE_URL }}
+          XKIRO_QWEN3_CODE_PLUS: ${{ vars.XKIRO_QWEN3_CODE_PLUS }}
+          MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
+          MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
+          MODEL_PREFLIGHT_DISCOVERED_LIMIT: "8"
+        run: python .ai-team-engine/scripts/agent/smoke_test.py
+
+      - name: Create isolated task branch in target repo
+        working-directory: target-repo
+        shell: bash
+        run: |
+          BRANCH="ai-team/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git switch -c "$BRANCH"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          echo "SUPERVISOR_BRANCH=$BRANCH" >> "$GITHUB_ENV"
+
+      - name: Execute 3-Layer AI Team Orchestrator
+        working-directory: target-repo
+        env:
+          TASK_TEXT: ${{ inputs.prompt }}
+          GITHUB_REPOSITORY: ${{ inputs.target_repo }}
+          SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
+          MODEL_ROUTE_HEALTH_JSON: ${{ env.MODEL_ROUTE_HEALTH_JSON }}
+          SUPERVISOR_FALLBACK_ROUTE_IDS: ${{ env.SUPERVISOR_FALLBACK_ROUTE_IDS }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
+          GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
+          NVIDIA_BASE_URL: ${{ vars.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1' }}
+          NVIDIA_MODELS: ${{ vars.NVIDIA_MODELS }}
+          OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL }}
+          OPENROUTER_MODELS: ${{ vars.OPENROUTER_MODELS }}
+          XKIRO_BASE_URL: ${{ vars.XKIRO_BASE_URL }}
+          XKIRO_QWEN3_CODE_PLUS: ${{ vars.XKIRO_QWEN3_CODE_PLUS }}
+          MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
+          MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
+          SUPERVISOR_APP_ID: ${{ secrets.SUPERVISOR_APP_ID }}
+          SUPERVISOR_APP_PRIVATE_KEY: ${{ secrets.SUPERVISOR_APP_PRIVATE_KEY }}
+          SUPERVISOR_APP_INSTALLATION_ID: ${{ secrets.SUPERVISOR_APP_INSTALLATION_ID }}
+          PERMISSION_SIGNING_KEY: ${{ secrets.PERMISSION_SIGNING_KEY }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          AGENT_REPORT_PATH: ${{ runner.temp }}/TASK_STATUS_REPORT.md
+          TASK_STATUS_JSON_PATH: ${{ runner.temp }}/task_status.json
+        run: python ../.ai-team-engine/scripts/agent/supervisor_orchestrator.py
+
+      - name: Revoke target checkout token
+        if: always() && steps.target-token.outputs.token != ''
+        env:
+          TARGET_TOKEN: ${{ steps.target-token.outputs.token }}
+          SUPERVISOR_APP_ID: ${{ secrets.SUPERVISOR_APP_ID }}
+          SUPERVISOR_APP_PRIVATE_KEY: ${{ secrets.SUPERVISOR_APP_PRIVATE_KEY }}
+          SUPERVISOR_APP_INSTALLATION_ID: ${{ secrets.SUPERVISOR_APP_INSTALLATION_ID }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          sys.path.insert(0, ".ai-team-engine/scripts/agent")
+          from github_app import GitHubAppTokenBroker
+          broker = GitHubAppTokenBroker.from_environment()
+          broker.revoke_installation_token(os.environ["TARGET_TOKEN"])
+          print("TARGET_TOKEN_REVOKED")
+          PY
+
+      - name: Upload TASK_STATUS_REPORT.md and task_status.json
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-team-status-report-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/TASK_STATUS_REPORT.md
+            ${{ runner.temp }}/task_status.json
+          if-no-files-found: warn
+          retention-days: 30
