@@ -33,7 +33,7 @@ def is_daily_quota_exhaustion(detail: str) -> bool:
         "DAILY QUOTA", "QUOTA EXCEEDED", "PER-DAY QUOTA", "PER DAY QUOTA",
         "REQUESTS PER DAY", "DAILY REQUEST LIMIT", "FREE_TIER_DAILY",
         "LIMIT: 0", "QUOTA LIMIT REACHED", "EXCEEDED YOUR CURRENT QUOTA",
-        "FREE-MODELS-PER-DAY", "OPENROUTER_FREE_TIER", \"X-RATELIMIT-REMAINING\': \'0\",
+        "FREE-MODELS-PER-DAY", "OPENROUTER_FREE_TIER", "X-RATELIMIT-REMAINING': '0",
     )
     return any(marker in message for marker in markers)
 
