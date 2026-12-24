@@ -107,6 +107,8 @@ jobs:
           TASK_TEXT: "Create docs/supervisor-live-smoke.md. Document the actual Gemini Helium supervisor lifecycle from this repository: planning, signed TaskGrant issuance, live route preflight, scoped specialist delegation, independent review, test verification, SHA-bound acceptance, draft PR publication, and token/grant revocation. Base every statement on repository code. Modify only this new documentation file. Do not claim any live success not evidenced in this run. Run the relevant repository checks."
           GEMINI_MODEL: gemini-helium
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MODEL_ROUTE_HEALTH_JSON: ${{ env.MODEL_ROUTE_HEALTH_JSON }}
+          SUPERVISOR_FALLBACK_ROUTE_ID: ${{ env.SUPERVISOR_FALLBACK_ROUTE_ID }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
@@ -327,6 +329,8 @@ jobs:
           TASK_TEXT: ${{ inputs.prompt }}
           GEMINI_MODEL: gemini-helium
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          MODEL_ROUTE_HEALTH_JSON: ${{ env.MODEL_ROUTE_HEALTH_JSON }}
+          SUPERVISOR_FALLBACK_ROUTE_ID: ${{ env.SUPERVISOR_FALLBACK_ROUTE_ID }}
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
