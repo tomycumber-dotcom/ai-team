@@ -70,6 +70,65 @@ class SupervisorAuthorityTests(unittest.TestCase):
         fallback.assert_called_once_with([], {}, "test")
         sleep.assert_not_called()
 
+    def test_short_429_retry_delay_is_honored_but_daily_quota_fails_fast(self):
+        class QuotaError(Exception):
+            code = 429
+
+        recovered = object()
+        client = type("Client", (), {
+            "models": type("Models", (), {
+                "generate_content": Mock(side_effect=[
+                    QuotaError('429 RESOURCE_EXHAUSTED retryDelay: "12s"'),
+                    recovered,
+                ])
+            })()
+        })()
+        with patch.object(orchestrator.time, "sleep") as sleep:
+            result = orchestrator.generate_gemini_with_retries(
+                client, model="gemini-test", contents=[], config={}, stage="test-short-429"
+            )
+        self.assertIs(result, recovered)
+        sleep.assert_called_once_with(12.0)
+
+        daily = type("DailyQuotaError", (Exception,), {"code": 429})(
+            "429 RESOURCE_EXHAUSTED: free_tier_daily quota exceeded; Please retry in 24h"
+        )
+        daily_client = type("Client", (), {
+            "models": type("Models", (), {
+                "generate_content": Mock(side_effect=daily)
+            })()
+        })()
+        fallback = object()
+        with (
+            patch.object(orchestrator, "_generate_with_openai_fallback", return_value=fallback),
+            patch.object(orchestrator.time, "sleep") as daily_sleep,
+        ):
+            result = orchestrator.generate_gemini_with_retries(
+                daily_client, model="gemini-test", contents=[], config={}, stage="test-daily-429"
+            )
+        self.assertIs(result, fallback)
+        daily_client.models.generate_content.assert_called_once()
+        daily_sleep.assert_not_called()
+
+    def test_history_compacts_large_older_tool_results(self):
+        history = [
+            types.Content(
+                role="user",
+                parts=[types.Part.from_function_response(
+                    name="list_repository_files",
+                    response={"files": ["long-path-" + str(i) for i in range(2000)]},
+                )],
+            ),
+            types.Content(role="user", parts=[types.Part.from_text(text="recent context")]),
+        ]
+        compacted = orchestrator.compact_history_tool_results(
+            history, types, keep_recent=1, max_response_chars=200
+        )
+        self.assertEqual(compacted, 1)
+        response = history[0].parts[0].function_response.response
+        self.assertTrue(response["_truncated"])
+        self.assertLessEqual(len(response["_summary"]), 200)
+
     def test_plan_requires_exactly_the_seven_contract_keys(self):
         payload = {
             "objective": "Improve supervisor safety",
