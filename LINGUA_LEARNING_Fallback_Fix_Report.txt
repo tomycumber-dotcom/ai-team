@@ -105,8 +105,13 @@ Not yet verified
 
 Required next verification
 --------------------------
-Run the workflow's live-preflight path on this branch using an eligible push event,
-with the required provider credentials configured in repository secrets/variables.
+Run the workflow's live-preflight path on this branch using either the eligible push
+commit message or the new workflow_dispatch path. In GitHub Actions, select the
+Gemini Helium Central Supervisor workflow, choose branch
+fix/supervisor-fallback-and-fast-preflight, and run the workflow with the required
+prompt input. The main-only supervise job is skipped for this branch dispatch; the
+live-preflight E2E job runs against the selected branch. Required provider credentials
+must be configured in repository secrets/variables.
 Confirm all of the following from actual logs and artifacts:
 1. Gemini Helium preflight result and exact fallback route selected (if needed).
 2. Daily quota failure exits without the 5/15/30-second retry sequence.
