@@ -32,10 +32,18 @@ class PreflightRetryTests(unittest.TestCase):
 
     @patch("time.sleep")
     def test_daily_quota_failure_skips_all_retries(self, sleep):
-        probe = unittest.mock.Mock(return_value=(False, "429 daily quota exceeded"))
-        result = probe_with_retries(probe, retry_delays=(2, 5, 10))
-        self.assertEqual(result, (False, "429 daily quota exceeded"))
-        probe.assert_called_once()
+        for marker in (
+            "429 daily quota exceeded",
+            "EXCEEDED YOUR CURRENT QUOTA",
+            "FREE-MODELS-PER-DAY",
+            "OPENROUTER_FREE_TIER",
+            "X-RATELIMIT-REMAINING': '0",
+        ):
+            with self.subTest(marker=marker):
+                probe = unittest.mock.Mock(return_value=(False, marker))
+                result = probe_with_retries(probe, retry_delays=(2, 5, 10))
+                self.assertEqual(result, (False, marker))
+                probe.assert_called_once()
         sleep.assert_not_called()
 
     def test_recognizes_current_daily_quota_markers(self):
