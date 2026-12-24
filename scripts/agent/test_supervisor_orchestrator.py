@@ -326,6 +326,102 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 orchestrator.build_plan("Inspect the repository.")
         gemini.assert_called_once()
 
+    def test_single_fallback_message_never_becomes_system_only(self):
+        from types import SimpleNamespace
+        system_only = SimpleNamespace(
+            role="system",
+            parts=[SimpleNamespace(text="Only the initial system context.")],
+        )
+        messages = orchestrator._fallback_messages([system_only])
+        self.assertEqual(messages[0]["role"], "user")
+        self.assertTrue(any(item["role"] == "user" for item in messages))
+        assistant_only = SimpleNamespace(
+            role="model",
+            parts=[SimpleNamespace(text="Assistant history only.")],
+        )
+        assistant_messages = orchestrator._fallback_messages([assistant_only])
+        self.assertEqual([item["role"] for item in assistant_messages], ["assistant", "user"])
+
+    def test_fallback_pool_includes_xkiro_without_planning_tags(self):
+        routes = {"coder": orchestrator.ROUTES["coder"]}
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_FALLBACK_ROUTE_IDS": "[]", "SUPERVISOR_FALLBACK_ROUTE_ID": ""}),
+            patch.object(orchestrator, "available_executable_model_routes", return_value=routes),
+        ):
+            selected = orchestrator._fallback_supervisor_routes()
+        self.assertEqual([route_id for route_id, _route in selected], ["coder"])
+        self.assertEqual(selected[0][1].provider, "xKiro")
+
+    def test_fallback_pool_ranks_planning_fit_before_generic_tool_routes(self):
+        routes = {"coder": orchestrator.ROUTES["coder"], "planner": orchestrator.ROUTES["planner"]}
+        with (
+            patch.dict(os.environ, {"SUPERVISOR_FALLBACK_ROUTE_IDS": '["coder","planner"]', "SUPERVISOR_FALLBACK_ROUTE_ID": "coder"}),
+            patch.object(orchestrator, "available_executable_model_routes", return_value=routes),
+        ):
+            selected = orchestrator._fallback_supervisor_routes()
+        self.assertEqual([route_id for route_id, _route in selected], ["planner", "coder"])
+
+    def test_missing_gemini_key_executes_xkiro_for_planning(self):
+        from types import SimpleNamespace
+        plan = {
+            "objective": "Complete the requested work",
+            "task_type": "implementation",
+            "implementation_plan": ["Inspect", "Implement"],
+            "acceptance_criteria": ["Tests pass"],
+            "likely_files": ["README.md"],
+            "delegation": ["coder"],
+            "risks_and_gates": ["No main writes"],
+        }
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(plan)))])
+        fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=response))))
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "", "GEMINI_HELIUM_PREFLIGHT_OK": "false"}),
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[("coder", orchestrator.ROUTES["coder"])]),
+            patch("openai.OpenAI", return_value=fake_client),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+            patch.object(orchestrator, "build_plan_with_gemini") as gemini,
+        ):
+            result = orchestrator.build_plan("Implement the task.")
+        self.assertIn("Complete the requested work", result)
+        gemini.assert_not_called()
+        self.assertEqual(fake_client.chat.completions.create.call_args.kwargs["model"], orchestrator.ROUTES["coder"].model)
+
+    def test_missing_gemini_key_executes_xkiro_for_supervisor_control(self):
+        from types import SimpleNamespace
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Supervisor task completed.", tool_calls=[]))])
+        fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=response))))
+        previous = list(orchestrator.ORCHESTRATION_AUDIT)
+        with (
+            patch.dict(os.environ, {"GEMINI_API_KEY": "", "GEMINI_HELIUM_PREFLIGHT_OK": "false"}),
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[("coder", orchestrator.ROUTES["coder"])]),
+            patch("openai.OpenAI", return_value=fake_client),
+            patch.object(orchestrator, "provider_secret_value", return_value="test-secret"),
+        ):
+            try:
+                result = orchestrator.generate_gemini_with_retries(
+                    None,
+                    model="unused",
+                    contents=[types.Content(role="user", parts=[types.Part.from_text(text="Run supervisor tools.")])],
+                    config={},
+                    stage="supervisor control loop",
+                )
+            finally:
+                events = list(orchestrator.ORCHESTRATION_AUDIT)
+                orchestrator.ORCHESTRATION_AUDIT[:] = previous
+        self.assertEqual(result.text, "Supervisor task completed.")
+        self.assertTrue(any(
+            event.get("event") == "supervisor_fallback_used"
+            and event.get("provider") == "xKiro"
+            and event.get("model") == orchestrator.ROUTES["coder"].model
+            for event in events
+        ))
+
+    def test_missing_specialist_route_is_reranked_to_a_healthy_tool_route(self):
+        routes = {"coder": orchestrator.ROUTES["coder"], "planner": orchestrator.ROUTES["planner"]}
+        selected = orchestrator._rank_specialist_routes("implementation", "removed-route", [], routes)
+        self.assertEqual(selected[0], "coder")
+        self.assertIn("planner", selected)
+
     def test_function_responses_are_grouped_in_one_supported_user_turn(self):
         content = orchestrator.build_function_response_content(
             types,
