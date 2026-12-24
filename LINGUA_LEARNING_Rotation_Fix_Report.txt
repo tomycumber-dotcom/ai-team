@@ -1,70 +1,119 @@
 LINGUA LEARNING — SUPERVISOR FALLBACK ROTATION FIX REPORT
 =========================================================
 
-Repository
-----------
+Repository and branch
+---------------------
 Repository: tomycumber-dotcom/Lingua-learning
 Working branch: fix/supervisor-fallback-and-fast-preflight
 Requested PR: #42
-Report status: LIVE E2E VERIFICATION PENDING
-Live E2E trigger: configured push-event trigger; this is not a workflow_dispatch event.
-Secrets policy: No model was removed. No GitHub secret or variable was deleted or changed.
+Latest branch commit before this report update: 1539bfbd0de2b13393e6f5f767a1cc0aaa6c7c3c
+Implementation/test revision validated: f6d901bda507282abad12483822f98aed8c07ef0
+Branch comparison against main: 19 commits ahead, 1 behind.
+PR #42 status: CLOSED AND MERGED before the rotation-fix changes were completed.
+The new rotation-fix commits remain on the named branch; they were not merged into main.
 No credentials, tokens, private keys, or secret values are included.
+No model was removed, and no GitHub secret or variable was deleted or changed.
 
-Code revision
--------------
-Implementation commit SHA: f6d901bda507282abad12483822f98aed8c07ef0
-Automated validation:
-- Supervisor Validation run 51484891801: SUCCESS
-- Validation job ID: 159106200740
+Automated validation
+--------------------
+Supervisor Validation:
+- Run ID: 51484891801
+- Job ID: 159106200740
+- Result: SUCCESS
 - Python compilation: SUCCESS
 - .github/scripts: 15 tests, OK
 - scripts/agent: 158 tests, OK
-- Latest observed Agent Guard Check: run 51480252429 SUCCESS on commit 8985351cf30abceeb21f4b7c8da32555cae29794.
-  This Agent Guard Check is not a new run on the post-merge rotation branch revision.
+
+Agent Guard Check:
+- Latest observed run ID: 51480252429
+- Job ID: 159090806406
+- Result: SUCCESS
+- This check belongs to the earlier main/merge revision 8985351cf30abceeb21f4b7c8da32555cae29794.
+- It was not rerun against the post-merge rotation-fix branch revision because PR #42 is already closed.
 
 Changed files
 -------------
 1. scripts/agent/smoke_test.py
-   - Added quota markers: EXCEEDED YOUR CURRENT QUOTA, FREE-MODELS-PER-DAY,
-     OPENROUTER_FREE_TIER, and X-RATELIMIT-REMAINING': '0'.
-   - Skips remaining OpenRouter free routes for the same API key after daily quota exhaustion.
-   - Writes the complete ranked planning-capable route list to
-     SUPERVISOR_FALLBACK_ROUTE_IDS and preserves SUPERVISOR_FALLBACK_ROUTE_ID.
+   - Added EXCEEDED YOUR CURRENT QUOTA, FREE-MODELS-PER-DAY,
+     OPENROUTER_FREE_TIER, and X-RATELIMIT-REMAINING': '0' quota markers.
+   - Once the OPENROUTER_API_KEY daily free-model quota is exhausted, remaining
+     OpenRouter free routes using that key are skipped for this workflow run.
+   - Exports all ranked, healthy, planning-capable route IDs as JSON in
+     SUPERVISOR_FALLBACK_ROUTE_IDS; preserves SUPERVISOR_FALLBACK_ROUTE_ID.
 
 2. scripts/agent/supervisor_orchestrator.py
-   - Added _fallback_supervisor_routes() with compatibility and healthy-registry discovery.
-   - Added bounded per-route retries and rotation for planning, supervisor control,
-     and final acceptance.
-   - Audits failed attempts, retries, route transitions, and successful provider/model.
-   - Rotates after 404/410, daily quota exhaustion, exhausted retries, and invalid JSON.
-   - Strips Markdown JSON fences before plan and final acceptance parsing.
-   - Reports a redacted per-route failure summary if all candidates fail.
+   - Added _fallback_supervisor_routes() with ordered-list, compatibility-ID,
+     and healthy MODEL_ROUTE_HEALTH_JSON discovery.
+   - Added per-route transient retries (5s, 15s), immediate daily-quota and
+     404/410 rotation, and rotation after retry exhaustion or invalid JSON.
+   - Applies to planning, supervisor control loop, and final acceptance review.
+   - Records failed attempts, retries, route transitions, and successful
+     provider/model in ORCHESTRATION_AUDIT.
+   - Raises a redacted aggregate error only after all healthy routes fail.
+   - Strips Markdown JSON fences before plan and final acceptance validation.
 
 3. .github/workflows/gemini-helium-central-supervisor.yml
-   - Passes SUPERVISOR_FALLBACK_ROUTE_IDS into both orchestration steps.
+   - Passes SUPERVISOR_FALLBACK_ROUTE_IDS beside the legacy route ID and
+     MODEL_ROUTE_HEALTH_JSON into both orchestration steps.
 
 4. scripts/agent/test_smoke_test.py
-   - Covers quota markers, no-retry quota handling, OpenRouter key-level route skipping,
-     and ordered fallback route export.
+   - Covers quota markers, no-retry quota classification, OpenRouter key-level
+     free-route skipping, and ordered fallback route export.
 
 5. scripts/agent/test_supervisor_orchestrator.py
-   - Covers 503 rotation, control-loop rotation, invalid final-acceptance JSON rotation,
-     compatibility route list handling, and aggregate failure reporting.
+   - Covers planning and control-loop 503 rotation, invalid final-acceptance JSON
+     rotation, all-route failure summaries, and fallback route list resolution.
 
-Live E2E
---------
-A live-preflight run is being triggered using the workflow's configured push-event
-trigger (commit message: "ci: run one-shot live Gemini preflight"), because the
-available GitHub connection does not expose a workflow_dispatch action.
-The resulting run ID, job ID, route list, smoke_test.py duration, 503/429 transitions,
-E2E completion, Draft PR status, credential revocation, and any redacted error
-will be appended after the workflow completes.
+6. LINGUA_LEARNING_Rotation_Fix_Report.txt
+   - This secret-free implementation and verification report.
 
-Pull request state
-------------------
-GitHub currently reports PR #42 as closed and merged before these rotation-fix
-commits were added. The rotation changes remain on the named working branch and
-have not been merged into main by this task. main was not modified by this task.
-The existing merged PR #42 cannot receive new commits as an open review request.
-No replacement code PR has been created without user approval.
+Live preflight and E2E
+----------------------
+No successful live-preflight/E2E run is recorded for the rotation-fix revision.
+
+Most recent Gemini Helium Central Supervisor run on the validated code revision:
+- Run ID: 51484891835
+- Runner diagnostics job ID: 159106200958 — SUCCESS
+- Live-preflight/E2E job ID: 159106203545 — SKIPPED
+- The supervise job was also skipped.
+- smoke_test.py duration: NOT MEASURED; live-preflight did not execute.
+- SUPERVISOR_FALLBACK_ROUTE_IDS from a live run: NOT AVAILABLE.
+- Live 503/429 route transitions: NOT OBSERVED.
+- E2E lifecycle completion: NOT VERIFIED.
+- E2E Draft PR creation: NOT VERIFIED / NOT CREATED by this run.
+- Live credential/token revocation: NOT VERIFIED by this run.
+- Latest new live error: none, because the live job did not run.
+- The original reported InternalServerError 503 (UNAVAILABLE / high demand) is
+  the motivating failure, not a newly reproduced error.
+
+Unit-test evidence for rotation:
+- The planning fallback test simulated a 503 on route-a, retried it with the
+  bounded 5s/15s schedule, rotated to route-b, and succeeded.
+- The control-loop fallback test independently verified the same rotation.
+- Final acceptance invalid-JSON test verified rotation to the next route.
+- OpenRouter quota test verified that the second free route using the same key
+  was skipped while a different provider route remained eligible.
+
+Workflow trigger limitation
+---------------------------
+The connected GitHub actions do not expose a workflow_dispatch operation.
+A push-trigger attempt was made using the workflow's configured exact trigger
+commit message, but no new live-preflight run was returned. The manual
+workflow_dispatch has therefore NOT been claimed as executed.
+
+To run the required live E2E manually:
+1. Open GitHub Actions in tomycumber-dotcom/Lingua-learning.
+2. Select "Gemini Helium Central Supervisor".
+3. Select branch fix/supervisor-fallback-and-fast-preflight.
+4. Choose "Run workflow" and provide a short non-secret prompt.
+5. Confirm the "One-shot live Gemini Helium preflight and full supervisor E2E"
+   job starts; then record its run/job IDs, route list, smoke duration,
+   route transitions, artifact, Draft PR, and revocation logs.
+
+Pull request state and safety
+-----------------------------
+GitHub reports PR #42 as merged and closed. Its merge preceded the rotation-fix
+commits. The branch is now 19 commits ahead and 1 commit behind main.
+No main-branch write or merge was performed by this rotation-fix task.
+The merged PR #42 cannot accept additional commits as an open review request.
+No replacement code PR was created without user approval.
