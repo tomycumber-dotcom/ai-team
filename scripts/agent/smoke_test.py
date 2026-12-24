@@ -206,7 +206,7 @@ def main() -> int:
         github_env = os.environ.get("GITHUB_ENV", "").strip()
         if github_env:
             with open(github_env, "a", encoding="utf-8") as handle:
-                handle.write("SUPERVISOR_FALLBACK_ROUTE_ID=" + fallback_route_id + "\\n")
+                handle.write("SUPERVISOR_FALLBACK_ROUTE_ID=" + fallback_route_id + "\n")
         print(f"SUPERVISOR FALLBACK SELECTED | {fallback_route_id} | Gemini Helium unavailable")
     print("Live model preflight passed. Failed routes are excluded from this run's dynamic registry.")
     return 0
