@@ -15,6 +15,7 @@ from control_plane import SupervisorControlPlane
 from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS, safe_repo_path
 from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length, rank_model_routes, route_supports_work_type
 from acceptance_gate import FINAL_ACCEPTANCE_SCHEMA, validate_final_acceptance
+from permissions import SUPERVISOR_CAPABILITIES
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -81,10 +82,70 @@ def is_daily_quota_error(error: Exception) -> bool:
     """Daily quota exhaustion cannot recover within the short retry window."""
     message = str(error).upper()
     return any(marker in message for marker in (
-        "DAILY QUOTA", "QUOTA EXCEEDED", "PER-DAY QUOTA", "PER DAY QUOTA",
-        "REQUESTS PER DAY", "DAILY REQUEST LIMIT", "FREE_TIER_DAILY",
-        "LIMIT: 0", "QUOTA LIMIT REACHED", "EXCEEDED YOUR CURRENT QUOTA",
+        "DAILY QUOTA", "PER-DAY QUOTA", "PER DAY QUOTA",
+        "REQUESTS PER DAY", "REQUESTS/DAY", "DAILY REQUEST LIMIT",
+        "FREE_TIER_DAILY", "PER DAY LIMIT",
     ))
+
+
+
+def short_retry_delay_seconds(error: Exception) -> float | None:
+    """Return an explicit short provider retry delay, never guessing for quota errors."""
+    message = str(error)
+    patterns = (
+        r'retryDelay["\']?\s*[:=]\s*["\']?(\d+(?:\.\d+)?)\s*s',
+        r'please\s+retry\s+in\s+(\d+(?:\.\d+)?)\s*s',
+    )
+    for pattern in patterns:
+        match = re.search(pattern, message, re.IGNORECASE)
+        if match:
+            delay = float(match.group(1))
+            return delay if 0 < delay <= 60 else None
+    return None
+
+
+MAX_GEMINI_429_RETRIES = 2
+
+
+def compact_history_tool_results(
+    history: list[Any],
+    types: Any,
+    *,
+    keep_recent: int = 8,
+    max_response_chars: int = 3000,
+) -> int:
+    """Compact older function responses while preserving recent tool context."""
+    compacted = 0
+    cutoff = max(0, len(history) - keep_recent)
+    for index in range(cutoff):
+        content = history[index]
+        parts = getattr(content, "parts", None) or []
+        replacement_parts = []
+        changed = False
+        for part in parts:
+            function_response = getattr(part, "function_response", None)
+            response = getattr(function_response, "response", None) if function_response else None
+            if function_response is None or response is None:
+                replacement_parts.append(part)
+                continue
+            serialized = json.dumps(response, ensure_ascii=False, default=str, sort_keys=True)
+            if len(serialized) <= max_response_chars:
+                replacement_parts.append(part)
+                continue
+            summary = {
+                "_truncated": True,
+                "_original_chars": len(serialized),
+                "_summary": serialized[:max_response_chars],
+            }
+            replacement_parts.append(types.Part.from_function_response(
+                name=function_response.name,
+                response=summary,
+            ))
+            changed = True
+            compacted += 1
+        if changed:
+            history[index] = types.Content(role=content.role, parts=replacement_parts)
+    return compacted
 
 
 def is_transient_provider_error(error: Exception) -> bool:
@@ -274,7 +335,10 @@ DELEGATE_DECLARATION = {
     "description": (
         "Assign one bounded subtask to a specialist model. The active supervisor chooses the role, "
         "configured model route, exact capabilities, task instructions, and lifetime. "
-        "The worker receives only those tools and a short-lived scoped GitHub token."
+        "The worker receives only those tools and a short-lived scoped GitHub token. "
+        "Supported PermissionBroker capabilities are exactly: "
+        + ", ".join(sorted(SUPERVISOR_CAPABILITIES))
+        + ". Do not request capabilities outside this list."
     ),
     "parameters": {
         "type": "OBJECT",
@@ -466,6 +530,20 @@ def current_change_diff(max_chars: int = 45000) -> str:
             break
     return "\n\n".join(chunks)[:max_chars]
 
+def parse_porcelain_changed_files(output: str) -> list[str]:
+    """Parse porcelain paths without stripping leading status bytes or filename characters."""
+    changed: set[str] = set()
+    for line in output.splitlines():
+        if len(line) < 4:
+            continue
+        name = line[3:]
+        if " -> " in name:
+            name = name.split(" -> ", 1)[1]
+        if name:
+            changed.add(name)
+    return sorted(changed)
+
+
 def repository_changed_files() -> list[str]:
     changed = set()
     for args in (
@@ -473,12 +551,11 @@ def repository_changed_files() -> list[str]:
         ["git", "status", "--porcelain", "--untracked-files=all"],
     ):
         result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=True)
-        for line in result.stdout.splitlines():
-            name = line[3:].strip() if len(line) > 3 else line.strip()
-            if " -> " in name:
-                name = name.split(" -> ", 1)[1]
-            if name:
-                changed.add(name)
+        if args[1:3] == ["status", "--porcelain"]:
+            names = parse_porcelain_changed_files(result.stdout)
+        else:
+            names = [line for line in result.stdout.splitlines() if line]
+        changed.update(names)
     return sorted(changed)
 
 
@@ -1207,6 +1284,26 @@ def generate_gemini_with_retries(
                 break
             if is_daily_quota_error(exc):
                 break
+            code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+            is_429 = str(code) == "429" or "429" in str(exc) or "RESOURCE_EXHAUSTED" in str(exc).upper()
+            if is_429:
+                delay = short_retry_delay_seconds(exc)
+                retry_number = sum(
+                    1 for item in ORCHESTRATION_AUDIT
+                    if item.get("event") == "supervisor_429_retry"
+                    and item.get("stage") == stage
+                )
+                if delay is None or retry_number >= MAX_GEMINI_429_RETRIES:
+                    break
+                ORCHESTRATION_AUDIT.append({
+                    "event": "supervisor_429_retry",
+                    "stage": stage,
+                    "retry": retry_number + 1,
+                    "delay_seconds": delay,
+                })
+                print(f"Gemini {stage} received a short 429 limit; retrying in {delay:g}s.")
+                time.sleep(delay)
+                continue
             if attempt < len(GEMINI_RETRY_DELAYS):
                 delay = GEMINI_RETRY_DELAYS[attempt]
                 print(
@@ -1299,6 +1396,7 @@ Operating contract:
 1. Start by inspecting repository_overview and list_repository_files on main. Read AGENTS.md, README.md, relevant source, tests, and repository policy before making changes.
 2. Create or use the isolated task branch named {branch}; never write directly to main.
 3. Decompose the task into bounded subtasks. Delegate coding, review, testing, reading, and release work to specialist models using delegate_specialist. Choose routes from the runtime registry: built-in routes, MODEL_ROUTES_JSON entries, and discovered free OpenRouter models. Route IDs are not hard-coded. Assign the minimum exact capabilities required by each role and task. You may grant any supported GitHub operation capability needed for the assigned task; the broker still enforces the owner-installed GitHub App ceiling. Never expose credentials or the supervisor token.
+3a. PermissionBroker supports exactly these capability names: {", ".join(sorted(SUPERVISOR_CAPABILITIES))}. Request only names from this list; capabilities such as analysis or read_change_diff are not broker capabilities.
 4. You are responsible for selecting which model handles each subtask from the dynamically available model registry. Compare each route against the subtask requirements; do not assume route IDs, provider names, or model names correspond to fixed roles. Prefer the strongest evidenced fit, then nominate the next-best available route(s) as fallbacks. The route field accepts any available route ID, not only built-in names. Delegated tools are automatically filtered to the signed grant. Never tell a model it has capabilities it was not granted.
 5. Monitor every delegation result. If a specialist fails, diagnose it, adjust the task or assign another configured specialist, and retry within a reasonable bounded number of attempts. Do not silently omit failed subtasks.
 6. Independently inspect the changed files and diffs. Delegate at least one read-only reviewer for non-trivial code changes. Run tests through a tester delegation where useful. Resolve actionable findings and re-review.
@@ -1353,6 +1451,9 @@ Use tools until the work is actually complete. Review every specialist report an
     final_review_rounds = 0
     max_final_review_rounds = 3
     while tool_calls < max_tool_calls:
+        compacted = compact_history_tool_results(history, types)
+        if compacted:
+            print(f"SUPERVISOR HISTORY COMPACTED — older tool results={compacted}")
         response = generate_gemini_with_retries(
             client,
             model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
