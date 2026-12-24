@@ -229,6 +229,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
     def test_transient_gemini_outage_retries_then_uses_preflight_fallback(self):
         with (
+            patch.dict(os.environ, {"SUPERVISOR_FALLBACK_ROUTE_ID": "test-route"}),
             patch.object(orchestrator, "build_plan_with_gemini", side_effect=RuntimeError("503 UNAVAILABLE")) as gemini,
             patch.object(orchestrator, "_generate_plan_with_openai_fallback", return_value='{"objective":"fallback"}') as fallback,
             patch.object(orchestrator.time, "sleep") as sleep,
@@ -242,6 +243,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
     def test_daily_quota_uses_fallback_without_waiting_for_retries(self):
         with (
+            patch.dict(os.environ, {"SUPERVISOR_FALLBACK_ROUTE_ID": "test-route"}),
             patch.object(orchestrator, "build_plan_with_gemini", side_effect=RuntimeError("429 daily quota exceeded")) as gemini,
             patch.object(orchestrator, "_generate_plan_with_openai_fallback", return_value='{"objective":"fallback"}') as fallback,
             patch.object(orchestrator.time, "sleep") as sleep,
@@ -254,6 +256,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
     def test_missing_gemini_key_uses_the_preflight_fallback(self):
         with (
+            patch.dict(os.environ, {"SUPERVISOR_FALLBACK_ROUTE_ID": "test-route"}),
             patch.object(orchestrator, "build_plan_with_gemini", side_effect=RuntimeError("Missing required environment variable: GEMINI_API_KEY")) as gemini,
             patch.object(orchestrator, "_generate_plan_with_openai_fallback", return_value='{"objective":"fallback"}') as fallback,
             patch.object(orchestrator.time, "sleep") as sleep,
