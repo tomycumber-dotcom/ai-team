@@ -165,7 +165,7 @@ def build_plan_with_gemini(task: str) -> str:
         contents=plan_prompt(task),
         config={"response_mime_type": "application/json", "response_schema": PLAN_SCHEMA},
     )
-    return validate_plan(response.text or "", "Gemini Helium")
+    return validate_plan(_strip_json_fence(response.text or ""), "Configured primary supervisor")
 
 
 def _generate_plan_with_openai_fallback(task: str) -> str:
@@ -1177,11 +1177,18 @@ def generate_gemini_with_retries(
     last_error: Exception | None = None
     for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
         try:
-            return client.models.generate_content(
+            response = client.models.generate_content(
                 model=model,
                 contents=contents,
                 config=config,
             )
+            if stage == "final acceptance review":
+                json.loads(_strip_json_fence(response.text or ""))
+            elif stage == "supervisor control loop":
+                candidate = response.candidates[0].content if response.candidates else None
+                if candidate is None:
+                    raise RuntimeError("Primary supervisor returned no candidate content.")
+            return response
         except Exception as exc:
             last_error = exc
             if not is_transient_provider_error(exc):
@@ -1403,7 +1410,7 @@ Return only the required structured decision. Every plan criterion must be liste
                 stage="final acceptance review",
             )
             decision = validate_final_acceptance(
-                acceptance_response.text or "",
+                _strip_json_fence(acceptance_response.text or ""),
                 json.loads(plan)["acceptance_criteria"],
                 expected_sha=current_sha,
                 verified_evidence=verified_acceptance_evidence(current_sha),
