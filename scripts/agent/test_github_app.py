@@ -5,10 +5,14 @@ import os
 import unittest
 from unittest.mock import patch
 
-from github_app import GitHubAppTokenBroker
+from github_app import CAPABILITY_TO_APP_PERMISSION, LOCAL_ONLY_CAPABILITIES, GitHubAppTokenBroker
 
 
 class GitHubAppEnvironmentTests(unittest.TestCase):
+    def test_checks_run_is_local_only_and_has_no_app_permission_mapping(self):
+        self.assertIn("checks.run", LOCAL_ONLY_CAPABILITIES)
+        self.assertNotIn("checks.run", CAPABILITY_TO_APP_PERMISSION)
+
     @patch.dict(
         os.environ,
         {
