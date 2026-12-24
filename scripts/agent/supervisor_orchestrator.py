@@ -26,6 +26,57 @@ DELEGATED_WORK_TYPES: list[str] = []
 REMOTE_FILE_WRITES = 0
 LAST_REVIEWED_SHA: str | None = None
 LAST_TESTED_SHA: str | None = None
+PROVIDER_USAGE: dict[str, dict[str, int]] = {}
+LAST_PROVIDER_USED: str | None = None
+
+
+def reset_provider_usage() -> None:
+    """Reset per-process provider accounting for a new run or isolated test."""
+    global LAST_PROVIDER_USED
+    PROVIDER_USAGE.clear()
+    LAST_PROVIDER_USED = None
+
+
+def record_provider_use(provider: str, *, kind: str = "call") -> None:
+    """Track model calls and specialist delegations by provider."""
+    global LAST_PROVIDER_USED
+    name = str(provider or "unknown").strip() or "unknown"
+    bucket = PROVIDER_USAGE.setdefault(name, {"calls": 0, "delegations": 0})
+    bucket[kind if kind in {"calls", "delegations"} else "calls"] += 1
+    LAST_PROVIDER_USED = name
+
+
+def provider_usage_snapshot() -> dict[str, dict[str, int]]:
+    return {provider: dict(counts) for provider, counts in PROVIDER_USAGE.items()}
+
+
+def _provider_diversity_key(route_id, route, avoid_provider=None):
+    provider = str(route.provider).casefold()
+    avoid = str(avoid_provider or "").casefold()
+    used = PROVIDER_USAGE.get(route.provider, {})
+    usage = int(used.get("calls", 0)) + int(used.get("delegations", 0))
+    return (
+        0 if avoid and provider != avoid else 1 if avoid else 0,
+        usage,
+        1 if LAST_PROVIDER_USED and provider == LAST_PROVIDER_USED.casefold() else 0,
+    )
+
+
+def _diversify_route_order(routes, *, avoid_provider=None):
+    """Prefer the least-used provider, avoiding a specified/last provider when possible."""
+    indexed = list(enumerate(routes))
+    return [
+        item for _index, item in sorted(
+            indexed,
+            key=lambda pair: (
+                *_provider_diversity_key(pair[1][0], pair[1][1], avoid_provider),
+                pair[0],
+                pair[1][0],
+            ),
+        )
+    ]
+
+
 
 
 def redact_sensitive_text(value: object) -> str:
@@ -1066,6 +1117,7 @@ def _fallback_supervisor_routes():
             0 if planning_fit else 1,
             -fit_score,
             -generic_rank,
+            *_provider_diversity_key(route_id, route),
             -context,
             preferred.get(route_id, 10**9),
             route_id,
@@ -1110,15 +1162,30 @@ def _rank_specialist_routes(work_type: str, requested_route: str, fallback_ids: 
             route_id,
         ),
     )
+    exact_scores = dict(rank_model_routes(work_type, exact))
+    exact_ranked = sorted(
+        exact_ranked,
+        key=lambda route_id: (
+            -exact_scores[route_id],
+            *_provider_diversity_key(route_id, exact[route_id]),
+            route_id,
+        ),
+    )
+    generic_ranked = _diversify_route_order([
+        (route_id, generic[route_id]) for route_id in generic_ranked
+    ])
+    generic_ranked = [route_id for route_id, _route in generic_ranked]
     ranked = list(dict.fromkeys([*exact_ranked, *generic_ranked]))
-    if requested_route in ranked:
-        if requested_route in exact:
-            score_map = dict(rank_model_routes(work_type, exact))
-            requested_score = score_map[requested_route]
-            top_score = score_map[exact_ranked[0]] if exact_ranked else requested_score
-            if requested_score == top_score:
-                ranked.remove(requested_route)
-                ranked.insert(0, requested_route)
+    if requested_route in ranked and requested_route in exact:
+        requested_score = exact_scores[requested_route]
+        top_score = exact_scores[exact_ranked[0]] if exact_ranked else requested_score
+        other_provider = any(
+            routes[item].provider.casefold() != routes[requested_route].provider.casefold()
+            for item in ranked
+        )
+        if requested_score == top_score and not other_provider:
+            ranked.remove(requested_route)
+            ranked.insert(0, requested_route)
     return ranked
 
 
