@@ -1,4 +1,4 @@
-"""Gemini Helium central orchestration entry point for the LINGUA LEARNING coding agent."""
+"""Dynamic multi-provider central orchestration entry point for the LINGUA LEARNING coding agent."""
 from __future__ import annotations
 
 import base64
@@ -272,7 +272,7 @@ def build_plan(task: str) -> str:
 DELEGATE_DECLARATION = {
     "name": "delegate_specialist",
     "description": (
-        "Assign one bounded subtask to a specialist model. Gemini Helium chooses the role, "
+        "Assign one bounded subtask to a specialist model. The active supervisor chooses the role, "
         "configured model route, exact capabilities, task instructions, and lifetime. "
         "The worker receives only those tools and a short-lived scoped GitHub token."
     ),
@@ -1172,7 +1172,7 @@ def generate_gemini_with_retries(
     config: Any,
     stage: str,
 ) -> Any:
-    """Retry transient Gemini Helium errors without transferring supervisor authority."""
+    """Retry the configured primary route before transferring to the healthy supervisor pool."""
     if client is None:
         return _generate_with_openai_fallback(contents, config, stage)
     last_error: Exception | None = None
@@ -1220,7 +1220,7 @@ def run_gemini_supervisor(
     control_plane: SupervisorControlPlane,
     github: GitHubOperationBroker,
 ) -> str:
-    """Gemini Helium runs the control loop and calls only capability-gated tools."""
+    """The best currently available supervisor route runs the tool-gated control loop."""
     from google import genai
     from google.genai import types
 
@@ -1341,7 +1341,7 @@ Use tools until the work is actually complete. Review every specialist report an
         )
         candidate = response.candidates[0].content if response.candidates else None
         if candidate is None:
-            raise RuntimeError("Gemini Helium returned no candidate content.")
+            raise RuntimeError("Primary supervisor returned no candidate content.")
         history.append(candidate)
         calls = [
             part.function_call for part in candidate.parts or []
@@ -1350,7 +1350,7 @@ Use tools until the work is actually complete. Review every specialist report an
         if not calls:
             final_text = response.text or ""
             if not final_text.strip():
-                raise RuntimeError("Gemini Helium ended without a final execution report.")
+                raise RuntimeError("Primary supervisor ended without a final execution report.")
             code_changes = bool(repository_changed_files()) or REMOTE_FILE_WRITES > 0
             current_sha = current_head_sha()
             missing_roles = []
@@ -1378,7 +1378,7 @@ Use tools until the work is actually complete. Review every specialist report an
                 continue
             final_review_rounds += 1
             if final_review_rounds > max_final_review_rounds:
-                raise RuntimeError("Gemini Helium could not satisfy the final acceptance gate within the bounded review rounds.")
+                raise RuntimeError("The active supervisor could not satisfy the final acceptance gate within the bounded review rounds.")
             acceptance_prompt = f"""You are performing the mandatory FINAL ACCEPTANCE REVIEW as the active supervisor model.
 Compare the actual result with the original human request and every criterion in the approved plan.
 Inspect specialist outcomes, model choices, fallbacks, permission/revocation audit, current changed files,
@@ -1474,7 +1474,7 @@ Return only the required structured decision. Every plan criterion must be liste
             function_responses.append((name, result))
         if function_responses:
             history.append(build_function_response_content(types, function_responses))
-    raise RuntimeError(f"Gemini Helium exceeded the {max_tool_calls}-call orchestration limit without completing the task.")
+    raise RuntimeError(f"The active supervisor exceeded the {max_tool_calls}-call orchestration limit without completing the task.")
 
 
 def write_failure_report(error: Exception) -> None:
@@ -1483,7 +1483,7 @@ def write_failure_report(error: Exception) -> None:
         return
     task = os.environ.get("TASK_TEXT", "Unavailable")
     report = (
-        "# Gemini Helium Central Supervisor — Failure Report\n\n"
+        "# Dynamic Central Supervisor — Failure Report\n\n"
         "- Status: FAILED\n"
         "- Pull request: Not created\n"
         "- Merge: Not performed\n\n"
@@ -1519,12 +1519,12 @@ def build_success_report(
 ) -> str:
     """Build a readable Markdown report with actual line breaks."""
     return (
-        "# Gemini Helium Central Supervisor — Execution Report\n\n"
+        "# Dynamic Central Supervisor — Execution Report\n\n"
         f"- Repository: {repository}\n"
         f"- Branch: {branch}\n"
         "- Merge: Not performed\n\n"
         "## Human task\n\n" + task + "\n\n"
-        "## Gemini Helium report\n\n" + report + "\n\n"
+        "## Active supervisor report\n\n" + report + "\n\n"
         "## Machine-recorded execution audit\n\n"
         + "\n".join(
             "- " + json.dumps(item, ensure_ascii=False, sort_keys=True)
