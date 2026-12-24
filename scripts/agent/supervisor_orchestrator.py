@@ -300,6 +300,7 @@ def build_plan(task: str) -> str:
         return _generate_plan_with_openai_fallback(task)
 
     last_error: Exception | None = None
+    short_429_retries = 0
     for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
         try:
             plan = build_plan_with_gemini(task)
@@ -1288,17 +1289,13 @@ def generate_gemini_with_retries(
             is_429 = str(code) == "429" or "429" in str(exc) or "RESOURCE_EXHAUSTED" in str(exc).upper()
             if is_429:
                 delay = short_retry_delay_seconds(exc)
-                retry_number = sum(
-                    1 for item in ORCHESTRATION_AUDIT
-                    if item.get("event") == "supervisor_429_retry"
-                    and item.get("stage") == stage
-                )
-                if delay is None or retry_number >= MAX_GEMINI_429_RETRIES:
+                if delay is None or short_429_retries >= MAX_GEMINI_429_RETRIES:
                     break
+                short_429_retries += 1
                 ORCHESTRATION_AUDIT.append({
                     "event": "supervisor_429_retry",
                     "stage": stage,
-                    "retry": retry_number + 1,
+                    "retry": short_429_retries,
                     "delay_seconds": delay,
                 })
                 print(f"Gemini {stage} received a short 429 limit; retrying in {delay:g}s.")
