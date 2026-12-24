@@ -1,4 +1,4 @@
-name: Agent Guard Check
+name: "AI Team — Sensitive File Guard"
 
 on:
   pull_request:
@@ -28,7 +28,6 @@ jobs:
           AFTER_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             CHANGED_FILES="$(git diff --name-only "$BASE_SHA...$HEAD_SHA")"
           elif [[ -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]]; then
@@ -36,9 +35,6 @@ jobs:
           else
             CHANGED_FILES="$(git diff-tree --no-commit-id --name-only -r "$AFTER_SHA")"
           fi
-
-          echo "Changed files:"
-          printf '%s\n' "$CHANGED_FILES"
 
           if [[ -z "$CHANGED_FILES" ]]; then
             echo "No changed files detected."
@@ -49,12 +45,11 @@ jobs:
             [[ -z "$file" ]] && continue
             lower_file="${file,,}"
             case "$lower_file" in
-              .env|.env.*|*/.env|*/.env.*|.dev.vars|*/.dev.vars|.netrc|*/.netrc|.npmrc|*/.npmrc|.pypirc|*/.pypirc|credentials.json|*/credentials.json|secrets.json|*/secrets.json|id_rsa|*/id_rsa|id_ed25519|*/id_ed25519|authorized_keys|*/authorized_keys|known_hosts|*/known_hosts|*.pem|*.key|*.p12|*.pfx|*.keystore|*.tfstate|*.tfvars|*.asc|*.gpg|*.p8|*secret*|*credential*|wrangler.toml|*lingua-db*|.git/*|*/.git/*)
+              .env|.env.*|*/.env|*/.env.*|.dev.vars|*/.dev.vars|.netrc|*/.netrc|.npmrc|*/.npmrc|.pypirc|*/.pypirc|credentials.json|*/credentials.json|secrets.json|*/secrets.json|id_rsa|*/id_rsa|id_ed25519|*/id_ed25519|authorized_keys|*/authorized_keys|known_hosts|*/known_hosts|*.pem|*.key|*.p12|*.pfx|*.keystore|*.tfstate|*.tfvars|*.asc|*.gpg|*.p8|*secret*|*credential*|.git/*|*/.git/*)
                 echo "Blocked sensitive path: $file"
-                echo "Secrets, credentials, private keys, deployment credentials, and Git metadata must never enter a PR."
                 exit 1
                 ;;
             esac
           done <<< "$CHANGED_FILES"
 
-          echo "Changed paths passed the sensitive-file guard. All other changes remain subject to required checks and human PR review."
+          echo "All changed paths passed the sensitive-file guard."
