@@ -52,6 +52,7 @@ jobs:
           python -m compileall -q .github/scripts scripts/agent
 
   live-preflight:
+    # ci: run one-shot live Gemini preflight — explicit live verification trigger.
     name: One-shot live Gemini Helium preflight and full supervisor E2E
     # Final attempt: transient Gemini retry and credential-audit evidence are enabled.
     # Final live verification: current retry, route-profile, and NVIDIA endpoint fixes.
