@@ -253,6 +253,7 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
                 timeout=120.0,
                 max_retries=0,
             )
+            record_provider_use(route.provider)
             response = client.chat.completions.create(
                 model=route.model,
                 messages=[
@@ -285,6 +286,9 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
                 "error": reason[:1000],
             })
             if index + 1 < len(routes):
+                routes[index + 1:] = _diversify_route_order(
+                    routes[index + 1:], avoid_provider=route.provider
+                )
                 next_id, next_route = routes[index + 1]
                 ORCHESTRATION_AUDIT.append({
                     "event": "supervisor_route_rotation",
@@ -684,6 +688,13 @@ def run_delegated_specialist(
         })
     route = candidate_ids[0]
     selected_route = available_routes[route]
+    record_provider_use(selected_route.provider, kind="delegations")
+    ORCHESTRATION_AUDIT.append({
+        "event": "provider_usage",
+        "provider": selected_route.provider,
+        "kind": "delegation",
+        "usage": provider_usage_snapshot(),
+    })
     ttl = max(1, min(int(arguments.get("ttl_seconds", 1800)), 3600))
     synchronize_task_branch(control_plane, agent_id + "-pre")
     before_agent_sha = current_head_sha()
@@ -1210,6 +1221,7 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                     + json.dumps(PLAN_SCHEMA, ensure_ascii=False),
                 }, *messages]
 
+            record_provider_use(route.provider)
             response = client.chat.completions.create(**kwargs)
             message = response.choices[0].message
             text = message.content or ""
@@ -1285,6 +1297,7 @@ def generate_gemini_with_retries(
     short_429_retries = 0
     for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
         try:
+            record_provider_use("Gemini")
             response = client.models.generate_content(
                 model=model,
                 contents=contents,
