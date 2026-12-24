@@ -29,7 +29,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual(client.models.generate_content.call_count, 2)
         sleep.assert_called_once_with(5)
 
-    def test_gemini_control_loop_does_not_retry_fatal_authentication_errors(self):
+    def test_gemini_authentication_failure_skips_retries_and_uses_dynamic_fallback(self):
         class AuthError(Exception):
             code = 401
         client = type("Client", (), {
@@ -37,11 +37,18 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 "generate_content": Mock(side_effect=AuthError("invalid credential"))
             })()
         })()
-        with patch.object(orchestrator.time, "sleep") as sleep:
-            with self.assertRaisesRegex(AuthError, "invalid credential"):
-                orchestrator.generate_gemini_with_retries(
-                    client, model="gemini-helium", contents=[], config={}, stage="test"
-                )
+        sentinel = object()
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[("coder", orchestrator.ROUTES["coder"])]),
+            patch.object(orchestrator, "_generate_with_openai_fallback", return_value=sentinel) as fallback,
+            patch.object(orchestrator.time, "sleep") as sleep,
+        ):
+            result = orchestrator.generate_gemini_with_retries(
+                client, model="gemini-helium", contents=[], config={}, stage="test"
+            )
+        self.assertIs(result, sentinel)
+        client.models.generate_content.assert_called_once()
+        fallback.assert_called_once_with([], {}, "test")
         sleep.assert_not_called()
 
     def test_plan_requires_exactly_the_seven_contract_keys(self):
