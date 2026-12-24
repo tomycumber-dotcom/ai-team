@@ -70,20 +70,20 @@ scripts/agent/test_supervisor_orchestrator.py
 Automated validation
 --------------------
 Latest observed Supervisor Validation run:
-- Run ID: 51479021750
+- Run ID: 51479208839
 - Result: SUCCESS
 - Python compilation step: SUCCESS
 - .github/scripts test suite: 15 tests, OK
 - scripts/agent test suite: 151 tests, OK
 
 Latest observed Gemini Helium Central Supervisor pull-request run:
-- Run ID: 51479021691
+- Run ID: 51479208864
 - Runner diagnostics and Python compilation: SUCCESS
 - Live-preflight job: SKIPPED (pull_request event)
 - Workflow-dispatch supervisor job: SKIPPED (pull_request event)
 
 Latest observed Agent Guard Check:
-- Run ID: 51479021703
+- Run ID: 51479208970
 - Result: SUCCESS
 
 Earlier validation attempts exposed regressions in fallback test setup and fatal-auth
