@@ -749,7 +749,7 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
     dead_route_hops = 0
     routes = _fallback_supervisor_routes(include_lazy=True)
     for index, (route_id, route) in enumerate(routes):
-        if QUOTA_LEDGER is not None and not QUOTA_LEDGER.can_start_request(route_id):
+        if QUOTA_LEDGER is not None and route_id in QUOTA_LEDGER.routes and not QUOTA_LEDGER.can_start_request(route_id):
             continue
         try:
             client = OpenAI(
@@ -1330,7 +1330,7 @@ def run_delegated_specialist(
         dead_route_hops = 0
         selected_attempt_latency_ms: float | None = None
         for attempt_index, candidate_id in enumerate(candidate_ids):
-            if QUOTA_LEDGER is not None and not QUOTA_LEDGER.can_start_request(candidate_id):
+            if QUOTA_LEDGER is not None and candidate_id in QUOTA_LEDGER.routes and not QUOTA_LEDGER.can_start_request(candidate_id):
                 route_failures.append(f"{candidate_id}: skipped because route is quarantined or unavailable")
                 continue
             attempt_route = available_routes[candidate_id]
