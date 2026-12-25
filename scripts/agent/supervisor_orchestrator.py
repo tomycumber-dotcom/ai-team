@@ -1613,7 +1613,7 @@ def run_fast_path(task: str, control_plane: SupervisorControlPlane) -> str:
     ranked = QUOTA_LEDGER.rank_for_layer(
         "worker_team", work_type="implementation", required_capabilities={"tool_calling", "coding"}
     )
-    ranked = [state for state in ranked if state.route_id in PREFLIGHTED_ROUTE_IDS]
+    ranked = [state for state in ranked if state.route_id in _preflighted_route_ids()]
     route_state = next((x for x in ranked if x.quality_tier in {1, 2}), None)
     if route_state is None:
         raise RuntimeError("No healthy tier-1/tier-2 tool-calling route is available for the fast path.")
@@ -2061,7 +2061,7 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                     "remaining_tokens": QUOTA_LEDGER.routes[route_id].remaining_tokens,
                 })
                 continue
-        if control_loop and route_id not in PREFLIGHTED_ROUTE_IDS:
+        if control_loop and route_id not in _preflighted_route_ids():
             ORCHESTRATION_AUDIT.append({
                 "event": "supervisor_lazy_fallback_selected",
                 "route_id": route_id,
@@ -2214,7 +2214,7 @@ def generate_gemini_with_retries(
         ranked = QUOTA_LEDGER.rank_for_layer(
             "supervisor", work_type="planning", required_capabilities={"tool_calling"}
         )
-        ranked = [state for state in ranked if state.route_id in PREFLIGHTED_ROUTE_IDS]
+        ranked = [state for state in ranked if state.route_id in _preflighted_route_ids()]
         winner = ranked[0] if ranked else None
         if not winner or winner.provider.casefold() != "gemini" or winner.model != model:
             client = None
@@ -2328,7 +2328,7 @@ def _compress_repository_context(context: dict[str, object]) -> str:
     ranked = QUOTA_LEDGER.rank_for_layer(
         "support_team", work_type="inspection", required_capabilities={"tool_calling"}
     )
-    ranked = [state for state in ranked if state.route_id in PREFLIGHTED_ROUTE_IDS]
+    ranked = [state for state in ranked if state.route_id in _preflighted_route_ids()]
     if not ranked:
         return json.dumps(context, ensure_ascii=False, default=str)[:12000]
     from openai import OpenAI
@@ -2399,7 +2399,7 @@ def _support_patch_verification(
         "support_team", work_type="inspection",
         required_capabilities={"tool_calling"}, avoid_provider=avoid_provider,
     )
-    ranked = [state for state in ranked if state.route_id in PREFLIGHTED_ROUTE_IDS]
+    ranked = [state for state in ranked if state.route_id in _preflighted_route_ids()]
     from openai import OpenAI
     failures = []
     for state in ranked:
@@ -2521,7 +2521,7 @@ def run_gemini_supervisor(
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
     supervisor_ranked = QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else []
-    supervisor_ranked = [state for state in supervisor_ranked if state.route_id in PREFLIGHTED_ROUTE_IDS]
+    supervisor_ranked = [state for state in supervisor_ranked if state.route_id in _preflighted_route_ids()]
     supervisor_winner = supervisor_ranked[0] if supervisor_ranked else None
     gemini_usable = bool(supervisor_winner and supervisor_winner.provider.casefold() == "gemini" and gemini_key) and gemini_preflight not in {"false", "0", "no"}
     client = (
@@ -2546,7 +2546,7 @@ def run_gemini_supervisor(
     plan = build_plan(task, context_brief=support_brief)
     selected_supervisor = next(
         (state for state in (QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else [])
-         if state.route_id in PREFLIGHTED_ROUTE_IDS),
+         if state.route_id in _preflighted_route_ids()),
         None,
     )
     _record_subtask(SubtaskOutcome(
