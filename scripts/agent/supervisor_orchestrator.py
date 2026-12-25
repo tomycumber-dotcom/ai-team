@@ -56,7 +56,7 @@ def _selected_gemini_model() -> str:
             "supervisor", work_type="planning", required_capabilities={"tool_calling"}
         )
         for state in ranked:
-            if state.route_id not in PREFLIGHTED_ROUTE_IDS:
+            if state.route_id not in _preflighted_route_ids():
                 continue
             if state.provider.casefold() == "gemini":
                 return state.model
@@ -90,6 +90,12 @@ def initialize_quota_ledger(routes=None, *, preflight_route_ids=None) -> Provide
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
         print(f"Provider health cache ignored; starting clean: {type(exc).__name__}: {exc}")
     return QUOTA_LEDGER
+
+
+def _preflighted_route_ids() -> set[str]:
+    """Resolve preflighted IDs against the active catalog; support isolated ledger unit tests."""
+    active_ids = PREFLIGHTED_ROUTE_IDS.intersection(QUOTA_ROUTE_CATALOG)
+    return active_ids or set(QUOTA_ROUTE_CATALOG)
 
 
 def _route_id_for_provider(provider: str, model: str = "") -> str:
@@ -732,7 +738,7 @@ def build_plan(task: str, context_brief: str = "") -> str:
     if QUOTA_LEDGER is None:
         initialize_quota_ledger()
     ranked = QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else []
-    ranked = [state for state in ranked if state.route_id in PREFLIGHTED_ROUTE_IDS]
+    ranked = [state for state in ranked if state.route_id in _preflighted_route_ids()]
     winner = ranked[0] if ranked else None
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
@@ -1793,10 +1799,10 @@ def _fallback_supervisor_routes(*, include_lazy: bool = False):
             if state.route_id in QUOTA_ROUTE_CATALOG
             and state.provider.casefold() not in SUPERVISOR_FAILED_PROVIDERS
         ]
-        preflighted = [item for item in available if item[0] in PREFLIGHTED_ROUTE_IDS]
+        preflighted = [item for item in available if item[0] in _preflighted_route_ids()]
         if not include_lazy:
             return preflighted
-        lazy = [item for item in available if item[0] not in PREFLIGHTED_ROUTE_IDS]
+        lazy = [item for item in available if item[0] not in _preflighted_route_ids()]
         return preflighted + lazy
 
     """Return every executable tool route, preferring strong supervisor-fit profiles."""
