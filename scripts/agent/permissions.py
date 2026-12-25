@@ -85,7 +85,7 @@ class PermissionBroker:
         self,
         signing_key: str,
         *,
-        supervisor_id: str = "gemini-helium",
+        supervisor_id: str = "central-supervisor",
         allowed_capabilities: Iterable[str] | None = None,
     ) -> None:
         if len(signing_key) < 32:
@@ -187,7 +187,7 @@ class PermissionBroker:
         })
         return valid
 
-    def revoke(self, grant: TaskGrant, *, actor: str = "gemini-helium") -> None:
+    def revoke(self, grant: TaskGrant, *, actor: str = "central-supervisor") -> None:
         if actor != self.supervisor_id:
             raise PermissionError("Only the central supervisor may revoke delegated grants.")
         self._revoked.add(grant.grant_id)

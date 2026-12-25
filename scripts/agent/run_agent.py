@@ -1,4 +1,4 @@
-"""Restricted multi-model coding agent for the LINGUA LEARNING repository."""
+"""Restricted multi-model coding agent for the AI Team repository."""
 from __future__ import annotations
 
 import json
@@ -676,7 +676,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
         )
     else:
         role_instructions = (
-            f"You are the {specialist_role} implementation specialist for the LINGUA LEARNING repository. "
+            f"You are the {specialist_role} implementation specialist for the AI Team repository. "
         )
     current_head = git_output("rev-parse", "HEAD")
     system = (
@@ -874,9 +874,9 @@ def run_available_checks() -> list[dict[str, Any]]:
 
 def write_report(task: str, plan: str, coder_summary: str, checks: list[dict[str, Any]],
                  reviews: dict[str, str], changed: list[str]) -> None:
-    report_path = Path(os.environ.get("AGENT_REPORT_PATH", "/tmp/lingua-agent-report.md"))
+    report_path = Path(os.environ.get("AGENT_REPORT_PATH", "/tmp/ai-team-agent-report.md"))
     sections = [
-        "# LINGUA LEARNING — Coding Agent Report",
+        "# AI Team — Coding Agent Report",
         "## Task", task,
         "## Plan", plan,
         "## Implementation", coder_summary,
@@ -943,7 +943,7 @@ def main() -> int:
             "planner",
             [
                 {"role": "system", "content": (
-                    "You are the technical task planner for LINGUA LEARNING. Produce a concise plan "
+                    "You are the technical task planner for AI Team. Produce a concise plan "
                     "with: objective, likely files, ordered implementation steps, acceptance criteria, "
                     "and checks. Respect AGENTS.md and do not propose edits outside its permitted paths. "
                     "Do not request or expose secrets. Do not introduce paid APIs or providers."

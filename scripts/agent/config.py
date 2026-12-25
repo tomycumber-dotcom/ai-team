@@ -7,6 +7,7 @@ also be discovered at runtime when its API key is available.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import urllib.error
@@ -26,6 +27,9 @@ class ModelRoute:
     task_types: tuple[str, ...] = ()
     context_window: int | None = None
     supports_tools: bool = True
+    quality_tier: int = 2
+    token_budget: int = 60_000
+    request_budget: int = 20
 
 
 ROUTES = {
@@ -126,26 +130,63 @@ def _route_from_record(route_id: str, record: dict[str, Any]) -> ModelRoute:
     context_window = record.get("context_window")
     if context_window is not None and (not isinstance(context_window, int) or isinstance(context_window, bool) or context_window <= 0):
         raise ValueError(f"Model route {route_id!r} context_window must be a positive integer.")
+    classified_tools, class_tags = _model_class(record["model"])
     return ModelRoute(
         role=str(record.get("role") or route_id),
         provider=record["provider"].strip(),
         base_url=record["base_url"].strip().rstrip("/"),
         model=record["model"].strip(),
         secret_name=secret_name,
-        capabilities=tuple(dict.fromkeys(item.strip().lower() for item in capabilities)),
+        capabilities=tuple(dict.fromkeys([*(item.strip().lower() for item in capabilities), *class_tags])),
         task_types=tuple(dict.fromkeys(item.strip().lower() for item in task_types)),
         context_window=context_window,
-        supports_tools=supports_tools,
+        supports_tools=supports_tools and classified_tools,
+        quality_tier=int(record.get("quality_tier", _quality_tier(record["model"]))),
+        token_budget=int(record.get("token_budget", 60_000)),
+        request_budget=int(record.get("request_budget", 20)),
+        quality_tier=int(record.get("quality_tier", 2)),
+        token_budget=int(record.get("token_budget", 60_000)),
+        request_budget=int(record.get("request_budget", 20)),
     )
 
 
 def _split_model_list(raw: str, variable_name: str) -> list[str]:
     """Parse a comma/newline-separated Actions variable while preserving model IDs."""
     values = [item.strip() for item in re.split(r"[,;\r\n]+", raw) if item.strip()]
-    if len(values) != len(set(values)):
-        raise ValueError(f"{variable_name} contains duplicate model IDs.")
-    return values
+    unique = list(dict.fromkeys(values))
+    if len(unique) != len(values):
+        logging.warning("%s contains duplicate model IDs; duplicates were removed in order.", variable_name)
+    return unique
 
+
+NON_TOOL_MODEL_PATTERNS = (
+    "embedding", "rerank", "tts", "whisper", "orpheus", "voice",
+    "transcribe", "live-translate", "guard", "safeguard", "pii", "decider",
+)
+
+def _model_class(model: str) -> tuple[bool, tuple[str, ...]]:
+    key = model.casefold()
+    matches = tuple(pattern for pattern in NON_TOOL_MODEL_PATTERNS if pattern in key)
+    if not matches:
+        return True, ()
+    tags = {"non_tool_model", "specialized_inference"}
+    if any(x in key for x in ("embedding", "rerank")):
+        tags.add("retrieval")
+    if any(x in key for x in ("tts", "whisper", "orpheus", "voice", "transcribe", "live-translate")):
+        tags.add("audio")
+    if any(x in key for x in ("guard", "safeguard", "pii", "decider")):
+        tags.add("safety")
+    return False, tuple(sorted(tags))
+
+def _quality_tier(model: str) -> int:
+    key = model.casefold()
+    if any(x in key for x in ("max", "pro", "ultra", "120b", "397b", "550b", "70b", "4-hydrogen", "6.2-astra", "6-luna", "claude", "grok", "kimi")):
+        return 3
+    if any(x in key for x in ("flash", "20b", "26b", "27b", "30b", "31b", "32b", "35b", "plus")):
+        return 2
+    if any(x in key for x in ("weak", "mini", "nano", "lite", "small", "1.7b", "4b", "8b", "9b")):
+        return 1
+    return 2
 
 def _environment_route_profile(provider: str, model: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Assign conservative task-fit metadata to explicitly configured provider models.
@@ -190,20 +231,22 @@ def _environment_route_profile(provider: str, model: str) -> tuple[tuple[str, ..
 def _environment_provider_routes() -> dict[str, ModelRoute]:
     """Build provider routes from repository Actions variables on every workflow run."""
     providers = (
+        ("Explabs", "EXPLABS_BASE_URL", "EXPLABS_MODELS", "EXPLABS_API_KEY"),
+        ("FreeModelIn", "FREEMODELIN_BASE_URL", "FREEMODELIN_MODELS", "FREEMODELIN_API_KEY"),
         ("Gemini", "GEMINI_BASE_URL", "GEMINI_MODELS", "GEMINI_API_KEY"),
+        ("Groq", "GROQ_BASE_URL", "GROQ_MODELS", "GROQ_API_KEY"),
         ("NVIDIA", "NVIDIA_BASE_URL", "NVIDIA_MODELS", "NVIDIA_API_KEY"),
-        ("OpenRouter", "OPENROUTER_BASE_URL", None, "OPENROUTER_API_KEY"),
-        ("xKiro", "XKIRO_BASE_URL", "XKIRO_QWEN3_CODE_PLUS", "XKIRO_API_KEY"),
+        ("OpenRouter", "OPENROUTER_BASE_URL", "OPENROUTER_MODELS", "OPENROUTER_API_KEY"),
+        ("xKiro", "XKIRO_BASE_URL", "XKIRO_MODELS", "XKIRO_API_KEY"),
     )
     routes: dict[str, ModelRoute] = {}
     for provider, base_name, models_name, secret_name in providers:
         base_url = os.environ.get(base_name, "").strip()
-        if provider == "OpenRouter":
-            raw_models = os.environ.get("OPENROUTER_MODELS", "").strip()
-            models_variable = "OPENROUTER_MODELS"
-        else:
-            raw_models = os.environ.get(models_name or "", "").strip()
-            models_variable = models_name or ""
+        raw_models = os.environ.get(models_name or "", "").strip()
+        models_variable = models_name or ""
+        if provider == "xKiro" and not raw_models:
+            raw_models = os.environ.get("XKIRO_QWEN3_CODE_PLUS", "").strip()
+            models_variable = "XKIRO_MODELS or XKIRO_QWEN3_CODE_PLUS"
         if not base_url and not raw_models:
             continue
         if not base_url or not raw_models:
@@ -217,7 +260,9 @@ def _environment_provider_routes() -> dict[str, ModelRoute]:
             raise ValueError(f"{models_variable} must contain at least one model ID.")
         for model in models:
             route_id = f"env:{provider.lower()}:{model}"
+            supports_tools, class_tags = _model_class(model)
             capabilities, task_types = _environment_route_profile(provider, model)
+            capabilities = tuple(dict.fromkeys((*capabilities, *class_tags)))
             routes[route_id] = ModelRoute(
                 role=f"{provider} configured specialist ({model})",
                 provider=provider,
@@ -226,6 +271,8 @@ def _environment_provider_routes() -> dict[str, ModelRoute]:
                 secret_name=secret_name,
                 capabilities=capabilities,
                 task_types=task_types,
+                supports_tools=supports_tools,
+                quality_tier=_quality_tier(model),
             )
     return routes
 

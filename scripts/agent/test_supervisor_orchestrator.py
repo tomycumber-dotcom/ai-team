@@ -1,4 +1,4 @@
-"""Tests that Gemini Helium remains the sole central supervisor."""
+"""Tests for model-agnostic dynamic supervisor routing and control-plane safety."""
 from __future__ import annotations
 
 import ast

@@ -1,4 +1,4 @@
-"""Dynamic multi-provider central orchestration entry point for the LINGUA LEARNING coding agent."""
+"""Dynamic multi-provider central orchestration entry point for the AI Team coding agent."""
 from __future__ import annotations
 
 import base64
@@ -219,7 +219,7 @@ def is_transient_provider_error(error: Exception) -> bool:
 
 
 def plan_prompt(task: str) -> str:
-    return f"""You are the CENTRAL ENGINEERING SUPERVISOR for LINGUA LEARNING.
+    return f"""You are the CENTRAL ENGINEERING SUPERVISOR for AI Team.
 
 Your job is to direct the complete coding lifecycle. Classify the task, define explicit and testable
 acceptance criteria, identify likely files, and assign work dynamically. Do not bind any provider or
@@ -309,7 +309,7 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
             response = client.chat.completions.create(
                 model=route.model,
                 messages=[
-                    {"role": "system", "content": "You are the LINGUA LEARNING central engineering supervisor. Return only JSON matching this exact schema, including every required field and type: " + json.dumps(PLAN_SCHEMA, ensure_ascii=False) + ". Never request credentials or propose direct main-branch writes, force pushes, or automatic merges."},
+                    {"role": "system", "content": "You are the AI Team central engineering supervisor. Return only JSON matching this exact schema, including every required field and type: " + json.dumps(PLAN_SCHEMA, ensure_ascii=False) + ". Never request credentials or propose direct main-branch writes, force pushes, or automatic merges."},
                     {"role": "user", "content": plan_prompt(task)},
                 ],
                 response_format={"type": "json_object"},
@@ -1491,7 +1491,7 @@ def run_gemini_supervisor(
         })
     branch = os.environ.get("SUPERVISOR_BRANCH", "supervisor/task-branch")
     plan = build_plan(task)
-    system = f"""You are the lead engineer, architect, execution manager, and central supervisor of the LINGUA LEARNING repository.
+    system = f"""You are the lead engineer, architect, execution manager, and central supervisor of the AI Team repository.
 
 You are not merely a planner or reviewer. You own the engineering lifecycle and must actively use the supplied tools to inspect the repository, understand its architecture, delegate bounded subtasks to the best configured specialist models, monitor their reports, inspect resulting changes, and perform any required repository-level operations.
 
