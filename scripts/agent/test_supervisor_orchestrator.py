@@ -683,6 +683,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
     def test_fallback_pool_includes_xkiro_without_planning_tags(self):
         routes = {"coder": orchestrator.ROUTES["coder"]}
         with (
+            patch.object(orchestrator, "QUOTA_LEDGER", None),
+            patch.object(orchestrator, "QUOTA_ROUTE_CATALOG", {}),
             patch.dict(os.environ, {"SUPERVISOR_FALLBACK_ROUTE_IDS": "[]", "SUPERVISOR_FALLBACK_ROUTE_ID": ""}),
             patch.object(orchestrator, "available_executable_model_routes", return_value=routes),
         ):
@@ -693,6 +695,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
     def test_fallback_pool_ranks_planning_fit_before_generic_tool_routes(self):
         routes = {"coder": orchestrator.ROUTES["coder"], "planner": orchestrator.ROUTES["planner"]}
         with (
+            patch.object(orchestrator, "QUOTA_LEDGER", None),
+            patch.object(orchestrator, "QUOTA_ROUTE_CATALOG", {}),
             patch.dict(os.environ, {"SUPERVISOR_FALLBACK_ROUTE_IDS": '["coder","planner"]', "SUPERVISOR_FALLBACK_ROUTE_ID": "coder"}),
             patch.object(orchestrator, "available_executable_model_routes", return_value=routes),
         ):
@@ -1064,6 +1068,118 @@ class SupervisorAuthorityTests(unittest.TestCase):
                     object(), "worker-failed", "base-sha"
                 )
 
+
+    def test_budget_gate_prevents_request_that_would_exceed_route_cap(self):
+        route_a = replace(orchestrator.ROUTES["planner"], provider="ProviderA", model="large-context", token_budget=60000)
+        route_b = replace(orchestrator.ROUTES["planner"], provider="ProviderB", model="backup", token_budget=60000)
+        ledger = orchestrator.initialize_quota_ledger(
+            {"route-a": route_a, "route-b": route_b},
+            preflight_route_ids={"route-a"},
+        )
+        ledger.routes["route-a"].tokens_used = 50000
+        contents = [types.Content(role="user", parts=[types.Part.from_text(text="x" * 50000)])]
+        response = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="backup completed", tool_calls=[]))],
+            usage=SimpleNamespace(total_tokens=1000),
+        )
+        backup_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=response))))
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[("route-a", route_a), ("route-b", route_b)]),
+            patch("openai.OpenAI", return_value=backup_client) as openai_client,
+            patch.object(orchestrator, "provider_secret_value", return_value="mock-key"),
+        ):
+            result = orchestrator._generate_with_openai_fallback(contents, {}, "supervisor control loop")
+        self.assertIn("backup completed", result.text)
+        self.assertEqual(ledger.routes["route-a"].tokens_used, 50000)
+        self.assertLessEqual(ledger.routes["route-a"].tokens_used, 60000)
+        self.assertEqual(ledger.routes["route-a"].requests_used, 0)
+        self.assertEqual(ledger.routes["route-b"].requests_used, 1)
+        self.assertEqual(openai_client.call_count, 1)
+
+    def test_timeout_rotates_to_another_provider_without_retrying_same_provider(self):
+        route_a = replace(orchestrator.ROUTES["planner"], provider="ProviderA", model="primary")
+        route_a_alt = replace(orchestrator.ROUTES["planner"], provider="ProviderA", model="alternate")
+        route_b = replace(orchestrator.ROUTES["planner"], provider="ProviderB", model="backup")
+        class APITimeoutError(Exception):
+            pass
+        failed_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+            create=Mock(side_effect=APITimeoutError("Request timed out."))
+        )))
+        success_response = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="backup route succeeded", tool_calls=[]))]
+        )
+        backup_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+            create=Mock(return_value=success_response)
+        )))
+        with (
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[
+                ("provider-a", route_a), ("provider-a-alt", route_a_alt), ("provider-b", route_b),
+            ]),
+            patch("openai.OpenAI", side_effect=[failed_client, backup_client]) as openai_client,
+            patch.object(orchestrator, "provider_secret_value", return_value="mock-key"),
+        ):
+            result = orchestrator._generate_with_openai_fallback(
+                [types.Content(role="user", parts=[types.Part.from_text(text="Continue the task.")])],
+                {},
+                "supervisor control loop",
+            )
+        self.assertIn("backup route succeeded", result.text)
+        self.assertEqual(openai_client.call_count, 2)
+        failed_client.chat.completions.create.assert_called_once()
+        backup_client.chat.completions.create.assert_called_once()
+        self.assertIn("providera", orchestrator.SUPERVISOR_FAILED_PROVIDERS)
+
+    def test_fallback_messages_keep_initial_context_and_bound_history_growth(self):
+        history = [
+            types.Content(role="user", parts=[types.Part.from_text(text="Initial task and policy context.")]),
+            *[
+                types.Content(role="model", parts=[types.Part.from_text(text=f"Round {index} " + ("detail " * 1000))])
+                for index in range(12)
+            ],
+        ]
+        messages = orchestrator._fallback_messages(history)
+        self.assertEqual(len(messages), 9)
+        self.assertIn("Initial task and policy context", messages[0]["content"])
+        self.assertIn("Round 11", messages[-1]["content"])
+        self.assertNotIn("Round 1 detail", messages[1]["content"])
+
+    def test_terminal_report_records_failed_control_loop_after_completed_setup(self):
+        previous_state = orchestrator.RUN_TERMINAL_STATE
+        previous_error = orchestrator.RUN_TERMINAL_ERROR
+        previous_outcomes = list(orchestrator.TASK_OUTCOMES)
+        previous_audit = list(orchestrator.ORCHESTRATION_AUDIT)
+        try:
+            orchestrator.TASK_OUTCOMES[:] = [SubtaskOutcome(
+                subtask_id="layer1-planning", title="Planning", layer="supervisor",
+                assigned_route="planner", provider="ProviderA", state="COMPLETED",
+            )]
+            orchestrator.ORCHESTRATION_AUDIT[:] = []
+            orchestrator.RUN_TERMINAL_STATE = "PARTIAL"
+            orchestrator.RUN_TERMINAL_ERROR = "APITimeoutError: Request timed out."
+            with tempfile.TemporaryDirectory() as directory:
+                md = Path(directory) / "TASK_STATUS_REPORT.md"
+                js = Path(directory) / "task_status.json"
+                with patch.dict(os.environ, {
+                    "AGENT_REPORT_PATH": str(md),
+                    "TASK_STATUS_JSON_PATH": str(js),
+                    "GITHUB_STEP_SUMMARY": "",
+                    "GITHUB_REPOSITORY": "owner/repo",
+                    "SUPERVISOR_BRANCH": "feature/test",
+                    "TASK_TEXT": "offline report regression",
+                }, clear=False):
+                    orchestrator._write_terminal_status("owner/repo", "offline report regression")
+                markdown = md.read_text(encoding="utf-8")
+                payload = json.loads(js.read_text(encoding="utf-8"))
+                self.assertNotIn("Incomplete / Blocked / Failed Subtasks (0)", markdown)
+                self.assertIn("Incomplete / Blocked / Failed Subtasks (1)", markdown)
+                failed = next(item for item in payload["subtasks"] if item["subtask_id"] == "supervisor-control-loop")
+                self.assertEqual(failed["state"], "FAILED")
+                self.assertIn("APITimeoutError", failed["blocker_or_error"])
+        finally:
+            orchestrator.RUN_TERMINAL_STATE = previous_state
+            orchestrator.RUN_TERMINAL_ERROR = previous_error
+            orchestrator.TASK_OUTCOMES[:] = previous_outcomes
+            orchestrator.ORCHESTRATION_AUDIT[:] = previous_audit
 
 if __name__ == "__main__":
     unittest.main()
