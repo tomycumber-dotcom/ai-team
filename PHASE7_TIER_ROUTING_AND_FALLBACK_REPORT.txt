@@ -64,11 +64,11 @@ FILES CHANGED
   This report.
 
 GIT DIFF --STAT (main...fix/tier-routing-json-fallback-zwsp)
-PHASE7_TIER_ROUTING_AND_FALLBACK_REPORT.txt |  79 insertions (+79/-0)
+PHASE7_TIER_ROUTING_AND_FALLBACK_REPORT.txt |  80 insertions (+80/-0)
 scripts/agent/config.py                    |   3 changes (+2/-1)
 scripts/agent/supervisor_orchestrator.py    | 162 changes (+145/-17)
 scripts/agent/test_phase7_tier_routing.py   | 145 insertions (+145/-0)
-4 files changed, 371 insertions(+), 18 deletions(-)
+4 files changed, 372 insertions(+), 18 deletions(-)
 
 VALIDATION
 - AI Team Validation: PASS — run 51836856914.
