@@ -6,6 +6,7 @@ Zero external dependencies (Python 3.10+ standard library only).
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import tempfile
 import threading
@@ -195,33 +196,33 @@ class ProviderQuotaLedger:
                 adaptive_bonus = max(-0.15, min(0.15, (reliability - 0.5) * 0.20 - json_error_rate * 0.10))
 
                 if layer == "supervisor":
-                    # Strongest planner/reasoner with healthy quota; prefer fresh provider
+                    # Task fit, quality, and provider diversity precede adaptive telemetry.
                     return (
                         over_soft,
+                        -wt_match,
+                        -r.quality_tier,
                         avoid_hit,
                         same_model_other_provider,
-                        -r.quality_tier,
-                        -wt_match,
-                        -adaptive_bonus,
                         -cap_hits,
                         -int("planning" in caps or "reasoning" in caps),
                         -(r.context_window or 0),
                         prov_usage,
                         same_as_last,
+                        -adaptive_bonus,
                         r.route_id,
                     )
                 if layer == "support_team":
-                    # Light/fast/abundant-budget models to protect the Supervisor's quota
+                    # Task fit, quality, and provider diversity precede adaptive telemetry.
                     return (
                         over_soft,
-                        avoid_hit,
-                        same_model_other_provider,
                         -wt_match,
                         r.quality_tier,  # prefer lighter tier (1 before 3)
+                        avoid_hit,
+                        same_model_other_provider,
                         -r.remaining_tokens,
-                        -adaptive_bonus,
                         prov_usage,
                         same_as_last,
+                        -adaptive_bonus,
                         r.route_id,
                     )
                 # worker_team: best task fit first, then diversity, then remaining budget
@@ -430,7 +431,7 @@ def load_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger, *,
     if not source.is_file():
         return []
     payload = json.loads(source.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict) or payload.get("version") != 1 or not isinstance(payload.get("routes"), list):
+    if not isinstance(payload, dict) or payload.get("version") != 2 or not isinstance(payload.get("routes"), list):
         raise ValueError("Invalid provider health cache schema.")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     restored: list[str] = []
@@ -457,10 +458,19 @@ def load_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger, *,
     return restored
 
 
+def repo_map_cache_path(cache_dir: str | Path, *, target_repo: str, base_branch: str, commit_sha: str) -> Path:
+    """Return a collision-resistant path keyed by repository, base branch, and commit."""
+    if not target_repo or not base_branch or not commit_sha:
+        raise ValueError("target_repo, base_branch, and commit_sha are required.")
+    identity = "\0".join((target_repo.casefold(), base_branch.casefold(), commit_sha.lower()))
+    key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    return Path(cache_dir) / "repo_map_cache" / f"{key}.json"
+
+
 def save_repo_map_cache(path: str | Path, *, target_repo: str, commit_sha: str, summary: dict[str, Any], base_branch: str = "main") -> Path:
-    """Persist compact repository metadata keyed by repository and immutable commit SHA."""
-    if not target_repo or not commit_sha or not isinstance(summary, dict):
-        raise ValueError("target_repo, commit_sha, and a summary object are required.")
+    """Persist compact repository metadata keyed by repository, base branch, and commit SHA."""
+    if not target_repo or not base_branch or not commit_sha or not isinstance(summary, dict):
+        raise ValueError("target_repo, base_branch, commit_sha, and a summary object are required.")
     safe_summary = {
         "directories": [str(x)[:240] for x in summary.get("directories", [])[:200]],
         "files": [str(x)[:240] for x in summary.get("files", [])[:1000]],
@@ -468,14 +478,14 @@ def save_repo_map_cache(path: str | Path, *, target_repo: str, commit_sha: str, 
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     _atomic_json_write(target, {
-        "version": 1, "target_repo": target_repo, "commit_sha": commit_sha,
+        "version": 2, "target_repo": target_repo, "commit_sha": commit_sha,
         "base_branch": base_branch, "summary": safe_summary,
     })
     return target
 
 
 def load_repo_map_cache(path: str | Path, *, target_repo: str, commit_sha: str, base_branch: str = "main") -> dict[str, Any] | None:
-    """Load a repo map only for the exact repository and commit SHA."""
+    """Load a repo map only for the exact repository, base branch, and commit SHA."""
     source = Path(path)
     if not source.is_file():
         return None
@@ -483,7 +493,7 @@ def load_repo_map_cache(path: str | Path, *, target_repo: str, commit_sha: str, 
     if (
         not isinstance(payload, dict) or payload.get("version") != 1
         or payload.get("target_repo") != target_repo or payload.get("commit_sha") != commit_sha
-        or payload.get("base_branch", "main") != base_branch
+        or payload.get("base_branch") != base_branch
         or not isinstance(payload.get("summary"), dict)
     ):
         return None
