@@ -289,7 +289,7 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
     for event in ORCHESTRATION_AUDIT:
         if event.get("event") in {
             "supervisor_route_succeeded", "supervisor_fallback_used",
-            "supervisor_route_failed", "supervisor_route_rotation", "task_complexity_selected", "tier3_skipped", "tier3_deferred", "tier3_escalation", "task_complexity_selected", "tier3_skipped", "tier3_escalation",
+            "supervisor_route_failed", "supervisor_route_rotation", "task_complexity_selected", "tier3_skipped", "tier3_deferred", "tier3_escalation",
             "delegation_issued", "delegation_result_received",
         }:
             markdown += "- " + json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
@@ -1885,7 +1885,17 @@ def _fallback_supervisor_routes(*, include_lazy: bool = False):
         if not include_lazy:
             return preflighted
         lazy = [item for item in available if item[0] not in _preflighted_route_ids()]
-        return preflighted + lazy
+        # Preserve complexity-tier order across preflighted and lazy candidates.
+        tier_order = (
+            (2, 1, 3) if CURRENT_TASK_COMPLEXITY == "simple"
+            else (2, 3) if CURRENT_TASK_COMPLEXITY == "medium"
+            else (3,)
+        )
+        return [
+            item for tier in tier_order
+            for pool in (preflighted, lazy)
+            for item in pool if item[1].quality_tier == tier
+        ]
 
     """Return every executable tool route, preferring strong supervisor-fit profiles."""
     routes = available_executable_model_routes(discover=False)
