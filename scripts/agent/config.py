@@ -157,7 +157,7 @@ def _split_model_list(raw: str, variable_name: str) -> list[str]:
 
 
 NON_TOOL_MODEL_PATTERNS = (
-    "embedding", "rerank", "tts", "whisper", "orpheus", "voice",
+    "embedding", "rerank", "audio", "tts", "whisper", "orpheus", "voice",
     "transcribe", "live-translate", "guard", "safeguard", "pii", "decider",
 )
 
