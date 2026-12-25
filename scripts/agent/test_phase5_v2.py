@@ -132,6 +132,19 @@ class Phase5PersistentCacheTests(unittest.TestCase):
         self.assertFalse(route.quarantined)
         self.assertEqual(route.quarantine_expires_at, "")
 
+    def test_expired_health_cache_entry_is_not_restored(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "provider_health_cache.json"
+            source = self._ledger()
+            route = source.routes["route-a"]
+            route.quarantined = True
+            route.quarantine_reason = "Daily quota exhausted"
+            route.quarantine_expires_at = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+            save_provider_health_cache(path, source)
+            restored = self._ledger()
+            self.assertEqual(load_provider_health_cache(path, restored), [])
+            self.assertFalse(restored.routes["route-a"].quarantined)
+
     def test_repo_map_cache_requires_exact_repository_and_commit(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "repo_map_cache.json"
