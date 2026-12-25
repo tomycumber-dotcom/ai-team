@@ -31,6 +31,7 @@ LAST_REVIEWED_SHA: str | None = None
 LAST_TESTED_SHA: str | None = None
 PROVIDER_USAGE: dict[str, dict[str, int]] = {}
 LAST_PROVIDER_USED: str | None = None
+READ_ONLY_CAPABILITIES = frozenset({"repo.discover", "repo.read", "checks.read", "pull_request.read", "issues.read", "discussions.read", "workflow.read", "repository.settings.read", "collaborators.read", "releases.read", "deployments.read", "environments.read", "pages.read", "statuses.read", "projects.read", "secret_scanning.read", "code_scanning.read", "dependabot.read", "actions.secrets.read"})
 
 QUOTA_LEDGER: ProviderQuotaLedger | None = None
 QUOTA_ROUTE_CATALOG: dict[str, Any] = {}
@@ -222,12 +223,14 @@ def provider_usage_snapshot() -> dict[str, dict[str, int]]:
 def _provider_diversity_key(route_id, route, avoid_provider=None):
     provider = str(route.provider).casefold()
     avoid = str(avoid_provider or "").casefold()
-    used = PROVIDER_USAGE.get(route.provider, {})
+    with STATE_LOCK:
+        used = dict(PROVIDER_USAGE.get(route.provider, {}))
+        last_provider = LAST_PROVIDER_USED
     usage = int(used.get("calls", 0)) + int(used.get("delegations", 0))
     return (
         0 if avoid and provider != avoid else 1 if avoid else 0,
         usage,
-        1 if LAST_PROVIDER_USED and provider == LAST_PROVIDER_USED.casefold() else 0,
+        1 if last_provider and provider == last_provider.casefold() else 0,
     )
 
 
@@ -546,7 +549,7 @@ def build_plan(task: str, context_brief: str = "") -> str:
     winner = ranked[0] if ranked else None
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
-    gemini_selected = bool(winner and winner.provider.casefold() == "gemini" and gemini_key) and gemini_preflight not in {"false", "0", "no"}
+    gemini_selected = bool(winner and winner.provider.casefold() == "gemini" and gemini_key) 
     model = winner.model if gemini_selected and winner is not None else _selected_gemini_model()
     gemini_route_id = _route_id_for_provider("Gemini", model)
     if context_brief:
@@ -931,6 +934,9 @@ def run_delegated_specialist(
     # A stale model-selected route is a routing signal, not a permission failure.
     # Keep all healthy tool routes eligible; signed TaskGrant/tool gates remain authoritative.
     if arguments.get("_parallel_dispatch") is True:
+        if not capabilities.issubset(READ_ONLY_CAPABILITIES):
+            rejected = sorted(capabilities - READ_ONLY_CAPABILITIES)
+            raise PermissionError("Parallel dispatch permits only explicit read-only capabilities; rejected: " + ", ".join(rejected))
         parallel_state = QUOTA_LEDGER.routes.get(route) if QUOTA_LEDGER is not None else None
         if (
             route not in available_routes or parallel_state is None
@@ -1478,6 +1484,7 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
     overview = github.execute("repository_overview", {})
     cache_dir = Path(os.environ.get("AI_TEAM_CACHE_DIR", "/tmp/ai-team-cache"))
     target_repo = os.environ.get("GITHUB_REPOSITORY", "unknown")
+    base_branch = os.environ.get("BASE_BRANCH", "main").strip() or "main"
     commit_sha = os.environ.get("TARGET_REPO_COMMIT_SHA", "").strip()
     if not commit_sha:
         try:
@@ -1490,7 +1497,7 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
     if cached_map is not None:
         tree = cached_map
     else:
-        tree = github.execute("list_repository_files", {"ref": "main"})
+        tree = github.execute("list_repository_files", {"ref": base_branch})
         entries = tree.get("files", tree) if isinstance(tree, dict) else tree
         file_paths = []
         if isinstance(entries, list):
@@ -1513,10 +1520,10 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
         except (OSError, ValueError, TypeError) as exc:
             print(f"Repository map cache save skipped: {type(exc).__name__}: {exc}")
     guidance_files: dict[str, str] = {}
-    for guidance_path in ("AGENTS.md", ".ai/SUPERVISOR_RULES.md", "README.md", "docs/agent-setup.md"):
+    for guidance_path in ("AGENTS.md", ".ai/TEAM_RULES.md", "README.md", "docs/agent-setup.md"):
         try:
             result = github.execute(
-                "read_repository_file", {"path": guidance_path, "ref": "main"}
+                "read_repository_file", {"path": guidance_path, "ref": base_branch}
             )
             guidance_files[guidance_path] = str(result.get("content", ""))
         except Exception as exc:
