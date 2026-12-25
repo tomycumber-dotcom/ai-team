@@ -6,6 +6,8 @@ import json
 import os
 import re
 import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import sys
 import time
 import uuid
@@ -16,7 +18,7 @@ from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS, safe_repo_pat
 from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length, rank_model_routes, route_supports_work_type
 from acceptance_gate import FINAL_ACCEPTANCE_SCHEMA, validate_final_acceptance
 from permissions import SUPERVISOR_CAPABILITIES
-from team_budget import ProviderQuotaLedger, RouteQuotaState, SubtaskOutcome, TaskStatusReport
+from team_budget import (ProviderQuotaLedger, RouteQuotaState, SubtaskOutcome, TaskStatusReport, load_provider_health_cache, save_provider_health_cache, expire_quarantines)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +37,9 @@ QUOTA_ROUTE_CATALOG: dict[str, Any] = {}
 TASK_OUTCOMES: list[SubtaskOutcome] = []
 RUN_TERMINAL_STATE = "PENDING"
 RUN_TERMINAL_ERROR = ""
+STATE_LOCK = threading.RLock()
+BRANCH_SYNC_LOCK = threading.RLock()
+RESUMED_SUBTASK_IDS: set[str] = set()
 
 
 def _selected_gemini_model() -> str:
@@ -65,6 +70,14 @@ def initialize_quota_ledger(routes=None) -> ProviderQuotaLedger:
         for route_id, route in catalog.items() if route.supports_tools
     ]
     QUOTA_LEDGER = ProviderQuotaLedger(states, soft_limit_ratio=0.70)
+    health_path = Path(os.environ.get("AI_TEAM_CACHE_DIR", "/tmp/ai-team-cache")) / "provider_health_cache.json"
+    try:
+        load_provider_health_cache(health_path, QUOTA_LEDGER)
+        expired = expire_quarantines(QUOTA_LEDGER)
+        if expired:
+            print("Expired daily quota quarantine routes: " + ", ".join(expired))
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        print(f"Provider health cache ignored; starting clean: {type(exc).__name__}: {exc}")
     return QUOTA_LEDGER
 
 
@@ -91,6 +104,7 @@ def _record_route_result(route_id: str, *, success: bool, error=None, tokens_use
         error_code=code, daily_quota_hit=daily,
         transient_failure=bool(error is not None and is_transient_provider_error(error)),
         cooldown_seconds=45.0,
+        json_error=bool(error is not None and ("json" in message.casefold() or "decode" in message.casefold())),
     )
 
 
@@ -100,7 +114,8 @@ def _record_route_tokens(route_id: str, tokens_used: int) -> None:
 
 
 def _record_subtask(outcome: SubtaskOutcome) -> None:
-    TASK_OUTCOMES.append(outcome)
+    with STATE_LOCK:
+        TASK_OUTCOMES.append(outcome)
 
 
 def _write_terminal_status(repository: str = "", task: str = "") -> None:
@@ -184,13 +199,15 @@ def record_provider_use(provider: str, *, kind: str = "call") -> None:
     """Track model calls and specialist delegations by provider."""
     global LAST_PROVIDER_USED
     name = str(provider or "unknown").strip() or "unknown"
-    bucket = PROVIDER_USAGE.setdefault(name, {"calls": 0, "delegations": 0})
-    bucket[kind if kind in {"calls", "delegations"} else "calls"] += 1
-    LAST_PROVIDER_USED = name
+    with STATE_LOCK:
+        bucket = PROVIDER_USAGE.setdefault(name, {"calls": 0, "delegations": 0})
+        bucket[kind if kind in {"calls", "delegations"} else "calls"] += 1
+        LAST_PROVIDER_USED = name
 
 
 def provider_usage_snapshot() -> dict[str, dict[str, int]]:
-    return {provider: dict(counts) for provider, counts in PROVIDER_USAGE.items()}
+    with STATE_LOCK:
+        return {provider: dict(counts) for provider, counts in PROVIDER_USAGE.items()}
 
 
 def _provider_diversity_key(route_id, route, avoid_provider=None):
@@ -585,6 +602,8 @@ DELEGATE_DECLARATION = {
             "task": {"type": "STRING"},
             "capabilities": {"type": "ARRAY", "items": {"type": "STRING"}},
             "ttl_seconds": {"type": "INTEGER"},
+            "target_files": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "Explicit disjoint file scope; required for parallel eligibility."},
+            "depends_on": {"type": "ARRAY", "items": {"type": "STRING"}, "description": "Subtask IDs this task depends on; any dependency forces sequential dispatch."},
             "work_type": {"type": "STRING", "description": "Free-form task category. Common values include implementation, review, testing, inspection, research, planning, visual_analysis, multimodal_analysis, data_analysis, architecture, security_audit, operations, and release. New categories are allowed; model selection uses declared route task_types and capabilities."},
         },
         "required": ["agent_id", "role", "work_type", "route", "task", "capabilities"],
@@ -876,6 +895,11 @@ def run_delegated_specialist(
     raw_capabilities = arguments.get("capabilities", [])
     if not agent_id or len(agent_id) > 80 or not agent_id.replace("-", "").replace("_", "").isalnum():
         raise ValueError("agent_id must be a short alphanumeric identifier.")
+    if agent_id in RESUMED_SUBTASK_IDS:
+        return {
+            "agent_id": agent_id, "status": "completed_resumed",
+            "quality_accepted": True, "report": "Subtask already COMPLETED in supplied resume status; execution skipped.",
+        }
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,63}", role):
         raise ValueError("Gemini must provide a short descriptive specialist role label.")
     work_type = work_type.lower()
@@ -923,8 +947,9 @@ def run_delegated_specialist(
         "usage": provider_usage_snapshot(),
     })
     ttl = max(1, min(int(arguments.get("ttl_seconds", 1800)), 3600))
-    synchronize_task_branch(control_plane, agent_id + "-pre")
-    before_agent_sha = current_head_sha()
+    with BRANCH_SYNC_LOCK:
+        synchronize_task_branch(control_plane, agent_id + "-pre")
+        before_agent_sha = current_head_sha()
     task_id = "TASK_" + os.environ.get("GITHUB_RUN_ID", "LOCAL") + "_" + uuid.uuid4().hex[:10]
     grant = control_plane.delegate(
         task_id=task_id,
@@ -1091,8 +1116,9 @@ def run_delegated_specialist(
                 })
         else:
             _record_route_result(route, success=True)
-        synchronize_task_branch(control_plane, agent_id)
-        after_agent_sha = current_head_sha()
+        with BRANCH_SYNC_LOCK:
+            synchronize_task_branch(control_plane, agent_id)
+            after_agent_sha = current_head_sha()
         support_verification = ""
         changed_after_agent = repository_changed_files()
         if work_type in {"implementation", "review", "testing"} and changed_after_agent:
@@ -1123,8 +1149,9 @@ def run_delegated_specialist(
                 "reviewed_sha": after_agent_sha,
                 "reason": quality_reason,
             })
-        DELEGATION_COUNT += 1
-        DELEGATED_WORK_TYPES.append(work_type)
+        with STATE_LOCK:
+            DELEGATION_COUNT += 1
+            DELEGATED_WORK_TYPES.append(work_type)
         _record_subtask(SubtaskOutcome(
             subtask_id=agent_id,
             title=role,
@@ -1196,6 +1223,146 @@ def run_delegated_specialist(
             "work_type": work_type,
             "grant_id": grant.grant_id,
         })
+
+
+
+def parse_resume_status_json(raw: str) -> tuple[list[SubtaskOutcome], set[str], str]:
+    """Load completed prior subtasks; malformed or empty input safely disables resume."""
+    if not str(raw or "").strip():
+        return [], set(), "Resume input is empty; running the full task normally."
+    try:
+        payload = json.loads(raw)
+        rows = payload.get("subtasks") if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError("resume JSON must contain a subtasks array")
+        resumed: list[SubtaskOutcome] = []
+        ids: set[str] = set()
+        for row in rows:
+            if not isinstance(row, dict) or str(row.get("state", "")).upper() != "COMPLETED":
+                continue
+            subtask_id = str(row.get("subtask_id", "")).strip()
+            if not subtask_id or subtask_id in ids:
+                continue
+            ids.add(subtask_id)
+            resumed.append(SubtaskOutcome(
+                subtask_id=subtask_id,
+                title=str(row.get("title", subtask_id)),
+                layer=row.get("layer", "worker_team"),
+                assigned_route=str(row.get("assigned_route", "resumed")),
+                provider=str(row.get("provider", "previous run")),
+                state="COMPLETED",
+                files_changed=[str(x) for x in row.get("files_changed", []) if isinstance(x, str)],
+                summary=(str(row.get("summary", "")) + " (COMPLETED — resumed from prior run)").strip(),
+                blocker_or_error="",
+                fallback_history=[str(x) for x in row.get("fallback_history", []) if isinstance(x, str)],
+                tokens_used=max(0, int(row.get("tokens_used", 0) or 0)),
+                file_shas={str(k): str(v) for k, v in (row.get("file_shas", {}) or {}).items()},
+            ))
+        return resumed, ids, f"Resume loaded: {len(ids)} completed subtask(s) will be carried forward."
+    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+        return [], set(), f"WARNING: malformed resume_status_json ignored; full execution will run ({exc})."
+
+
+def normalize_file_scope(files: object) -> set[str]:
+    if not isinstance(files, list) or not files or not all(isinstance(x, str) and x.strip() for x in files):
+        return set()
+    normalized = {x.strip().replace("\\", "/").lstrip("./") for x in files}
+    if any(not x or x.startswith("/") or ".." in x.split("/") for x in normalized):
+        return set()
+    return normalized
+
+
+def can_parallelize_subtasks(items: list[dict[str, object]], route_catalog=None) -> bool:
+    """Only parallelize explicitly independent, disjoint scopes assigned to distinct providers."""
+    if len(items) < 2 or len(items) > 3:
+        return False
+    catalog = route_catalog if route_catalog is not None else QUOTA_ROUTE_CATALOG
+    seen_files: set[str] = set()
+    seen_providers: set[str] = set()
+    for item in items:
+        if item.get("depends_on"):
+            return False
+        scope = normalize_file_scope(item.get("target_files"))
+        if not scope or seen_files.intersection(scope):
+            return False
+        seen_files.update(scope)
+        route = catalog.get(str(item.get("route", "")))
+        if route is None or not route.supports_tools:
+            return False
+        provider = route.provider.casefold()
+        if provider in seen_providers:
+            return False
+        seen_providers.add(provider)
+        caps = {str(x) for x in item.get("capabilities", [])}
+        # Shared task-branch writes are not yet path-enforced by the signed grant.
+        # Parallel execution is therefore restricted to read-only specialist grants.
+        if caps.intersection({"repo.write", "repo.delete", "workflow.write", "pull_request.create"}):
+            return False
+    return True
+
+
+def dispatch_independent_subtasks(items, executor, *, route_catalog=None, max_workers: int = 3):
+    """Run safe independent tasks concurrently; otherwise preserve sequential order."""
+    if not can_parallelize_subtasks(items, route_catalog):
+        return [executor(item) for item in items]
+    workers = max(1, min(3, int(max_workers), len(items)))
+    results = [None] * len(items)
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ai-team-worker") as pool:
+        futures = {pool.submit(executor, item): index for index, item in enumerate(items)}
+        for future in as_completed(futures):
+            results[futures[future]] = future.result()
+    return results
+
+
+FAST_PATH_BLOCKERS = (
+    "security", "secret", "token", "permission", "policy", "workflow", "action",
+    "architecture", "refactor", "migration", "dependency", "package", "multi-file",
+    "multiple files", "authentication", "authorization", "github app", "branch protection",
+)
+
+
+def is_fast_path_eligible(task_text: str, target_files=()) -> bool:
+    """Deterministic tiny-doc classifier; deliberately rejects operational/security work."""
+    text = str(task_text or "").casefold()
+    if any(marker in text for marker in FAST_PATH_BLOCKERS):
+        return False
+    files = normalize_file_scope(list(target_files)) if target_files else set(
+        re.findall(r"(?<![A-Za-z0-9_.-])(?:README\\.md|docs/[A-Za-z0-9_./-]+\\.(?:md|rst|txt))", text)
+    )
+    if len(files) != 1:
+        return False
+    path = next(iter(files)).casefold()
+    if not (path == "readme.md" or path.startswith("docs/")):
+        return False
+    tiny_cues = ("typo", "spelling", "punctuation", "minor comment", "small doc", "documentation wording", "readme wording")
+    return any(cue in text for cue in tiny_cues)
+
+
+def run_fast_path(task: str, control_plane: SupervisorControlPlane) -> str:
+    """Execute a tiny single-document task through one healthy tool-calling specialist."""
+    if QUOTA_LEDGER is None:
+        raise RuntimeError("Fast path requires an initialized quota ledger.")
+    ranked = QUOTA_LEDGER.rank_for_layer(
+        "worker_team", work_type="implementation", required_capabilities={"tool_calling", "coding"}
+    )
+    route_state = next((x for x in ranked if x.quality_tier in {1, 2}), None)
+    if route_state is None:
+        raise RuntimeError("No healthy tier-1/tier-2 tool-calling route is available for the fast path.")
+    match = re.search(r"(?i)(?:README\\.md|docs/[A-Za-z0-9_./-]+\\.(?:md|rst|txt))", task)
+    target = match.group(0) if match else ""
+    result = run_delegated_specialist(control_plane, task, {
+        "agent_id": "fast-path", "role": "Tiny documentation update",
+        "work_type": "implementation", "route": route_state.route_id,
+        "task": f"Make only the requested low-risk edit in {target}. Do not modify any other file. Keep the change minimal.",
+        "capabilities": ["repo.discover", "repo.read", "repo.write"],
+        "target_files": [target],
+        "ttl_seconds": 900,
+    })
+    changed = repository_changed_files()
+    if changed and set(changed) != {target}:
+        raise RuntimeError("Fast-path scope check failed: changes escaped the single target file.")
+    return "FAST-PATH COMPLETED — " + str(result.get("report", result.get("status", "result received")))
+
 
 
 def validate_gemini_tool_declarations(declarations: list[dict[str, object]]) -> None:
@@ -1865,6 +2032,12 @@ def run_gemini_supervisor(
     declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
     route_catalog = available_executable_model_routes()
     initialize_quota_ledger(route_catalog)
+    global RESUMED_SUBTASK_IDS
+    resumed_rows, RESUMED_SUBTASK_IDS, resume_message = parse_resume_status_json(os.environ.get("RESUME_STATUS_JSON", ""))
+    print(resume_message)
+    for resumed in resumed_rows:
+        resumed.summary = (resumed.summary + " — COMPLETED (resumed)").strip()
+        _record_subtask(resumed)
     if not route_catalog:
         raise RuntimeError(
             "No specialist model routes are currently executable. Configure at least one "
@@ -1897,6 +2070,11 @@ def run_gemini_supervisor(
             "reason": "Gemini key absent or Gemini route failed live preflight",
         })
     branch = os.environ.get("SUPERVISOR_BRANCH", "supervisor/task-branch")
+    if is_fast_path_eligible(task):
+        ORCHESTRATION_AUDIT.append({"event": "fast_path_selected", "target": "single low-risk documentation file"})
+        result = run_fast_path(task, control_plane)
+        ORCHESTRATION_AUDIT.append({"event": "fast_path_verification", "changed_files": repository_changed_files(), "status": "scope-checked"})
+        return result
     initial_context = load_initial_repository_context(github)
     support_brief = _compress_repository_context(initial_context)
     plan = build_plan(task, context_brief=support_brief)
