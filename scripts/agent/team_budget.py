@@ -184,6 +184,7 @@ class ProviderQuotaLedger:
                     over_soft,
                     avoid_hit,
                     same_model_other_provider,
+                    -wt_match,
                     r.quality_tier,  # prefer lighter tier (1 before 3)
                     -r.remaining_tokens,
                     prov_usage,
