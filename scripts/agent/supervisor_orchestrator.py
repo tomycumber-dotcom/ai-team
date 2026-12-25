@@ -317,6 +317,15 @@ TRANSIENT_PROVIDER_MARKERS = (
 GEMINI_RETRY_DELAYS = (5, 15, 30)
 
 
+def is_provider_auth_or_billing_error(error: Exception) -> bool:
+    """Treat auth and billing rejection as provider-wide for this run's failover."""
+    message = str(error).upper()
+    return any(marker in message for marker in (
+        "401", "402", "403", "CARD_REQUIRED", "CARD REQUIRED",
+        "PAYMENT REQUIRED", "INSUFFICIENT CREDITS", "BILLING",
+    ))
+
+
 def is_daily_quota_error(error: Exception) -> bool:
     """Daily quota exhaustion cannot recover within the short retry window."""
     message = str(error).upper()
@@ -532,6 +541,13 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
             })
             if index + 1 < len(routes):
                 remaining = routes[index + 1:]
+                if is_provider_auth_or_billing_error(exc):
+                    # A billing/auth rejection applies to this provider credential;
+                    # skip its remaining models and fail over to another provider.
+                    remaining = [
+                        item for item in remaining
+                        if item[1].provider.casefold() != route.provider.casefold()
+                    ]
                 same_model_alternates = [
                     item for item in remaining
                     if item[1].model.casefold() == route.model.casefold()
@@ -542,15 +558,16 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
                     _diversify_route_order(same_model_alternates, avoid_provider=route.provider)
                     + _diversify_route_order(other_routes, avoid_provider=route.provider)
                 )
-                next_id, next_route = routes[index + 1]
-                ORCHESTRATION_AUDIT.append({
-                    "event": "supervisor_route_rotation",
-                    "stage": "planning",
-                    "from_route": route_id,
-                    "to_route": next_id,
-                    "to_provider": next_route.provider,
-                    "to_model": next_route.model,
-                })
+                if routes[index + 1:]:
+                    next_id, next_route = routes[index + 1]
+                    ORCHESTRATION_AUDIT.append({
+                        "event": "supervisor_route_rotation",
+                        "stage": "planning",
+                        "from_route": route_id,
+                        "to_route": next_id,
+                        "to_provider": next_route.provider,
+                        "to_model": next_route.model,
+                    })
     raise RuntimeError("All healthy supervisor routes failed during planning: " + " | ".join(failures))
 
 
