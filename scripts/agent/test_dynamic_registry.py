@@ -500,3 +500,43 @@ class SevenProviderRegistryRegressionTests(unittest.TestCase):
                 supports_tools, tags = _model_class(model)
                 self.assertFalse(supports_tools)
                 self.assertTrue(tags)
+
+
+class ProviderRouteIdentityRegressionTests(unittest.TestCase):
+    def test_same_model_on_different_providers_remains_two_independent_routes(self):
+        env = {
+            "EXPLABS_API_KEY": "offline-placeholder",
+            "EXPLABS_BASE_URL": "https://explabs.example/v1",
+            "EXPLABS_MODELS": "claude-haiku-5.5,claude-haiku-5.5",
+            "FREEMODELIN_API_KEY": "offline-placeholder",
+            "FREEMODELIN_BASE_URL": "https://freemodelin.example/v1",
+            "FREEMODELIN_MODELS": "claude-haiku-5.5",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            routes = configured_model_routes()
+        self.assertIn("env:explabs:claude-haiku-5.5", routes)
+        self.assertIn("env:freemodelin:claude-haiku-5.5", routes)
+        self.assertEqual(routes["env:explabs:claude-haiku-5.5"].provider, "Explabs")
+        self.assertEqual(routes["env:freemodelin:claude-haiku-5.5"].provider, "FreeModelIn")
+        self.assertEqual(
+            sum(route.model == "claude-haiku-5.5" for route in routes.values()),
+            2,
+        )
+
+    def test_same_provider_duplicates_collapse_but_other_provider_is_retained(self):
+        env = {
+            "OPENROUTER_API_KEY": "offline-placeholder",
+            "OPENROUTER_BASE_URL": "https://openrouter.example/v1",
+            "OPENROUTER_MODELS": "recursive/flint-v1.1:free,recursive/flint-v1.1:free",
+            "XKIRO_API_KEY": "offline-placeholder",
+            "XKIRO_BASE_URL": "https://xkiro.example/v1",
+            "XKIRO_MODELS": "recursive/flint-v1.1:free",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            routes = configured_model_routes()
+        self.assertIn("env:openrouter:recursive/flint-v1.1:free", routes)
+        self.assertIn("env:xkiro:recursive/flint-v1.1:free", routes)
+        self.assertEqual(
+            sum(route.model == "recursive/flint-v1.1:free" for route in routes.values()),
+            2,
+        )
