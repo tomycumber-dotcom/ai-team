@@ -104,6 +104,9 @@ class GitHubAppTokenBroker:
         self.installation_id = installation_id.strip()
         self.api_base = api_base.rstrip("/")
         self._pending_revocations: set[str] = set()
+        # Track tokens returned by GitHub so token classification uses issuance
+        # provenance rather than assuming every three-segment value is an App JWT.
+        self._installation_tokens: set[str] = set()
 
     @classmethod
     def from_environment(cls) -> "GitHubAppTokenBroker":
@@ -135,19 +138,24 @@ class GitHubAppTokenBroker:
         except Exception as exc:
             raise GitHubAppError("Unable to authenticate the GitHub App: verify SUPERVISOR_APP_ID and the SUPERVISOR_APP_PRIVATE_KEY format and key validity. Secret values are not displayed.") from exc
 
-    @staticmethod
-    def _require_app_jwt(token: str, *, operation: str) -> str:
-        """Require a GitHub App JWT for App-level REST endpoints."""
-        if not isinstance(token, str) or not token.strip() or token.count(".") != 2:
+    def _require_app_jwt(self, token: str, *, operation: str) -> str:
+        """Require an App JWT and reject known installation tokens on /app endpoints."""
+        if (
+            not isinstance(token, str) or not token.strip()
+            or token.count(".") != 2
+            or token in self._installation_tokens
+        ):
             raise GitHubAppError(
                 f"{operation} requires a GitHub App JWT for /app endpoints."
             )
         return token
 
-    @staticmethod
-    def _require_installation_token(token: str, *, operation: str) -> str:
-        """Reject App JWTs before repository-scoped API operations."""
-        if not isinstance(token, str) or not token.strip() or token.count(".") == 2:
+    def _require_installation_token(self, token: str, *, operation: str) -> str:
+        """Reject App JWT-shaped credentials unless GitHub issued them as installation tokens."""
+        if (
+            not isinstance(token, str) or not token.strip()
+            or (token.count(".") == 2 and token not in self._installation_tokens)
+        ):
             raise GitHubAppError(
                 f"{operation} requires a repository-scoped installation token; "
                 "App JWTs cannot authenticate repository endpoints."
@@ -273,6 +281,7 @@ class GitHubAppTokenBroker:
             except Exception:
                 self._pending_revocations.add(token)
             raise
+        self._installation_tokens.add(token)
         return {
             "token": token,
             "expires_at": result.get("expires_at"),
@@ -333,6 +342,7 @@ class GitHubAppTokenBroker:
             except Exception:
                 self._pending_revocations.add(token)
             raise
+        self._installation_tokens.add(token)
         return {
             "token": token,
             "expires_at": result.get("expires_at"),
@@ -387,6 +397,7 @@ class GitHubAppTokenBroker:
     def revoke_installation_token(self, token: str) -> None:
         self._request("DELETE", "/installation/token", token)
         self._pending_revocations.discard(token)
+        self._installation_tokens.discard(token)
 
     def retry_pending_revocations(self) -> list[str]:
         """Retry every token whose immediate cleanup failed without exposing token values."""
