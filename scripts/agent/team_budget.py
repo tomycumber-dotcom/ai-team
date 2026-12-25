@@ -462,7 +462,7 @@ def repo_map_cache_path(cache_dir: str | Path, *, target_repo: str, base_branch:
     """Return a collision-resistant path keyed by repository, base branch, and commit."""
     if not target_repo or not base_branch or not commit_sha:
         raise ValueError("target_repo, base_branch, and commit_sha are required.")
-    identity = "\0".join((target_repo.casefold(), base_branch.casefold(), commit_sha.lower()))
+    identity = "\0".join((target_repo.casefold(), base_branch, commit_sha.lower()))
     key = hashlib.sha256(identity.encode("utf-8")).hexdigest()
     return Path(cache_dir) / "repo_map_cache" / f"{key}.json"
 
