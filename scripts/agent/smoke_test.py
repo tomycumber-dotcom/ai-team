@@ -55,6 +55,16 @@ def is_transient_preflight_failure(detail: str) -> bool:
     return any(marker in message for marker in TRANSIENT_FAILURE_MARKERS)
 
 
+def is_provider_unavailable_failure(detail: str) -> bool:
+    """Identify provider-wide authentication/billing failures that should fail over."""
+    message = detail.upper()
+    markers = (
+        "401", "402", "403", "CARD_REQUIRED", "CARD REQUIRED",
+        "PAYMENT REQUIRED", "INSUFFICIENT CREDITS", "BILLING",
+    )
+    return any(marker in message for marker in markers)
+
+
 def probe_with_retries(probe, *args, retry_delays=PREFLIGHT_RETRY_DELAYS):
     """Retry a failed live probe only when the provider reports a transient outage."""
     import time
@@ -214,7 +224,17 @@ def main(preflight_mode: str | None = None) -> int:
         eligible_ids.append(route_id)
 
     if mode == "minimal":
-        eligible_ids = _rank_supervisor_routes(eligible_ids, all_routes)[:1]
+        # Probe at most one ranked route per distinct provider. A failed provider
+        # must not prevent trying another provider; stop only after the first pass.
+        ranked_ids = _rank_supervisor_routes(eligible_ids, all_routes)
+        eligible_ids = []
+        seen_providers: set[str] = set()
+        for route_id in ranked_ids:
+            provider_key = all_routes[route_id].provider.casefold()
+            if provider_key in seen_providers:
+                continue
+            seen_providers.add(provider_key)
+            eligible_ids.append(route_id)
 
     aliases: dict[tuple[str, str, str, str], list[str]] = defaultdict(list)
     for route_id in eligible_ids:
@@ -245,8 +265,12 @@ def main(preflight_mode: str | None = None) -> int:
                 healthy.append(route_id)
         if not ok:
             failures += len(route_ids)
-            if is_daily_quota_exhaustion(detail):
+            if is_daily_quota_exhaustion(detail) or is_provider_unavailable_failure(detail):
                 exhausted_providers.add(provider_key)
+        elif mode == "minimal":
+            # One healthy tool-calling route is sufficient; stop before spending
+            # more provider quota on additional routes.
+            break
 
     # Persist route IDs only; credentials are never written to workflow outputs.
     github_env = os.environ.get("GITHUB_ENV", "").strip()
