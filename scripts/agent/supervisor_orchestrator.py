@@ -50,7 +50,7 @@ CURRENT_TASK_COMPLEXITY = "medium"
 def classify_task_complexity(task: str, likely_files=None) -> tuple[str, str]:
     """Classify task complexity deterministically; this function never calls a model."""
     text = str(task or "").casefold()
-    paths = set(re.findall(r"(?:[\\w.-]+/)+[\\w.-]+\\.[a-z0-9]{1,8}", text))
+    paths = set(re.findall(r"(?:[\w.-]+/)+[\w.-]+\.[a-z0-9]{1,8}", text))
     if isinstance(likely_files, (list, tuple, set)):
         paths.update(str(item) for item in likely_files if isinstance(item, str) and "/" in item)
     complex_terms = (
@@ -66,7 +66,7 @@ def classify_task_complexity(task: str, likely_files=None) -> tuple[str, str]:
         return "complex", "high-risk or architectural signal(s): " + ", ".join(matched[:5])
     if len(paths) >= 2 or any(term in text for term in ("bug", "fallback", "integration", "workflow", "test suite", "several")):
         return "medium", "multiple-file, integration, debugging, or test-work signal"
-    if any(term in text for term in ("create a file", "add a file", "new file", "simple function", "small function", "documentation", "typo", "rename")):
+    if any(term in text for term in ("create a file", "add a file", "new file", "create a function", "add a function", "simple function", "small function", "single file", "one file", "small test", "documentation", "write docs", "typo", "rename")):
         return "simple", "bounded single-file or documentation task signal"
     return "medium", "default conservative classification; insufficient evidence for simple"
 
