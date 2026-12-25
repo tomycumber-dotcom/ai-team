@@ -44,7 +44,7 @@ RUN_TERMINAL_ERROR = ""
 RUN_TASK_FINGERPRINT = ""
 RUN_BASE_SHA = ""
 RUN_TARGET_REPO = ""
-CURRENT_TASK_COMPLEXITY = "medium"
+CURRENT_TASK_COMPLEXITY = "simple"
 
 
 def classify_task_complexity(task: str, likely_files=None) -> tuple[str, str]:
