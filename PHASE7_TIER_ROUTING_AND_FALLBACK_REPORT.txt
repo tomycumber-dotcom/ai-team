@@ -63,17 +63,18 @@ FILES CHANGED
 - PHASE7_TIER_ROUTING_AND_FALLBACK_REPORT.txt
   This report.
 
-GIT DIFF --STAT
-scripts/agent/config.py                 |  3 changes (+2/-1)
-scripts/agent/supervisor_orchestrator.py | 150 changes (+134/-16)
-scripts/agent/test_phase7_tier_routing.py | 145 insertions (+145/-0)
-(Report file's own diff is included in the final PR comparison; this section will be
-refreshed with the complete branch diff before delivery.)
+GIT DIFF --STAT (main...fix/tier-routing-json-fallback-zwsp)
+PHASE7_TIER_ROUTING_AND_FALLBACK_REPORT.txt |  79 insertions (+79/-0)
+scripts/agent/config.py                    |   3 changes (+2/-1)
+scripts/agent/supervisor_orchestrator.py    | 162 changes (+145/-17)
+scripts/agent/test_phase7_tier_routing.py   | 145 insertions (+145/-0)
+4 files changed, 371 insertions(+), 18 deletions(-)
 
 VALIDATION
-- AI Team Validation: PENDING PR workflow execution.
-  Workflow is offline compileall + unittest discovery; no model/API execution step.
-- Sensitive File Guard: PENDING PR workflow execution.
-  The workflow checks changed paths only.
-- Zero live model/API calls: CONFIRMED for this repair and all added tests.
-- Merge status: NOT MERGED. Human review remains required.
+- AI Team Validation: PASS — run 51836856914.
+  Compileall passed; all 246 offline unit tests passed.
+- Sensitive File Guard: PASS — run 51836856842.
+  All changed paths passed the sensitive-file guard.
+- Zero live model/API calls: CONFIRMED. Added provider clients are mocked; validation
+  runs compileall and offline unit tests only, with no live model/API execution.
+- Merge status: NOT MERGED. PR #54 remains open for human review.
