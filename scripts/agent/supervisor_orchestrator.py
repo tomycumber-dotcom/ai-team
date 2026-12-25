@@ -80,7 +80,9 @@ def _record_route_result(route_id: str, *, success: bool, error=None, tokens_use
             code = code or match.group(1)
     QUOTA_LEDGER.record_call(
         route_id, tokens_used=tokens_used, success=success,
-        error_code=code, daily_quota_hit=daily, cooldown_seconds=45.0,
+        error_code=code, daily_quota_hit=daily,
+        transient_failure=bool(error is not None and is_transient_provider_error(error)),
+        cooldown_seconds=45.0,
     )
 
 
@@ -884,7 +886,10 @@ def run_delegated_specialist(
 
     # A stale model-selected route is a routing signal, not a permission failure.
     # Keep all healthy tool routes eligible; signed TaskGrant/tool gates remain authoritative.
-    candidate_ids = _rank_specialist_routes(work_type, route, fallback_ids, available_routes)
+    candidate_ids = _rank_specialist_routes(
+        work_type, route, fallback_ids, available_routes,
+        avoid_provider=(available_routes[route].provider if route in available_routes else LAST_PROVIDER_USED),
+    )
     if not candidate_ids:
         raise PermissionError(
             f"No currently executable tool-calling route can accept the delegated {work_type} task."
@@ -1337,7 +1342,7 @@ def _fallback_supervisor_route():
     return _fallback_supervisor_routes()[0]
 
 
-def _rank_specialist_routes(work_type: str, requested_route: str, fallback_ids: list[str], routes):
+def _rank_specialist_routes(work_type: str, requested_route: str, fallback_ids: list[str], routes, avoid_provider: str | None = None):
     """Rank exact task matches first, then every remaining healthy tool-capable route."""
     exact = {
         route_id: route for route_id, route in routes.items()
@@ -1391,7 +1396,7 @@ def _rank_specialist_routes(work_type: str, requested_route: str, fallback_ids: 
             ranked.insert(0, requested_route)
     if QUOTA_LEDGER is not None:
         ledger_ranked = QUOTA_LEDGER.rank_for_layer(
-            "worker_team", work_type=work_type, avoid_provider=LAST_PROVIDER_USED
+            "worker_team", work_type=work_type, avoid_provider=avoid_provider or LAST_PROVIDER_USED
         )
         ledger_order = [state.route_id for state in ledger_ranked]
         ranked = sorted(
