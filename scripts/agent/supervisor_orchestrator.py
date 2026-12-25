@@ -1906,7 +1906,10 @@ def _fallback_supervisor_routes(*, include_lazy: bool = False):
             if (
                 state.tokens_used >= state.token_budget
                 or state.requests_used >= state.request_budget
-                or state.quarantined
+                or (
+                    state.quarantined
+                    and not state.quarantine_reason.startswith("Permanent unavailable:")
+                )
                 or state.cooldown_until > time.time()
             ):
                 SUPERVISOR_FAILED_PROVIDERS.add(state.provider.casefold())
