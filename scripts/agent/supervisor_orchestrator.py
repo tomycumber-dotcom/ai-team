@@ -1787,7 +1787,8 @@ def _fallback_supervisor_routes(*, include_lazy: bool = False):
             if (
                 state.tokens_used >= state.token_budget
                 or state.requests_used >= state.request_budget
-                or state.quarantine_reason == "Daily quota exhausted"
+                or state.quarantined
+                or state.cooldown_until > time.time()
             ):
                 SUPERVISOR_FAILED_PROVIDERS.add(state.provider.casefold())
         ranked = QUOTA_LEDGER.rank_for_layer(
@@ -2158,7 +2159,7 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                 "error": reason[:1000],
             })
             if control_loop and (
-                is_provider_timeout_error(exc)
+                is_transient_provider_error(exc)
                 or is_provider_auth_or_billing_error(exc)
                 or is_daily_quota_error(exc)
             ):
@@ -2257,7 +2258,7 @@ def generate_gemini_with_retries(
             last_error = exc
             # Every failed Gemini control-loop request, including 503 and daily 429,
             # is recorded exactly once before retry/rotation decisions.
-            _record_route_result(_route_id_for_provider("Gemini", model), success=False, error=exc)
+            _record_route_result(gemini_route_id, success=False, error=exc)
             if is_provider_auth_or_billing_error(exc):
                 SUPERVISOR_FAILED_PROVIDERS.add("gemini")
                 break
@@ -2270,7 +2271,14 @@ def generate_gemini_with_retries(
             if is_daily_quota_error(exc):
                 SUPERVISOR_FAILED_PROVIDERS.add("gemini")
                 break
-            if stage == "supervisor control loop" and is_provider_timeout_error(exc):
+            if stage == "supervisor control loop" and (
+                is_provider_timeout_error(exc)
+                or (
+                    QUOTA_LEDGER is not None
+                    and gemini_route_id in QUOTA_LEDGER.routes
+                    and not QUOTA_LEDGER.routes[gemini_route_id].is_available()
+                )
+            ):
                 SUPERVISOR_FAILED_PROVIDERS.add("gemini")
                 break
             code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
