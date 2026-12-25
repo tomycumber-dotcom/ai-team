@@ -92,14 +92,22 @@ def _rank_routes_for_task(
     else:
         selected = [state for state in ranked if state.quality_tier in {1, 2}]
         tier_order = ({1: 0, 2: 1} if layer == "support_team" else {2: 0, 1: 1})
-        if not selected and layer != "support_team":
-            selected = [state for state in ranked if state.quality_tier >= 3]
-            if selected:
+        if layer != "support_team":
+            deferred_tier3 = [state for state in ranked if state.quality_tier >= 3]
+            if not selected and deferred_tier3:
                 ORCHESTRATION_AUDIT.append({
                     "event": "tier3_escalation",
                     "layer": layer, "stage": work_type,
                     "reason": "No healthy suitable Tier 1/2 route remained; Tier 3 fallback permitted.",
                 })
+            elif deferred_tier3:
+                ORCHESTRATION_AUDIT.append({
+                    "event": "tier3_deferred",
+                    "layer": layer, "stage": work_type,
+                    "reason": "Tier 3 candidates are queued only after all suitable Tier 1/2 routes fail.",
+                })
+                selected.extend(deferred_tier3)
+                tier_order[3] = 2
     selected.sort(key=lambda state: (tier_order.get(state.quality_tier, 99), ranked.index(state)))
     if tier == "simple" and layer != "support_team" and any(state.quality_tier >= 3 for state in ranked):
         ORCHESTRATION_AUDIT.append({
@@ -118,7 +126,7 @@ RESUMED_SUBTASK_IDS: set[str] = set()
 def _selected_gemini_model() -> str:
     """Return the model ID from the selected Gemini route; never impose a fixed Gemini model."""
     if QUOTA_LEDGER is not None:
-        ranked = QUOTA_LEDGER.rank_for_layer(
+        ranked = _rank_routes_for_task(
             "supervisor", work_type="planning", required_capabilities={"tool_calling"}
         )
         for state in ranked:
@@ -270,11 +278,18 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         f"- **Overall Status**: `{RUN_TERMINAL_STATE}`",
         1,
     )
+    complexity_event = next((event for event in ORCHESTRATION_AUDIT if event.get("event") == "task_complexity_selected"), None)
+    if complexity_event:
+        markdown += "\n## Task complexity routing\n\n"
+        markdown += f"- **Selected complexity**: `{complexity_event.get('complexity')}`\n"
+        markdown += f"- **Reason**: {complexity_event.get('reason')}\n"
+        if complexity_event.get("complexity") == "simple":
+            markdown += "- **Tier 3 policy**: Tier 3 is deferred until suitable Tier 1/2 routes fail; support routing excludes Tier 3.\n"
     markdown += "\n## Model/provider and fallback history\n\n"
     for event in ORCHESTRATION_AUDIT:
         if event.get("event") in {
             "supervisor_route_succeeded", "supervisor_fallback_used",
-            "supervisor_route_failed", "supervisor_route_rotation", "task_complexity_selected", "tier3_skipped", "tier3_escalation",
+            "supervisor_route_failed", "supervisor_route_rotation", "task_complexity_selected", "tier3_skipped", "tier3_deferred", "tier3_escalation", "task_complexity_selected", "tier3_skipped", "tier3_escalation",
             "delegation_issued", "delegation_result_received",
         }:
             markdown += "- " + json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
@@ -2002,10 +2017,38 @@ def _rank_specialist_routes(work_type: str, requested_route: str, fallback_ids: 
 
 
 def _strip_json_fence(raw: str) -> str:
-    """Remove an optional Markdown JSON code fence before parsing."""
+    """Extract one JSON object from plain output, a Markdown fence, or surrounding prose."""
     value = (raw or "").strip()
-    match = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", value, flags=re.IGNORECASE | re.DOTALL)
-    return match.group(1).strip() if match else value
+    match = re.search(r"\`\`\`(?:json)?\s*(.*?)\s*\`\`\`", value, flags=re.IGNORECASE | re.DOTALL)
+    if match:
+        value = match.group(1).strip()
+    if value.startswith("{") and value.endswith("}"):
+        return value
+    start = value.find("{")
+    if start < 0:
+        return value
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(value)):
+        char = value[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return value[start:index + 1]
+    return value
 
 
 def _openai_json_schema(value):
@@ -2547,6 +2590,15 @@ def run_gemini_supervisor(
     github: GitHubOperationBroker,
 ) -> str:
     """The best currently available supervisor route runs the tool-gated control loop."""
+    global CURRENT_TASK_COMPLEXITY
+    CURRENT_TASK_COMPLEXITY, complexity_reason = classify_task_complexity(task)
+    ORCHESTRATION_AUDIT.append({
+        "event": "task_complexity_selected",
+        "complexity": CURRENT_TASK_COMPLEXITY,
+        "reason": complexity_reason,
+        "classification": "deterministic; zero model calls",
+    })
+    print(f"TASK COMPLEXITY | {CURRENT_TASK_COMPLEXITY} | {complexity_reason}")
     reset_provider_usage()
     from google import genai
     from google.genai import types
