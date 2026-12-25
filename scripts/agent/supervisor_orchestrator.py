@@ -72,6 +72,11 @@ def _record_route_result(route_id: str, *, success: bool, error=None, tokens_use
     )
 
 
+def _record_route_tokens(route_id: str, tokens_used: int) -> None:
+    if QUOTA_LEDGER is not None:
+        QUOTA_LEDGER.record_tokens(route_id, tokens_used)
+
+
 def _record_subtask(outcome: SubtaskOutcome) -> None:
     TASK_OUTCOMES.append(outcome)
 
@@ -462,8 +467,16 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
                 "error": reason[:1000],
             })
             if index + 1 < len(routes):
-                routes[index + 1:] = _diversify_route_order(
-                    routes[index + 1:], avoid_provider=route.provider
+                remaining = routes[index + 1:]
+                same_model_alternates = [
+                    item for item in remaining
+                    if item[1].model.casefold() == route.model.casefold()
+                    and item[1].provider.casefold() != route.provider.casefold()
+                ]
+                other_routes = [item for item in remaining if item not in same_model_alternates]
+                routes[index + 1:] = (
+                    _diversify_route_order(same_model_alternates, avoid_provider=route.provider)
+                    + _diversify_route_order(other_routes, avoid_provider=route.provider)
                 )
                 next_id, next_route = routes[index + 1]
                 ORCHESTRATION_AUDIT.append({
@@ -1039,7 +1052,7 @@ def run_delegated_specialist(
         ]
         delegated_tokens = sum(reported_tokens)
         if delegated_tokens:
-            _record_route_result(route, success=True, tokens_used=delegated_tokens)
+            _record_route_tokens(route, delegated_tokens)
         synchronize_task_branch(control_plane, agent_id)
         after_agent_sha = current_head_sha()
         if after_agent_sha != before_agent_sha:
@@ -1248,7 +1261,7 @@ def _fallback_supervisor_routes():
             return selected
 
     """Return every executable tool route, preferring strong supervisor-fit profiles."""
-    routes = available_executable_model_routes()
+    routes = available_executable_model_routes(discover=False)
     if not routes:
         raise RuntimeError("No healthy credentialed tool-calling model routes are available for supervision.")
 
@@ -1525,8 +1538,16 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                 "error": reason[:1000],
             })
             if index + 1 < len(routes):
-                routes[index + 1:] = _diversify_route_order(
-                    routes[index + 1:], avoid_provider=route.provider
+                remaining = routes[index + 1:]
+                same_model_alternates = [
+                    item for item in remaining
+                    if item[1].model.casefold() == route.model.casefold()
+                    and item[1].provider.casefold() != route.provider.casefold()
+                ]
+                other_routes = [item for item in remaining if item not in same_model_alternates]
+                routes[index + 1:] = (
+                    _diversify_route_order(same_model_alternates, avoid_provider=route.provider)
+                    + _diversify_route_order(other_routes, avoid_provider=route.provider)
                 )
                 next_id, next_route = routes[index + 1]
                 ORCHESTRATION_AUDIT.append({
