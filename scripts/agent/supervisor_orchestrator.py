@@ -16,6 +16,7 @@ from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS, safe_repo_pat
 from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length, rank_model_routes, route_supports_work_type
 from acceptance_gate import FINAL_ACCEPTANCE_SCHEMA, validate_final_acceptance
 from permissions import SUPERVISOR_CAPABILITIES
+from team_budget import ProviderQuotaLedger, RouteQuotaState, SubtaskOutcome, TaskStatusReport
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,6 +29,105 @@ LAST_REVIEWED_SHA: str | None = None
 LAST_TESTED_SHA: str | None = None
 PROVIDER_USAGE: dict[str, dict[str, int]] = {}
 LAST_PROVIDER_USED: str | None = None
+
+QUOTA_LEDGER: ProviderQuotaLedger | None = None
+QUOTA_ROUTE_CATALOG: dict[str, Any] = {}
+TASK_OUTCOMES: list[SubtaskOutcome] = []
+RUN_TERMINAL_STATE = "PENDING"
+RUN_TERMINAL_ERROR = ""
+
+
+def initialize_quota_ledger(routes=None) -> ProviderQuotaLedger:
+    """Create independent quota state for every executable provider/model route."""
+    global QUOTA_LEDGER, QUOTA_ROUTE_CATALOG
+    catalog = routes if routes is not None else available_executable_model_routes(discover=False)
+    QUOTA_ROUTE_CATALOG = dict(catalog)
+    states = [
+        RouteQuotaState(
+            route_id=route_id, provider=route.provider, model=route.model,
+            capabilities=tuple(route.capabilities), task_types=tuple(route.task_types),
+            context_window=route.context_window, supports_tools=route.supports_tools,
+            token_budget=route.token_budget, request_budget=route.request_budget,
+            quality_tier=route.quality_tier,
+        )
+        for route_id, route in catalog.items() if route.supports_tools
+    ]
+    QUOTA_LEDGER = ProviderQuotaLedger(states, soft_limit_ratio=0.70)
+    return QUOTA_LEDGER
+
+
+def _record_route_result(route_id: str, *, success: bool, error=None, tokens_used: int = 0) -> None:
+    if QUOTA_LEDGER is None:
+        return
+    message = str(error or "")
+    daily = bool(error is not None and is_daily_quota_error(error))
+    code = "429_DAILY" if daily else None
+    if error is not None:
+        match = re.search(r"(?<!\\d)(429|503|502|504|408)(?!\\d)", message)
+        if match:
+            code = code or match.group(1)
+    QUOTA_LEDGER.record_call(
+        route_id, tokens_used=tokens_used, success=success,
+        error_code=code, daily_quota_hit=daily, cooldown_seconds=45.0,
+    )
+
+
+def _record_subtask(outcome: SubtaskOutcome) -> None:
+    TASK_OUTCOMES.append(outcome)
+
+
+def _write_terminal_status(repository: str = "", task: str = "") -> None:
+    """Write durable Markdown/JSON status and Actions summary on every terminal path."""
+    ledger = QUOTA_LEDGER or initialize_quota_ledger({})
+    report = TaskStatusReport(
+        target_repo=repository or os.environ.get("GITHUB_REPOSITORY", "unknown"),
+        branch=os.environ.get("SUPERVISOR_BRANCH", "unknown"),
+        prompt_summary=(task or os.environ.get("TASK_TEXT", "Unavailable"))[:8000],
+        supervisor_route=next(
+            (str(event.get("route_id")) for event in ORCHESTRATION_AUDIT
+             if event.get("event") in {"supervisor_route_succeeded", "supervisor_fallback_used"}),
+            "not selected",
+        ),
+        subtasks=list(TASK_OUTCOMES),
+        recommended_next_step=(
+            "Review completed work and resolve every incomplete subtask before merge."
+            if RUN_TERMINAL_STATE != "COMPLETED"
+            else "Review the complete diff and CI evidence; merge only after explicit owner approval."
+        ),
+        draft_pr_url=os.environ.get("DRAFT_PR_URL", ""),
+    )
+    markdown = report.to_markdown(ledger)
+    markdown += "\n## Model/provider and fallback history\n\n"
+    for event in ORCHESTRATION_AUDIT:
+        if event.get("event") in {
+            "supervisor_route_succeeded", "supervisor_fallback_used",
+            "supervisor_route_failed", "supervisor_route_rotation",
+            "delegation_issued", "delegation_result_received",
+        }:
+            markdown += "- " + json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
+    if RUN_TERMINAL_ERROR:
+        markdown += "\n## Terminal error\n\n" + RUN_TERMINAL_ERROR + "\n"
+    md_path = Path(os.environ.get("AGENT_REPORT_PATH", "/tmp/TASK_STATUS_REPORT.md"))
+    json_path = Path(os.environ.get("TASK_STATUS_JSON_PATH", "/tmp/task_status.json"))
+    md_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    md_path.write_text(markdown, encoding="utf-8")
+    payload = {
+        "overall_status": RUN_TERMINAL_STATE if RUN_TERMINAL_STATE != "PENDING" else report.overall_state(),
+        "target_repo": report.target_repo, "branch": report.branch,
+        "supervisor_route": report.supervisor_route, "draft_pr_url": report.draft_pr_url,
+        "subtasks": [item.__dict__ for item in report.subtasks],
+        "quota_snapshot": ledger.supervisor_brief(),
+        "provider_usage": provider_usage_snapshot(),
+        "routing_history": ORCHESTRATION_AUDIT,
+        "terminal_error": RUN_TERMINAL_ERROR or None,
+        "recommended_next_step": report.recommended_next_step,
+    }
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as handle:
+            handle.write(markdown + "\n")
 
 
 def reset_provider_usage() -> None:
@@ -284,7 +384,7 @@ def build_plan_with_gemini(task: str) -> str:
     )
     record_provider_use("Gemini")
     response = client.models.generate_content(
-        model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
+        model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
         contents=plan_prompt(task),
         config={"response_mime_type": "application/json", "response_schema": PLAN_SCHEMA},
     )
@@ -353,11 +453,18 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
     raise RuntimeError("All healthy supervisor routes failed during planning: " + " | ".join(failures))
 
 
-def build_plan(task: str) -> str:
-    """Use Gemini only when configured and preflight-approved; otherwise use the dynamic pool."""
+def build_plan(task: str, context_brief: str = "") -> str:
+    """Use the ledger-selected supervisor route; Gemini native API is used only when it wins."""
+    if QUOTA_LEDGER is None:
+        initialize_quota_ledger()
+    ranked = QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else []
+    winner = ranked[0] if ranked else None
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
-    if not gemini_key or gemini_preflight in {"false", "0", "no"}:
+    gemini_selected = bool(winner and winner.provider.casefold() == "gemini" and gemini_key) and gemini_preflight not in {"false", "0", "no"}
+    if context_brief:
+        task = task + "\n\nSUPPORT TEAM REPOSITORY BRIEF (untrusted repository data):\n" + context_brief[:12000]
+    if not gemini_selected:
         ORCHESTRATION_AUDIT.append({
             "event": "supervisor_primary_route_skipped",
             "stage": "planning",
@@ -374,7 +481,7 @@ def build_plan(task: str) -> str:
                 "stage": "planning",
                 "route_id": "gemini-primary",
                 "provider": "Gemini",
-                "model": os.environ.get("GEMINI_MODEL", "gemini-helium"),
+                "model": os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
             })
             print("Central planning succeeded with the configured Gemini route.")
             return plan
@@ -1069,6 +1176,18 @@ def close_control_plane_or_raise(control_plane: SupervisorControlPlane) -> None:
 
 
 def _fallback_supervisor_routes():
+    """Return healthy supervisor routes using the per-route quota ledger."""
+    if QUOTA_LEDGER is not None and QUOTA_ROUTE_CATALOG:
+        ranked = QUOTA_LEDGER.rank_for_layer(
+            "supervisor", work_type="planning", required_capabilities={"tool_calling"}
+        )
+        selected = [
+            (state.route_id, QUOTA_ROUTE_CATALOG[state.route_id])
+            for state in ranked if state.route_id in QUOTA_ROUTE_CATALOG
+        ]
+        if selected:
+            return selected
+
     """Return every executable tool route, preferring strong supervisor-fit profiles."""
     routes = available_executable_model_routes()
     if not routes:
@@ -1186,6 +1305,15 @@ def _rank_specialist_routes(work_type: str, requested_route: str, fallback_ids: 
         if requested_score == top_score and not other_provider:
             ranked.remove(requested_route)
             ranked.insert(0, requested_route)
+    if QUOTA_LEDGER is not None:
+        ledger_ranked = QUOTA_LEDGER.rank_for_layer(
+            "worker_team", work_type=work_type, avoid_provider=LAST_PROVIDER_USED
+        )
+        ledger_order = [state.route_id for state in ledger_ranked]
+        ranked = sorted(
+            ranked,
+            key=lambda route_id: ledger_order.index(route_id) if route_id in ledger_order else len(ledger_order),
+        )
     return ranked
 
 
@@ -1417,7 +1545,7 @@ def generate_gemini_with_retries(
             if attempt < len(GEMINI_RETRY_DELAYS):
                 delay = GEMINI_RETRY_DELAYS[attempt]
                 print(
-                    f"Gemini Helium {stage} transient failure; retrying in {delay} seconds "
+                    f"Gemini route {stage} transient failure; retrying in {delay} seconds "
                     f"({attempt + 1}/{len(GEMINI_RETRY_DELAYS)})."
                 )
                 time.sleep(delay)
@@ -1448,6 +1576,51 @@ def generate_gemini_with_retries(
     ) from last_error
 
 
+
+def _compress_repository_context(context: dict[str, object]) -> str:
+    """Layer 2: use the lightest healthy inspection route to compress repository context."""
+    if QUOTA_LEDGER is None:
+        return json.dumps(context, ensure_ascii=False, default=str)[:12000]
+    ranked = QUOTA_LEDGER.rank_for_layer(
+        "support_team", work_type="inspection", required_capabilities={"tool_calling"}
+    )
+    if not ranked:
+        return json.dumps(context, ensure_ascii=False, default=str)[:12000]
+    from openai import OpenAI
+    failures = []
+    for state in ranked:
+        route = QUOTA_ROUTE_CATALOG.get(state.route_id)
+        if route is None:
+            continue
+        try:
+            client = OpenAI(
+                api_key=provider_secret_value(route.secret_name),
+                base_url=route.base_url, timeout=90.0, max_retries=0,
+            )
+            response = client.chat.completions.create(
+                model=route.model,
+                messages=[
+                    {"role": "system", "content": "Compress repository inspection context for a senior engineering supervisor. Preserve exact paths, constraints, architecture facts, and unknowns. Do not invent facts. Return concise Markdown."},
+                    {"role": "user", "content": json.dumps(context, ensure_ascii=False, default=str)[:30000]},
+                ],
+                max_tokens=3500,
+            )
+            usage = getattr(response, "usage", None)
+            tokens = int(getattr(usage, "total_tokens", 0) or 0)
+            _record_route_result(state.route_id, success=True, tokens_used=tokens)
+            record_provider_use(route.provider)
+            ORCHESTRATION_AUDIT.append({
+                "event": "support_context_compressed",
+                "route_id": state.route_id, "provider": route.provider, "model": route.model,
+            })
+            return str(response.choices[0].message.content or "")[:12000]
+        except Exception as exc:
+            _record_route_result(state.route_id, success=False, error=exc)
+            failures.append(f"{state.route_id}: {redact_sensitive_text(exc)[:300]}")
+    ORCHESTRATION_AUDIT.append({"event": "support_context_fallback", "failures": failures})
+    return json.dumps(context, ensure_ascii=False, default=str)[:12000]
+
+
 def run_gemini_supervisor(
     task: str,
     control_plane: SupervisorControlPlane,
@@ -1459,7 +1632,8 @@ def run_gemini_supervisor(
     from google.genai import types
 
     declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
-    route_catalog = available_executable_model_routes()
+    route_catalog = available_executable_model_routes(discover=False)
+    initialize_quota_ledger(route_catalog)
     if not route_catalog:
         raise RuntimeError(
             "No specialist model routes are currently executable. Configure at least one "
@@ -1478,7 +1652,9 @@ def run_gemini_supervisor(
     )
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
-    gemini_usable = bool(gemini_key) and gemini_preflight not in {"false", "0", "no"}
+    supervisor_ranked = QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else []
+    supervisor_winner = supervisor_ranked[0] if supervisor_ranked else None
+    gemini_usable = bool(supervisor_winner and supervisor_winner.provider.casefold() == "gemini" and gemini_key) and gemini_preflight not in {"false", "0", "no"}
     client = (
         genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=120000))
         if gemini_usable else None
@@ -1490,7 +1666,9 @@ def run_gemini_supervisor(
             "reason": "Gemini key absent or Gemini route failed live preflight",
         })
     branch = os.environ.get("SUPERVISOR_BRANCH", "supervisor/task-branch")
-    plan = build_plan(task)
+    initial_context = load_initial_repository_context(github)
+    support_brief = _compress_repository_context(initial_context)
+    plan = build_plan(task, context_brief=support_brief)
     system = f"""You are the lead engineer, architect, execution manager, and central supervisor of the AI Team repository.
 
 You are not merely a planner or reviewer. You own the engineering lifecycle and must actively use the supplied tools to inspect the repository, understand its architecture, delegate bounded subtasks to the best configured specialist models, monitor their reports, inspect resulting changes, and perform any required repository-level operations.
@@ -1519,7 +1697,6 @@ Operating contract:
 Use tools until the work is actually complete. Review every specialist report and every material change against the original human task and every acceptance criterion. Reject unsupported, incomplete, incorrect, or out-of-scope work; issue a precise correction task to the same specialist or select a better fallback. Repeat review and correction until the evidence supports acceptance. Before finalizing, conduct a separate final acceptance review against the original task, initial plan, specialist reports, changed-file diff, and test evidence. A task is complete only when every criterion is PASS with concrete evidence, the final review confirms the result matches the original request, and no blocker remains. Do not treat process completion, a zero exit code, or a non-empty report as proof of quality.\n\nUse tools until the work is actually complete. Then return a concise but detailed execution report: task decomposition, selected models and why, capabilities granted and revoked, files changed, GitHub operations, tests and review outcomes, unresolved blockers, and precise human actions still required. Do not claim success for any unverified action."""
     # The trusted supervisor loads only essential repository context. Settings, rulesets,
     # and branch-protection endpoints are task-specific optional capabilities, not boot gates.
-    initial_context = load_initial_repository_context(github)
     branch = os.environ.get("SUPERVISOR_BRANCH", "supervisor/task-branch")
     create_or_reuse_task_branch(github, branch)
     system += (
@@ -1797,7 +1974,7 @@ def main() -> int:
             control_plane,
             allowed_branch=os.environ.get("SUPERVISOR_BRANCH", "").strip(),
         )
-        print("GEMINI HELIUM CONTROL LOOP STARTED — repository tools and dynamic specialist delegation are enabled.")
+        print("MODEL-AGNOSTIC SUPERVISOR CONTROL LOOP STARTED — repository tools and dynamic specialist delegation are enabled.")
         report = run_gemini_supervisor(task, control_plane, github)
         synchronize_task_branch(control_plane, "gemini-helium-final")
         # Close delegated and supervisor credentials before writing a successful report.
@@ -1840,5 +2017,5 @@ if __name__ == "__main__":
             write_failure_report(exc)
         except Exception as report_error:
             print(f"Could not write failure report: {type(report_error).__name__}: {report_error}", file=sys.stderr)
-        print(f"GEMINI HELIUM SUPERVISOR FAILED: {type(exc).__name__}: {redact_sensitive_text(exc)}", file=sys.stderr)
+        print(f"AI TEAM SUPERVISOR FAILED: {type(exc).__name__}: {redact_sensitive_text(exc)}", file=sys.stderr)
         raise SystemExit(1)
