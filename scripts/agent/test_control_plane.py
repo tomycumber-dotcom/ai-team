@@ -23,7 +23,7 @@ class FakeGitHubBroker:
             "expires_at": "later",
             "permissions": dict(SUPERVISOR_APP_PERMISSIONS),
             "repositories": repository_names,
-            "repository_scope_verified": True,
+            "repository_scope_verified": not getattr(self, "fail_repository_verification", False),
         }
 
     def verify_repository_access(self, token, repository):
@@ -106,7 +106,7 @@ class ControlPlaneTests(unittest.TestCase):
         fake.fail_repository_verification = True
         from_environment.return_value = fake
         plane = SupervisorControlPlane("owner/repo")
-        with self.assertRaisesRegex(RuntimeError, "repository verification failed"):
+        with self.assertRaisesRegex(PermissionError, "did not confirm the exact repository-scoped supervisor token"):
             plane.initialize()
         self.assertIn("root-token", fake.revoked)
         self.assertIsNone(plane.supervisor_token)
@@ -123,7 +123,7 @@ class ControlPlaneTests(unittest.TestCase):
         fake.fail_revocations.add("root-token")
         from_environment.return_value = fake
         plane = SupervisorControlPlane("owner/repo")
-        with self.assertRaisesRegex(RuntimeError, "repository verification failed"):
+        with self.assertRaisesRegex(PermissionError, "did not confirm the exact repository-scoped supervisor token"):
             plane.initialize()
         self.assertEqual(plane.supervisor_token, "root-token")
         self.assertIn(
