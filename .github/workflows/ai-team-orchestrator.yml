@@ -85,10 +85,13 @@ jobs:
           sys.path.insert(0, ".ai-team-engine/scripts/agent")
           from github_app import GitHubAppTokenBroker
           broker = GitHubAppTokenBroker.from_environment()
-          target_repository_id = broker.repository_id(os.environ["TARGET_REPO"])
+          target_repo = os.environ["TARGET_REPO"].strip()
+          owner, separator, repo_name = target_repo.partition("/")
+          if not separator or not owner or not repo_name or "/" in repo_name:
+              raise SystemExit("TARGET_REPO must use the exact owner/repository format.")
           issued = broker.mint_for_capabilities(
               {"repo.read", "repo.write", "pull_request.create"},
-              repository_ids=[target_repository_id],
+              repository_names=[repo_name],
           )
           token = issued["token"]
           print(f"::add-mask::{token}")

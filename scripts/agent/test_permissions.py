@@ -146,7 +146,7 @@ class GitHubAppScopeTests(unittest.TestCase):
             installation_id="456",
         )
         with patch.object(broker, "mint_installation_token", return_value={"token": "test"}) as mint:
-            broker.mint_for_capabilities({"repo.read", "pull_request.review"})
+            broker.mint_for_capabilities({"repo.read", "pull_request.review"}, repository_names=["repo"])
         self.assertEqual(
             mint.call_args.args[0],
             {"metadata": "read", "contents": "read", "pull_requests": "write"},
@@ -159,7 +159,7 @@ class GitHubAppScopeTests(unittest.TestCase):
             installation_id="456",
         )
         with patch.object(broker, "mint_installation_token", return_value={"token": "test"}) as mint:
-            broker.mint_for_capabilities({"repo.read", "checks.run"})
+            broker.mint_for_capabilities({"repo.read", "checks.run"}, repository_names=["repo"])
         self.assertEqual(
             mint.call_args.args[0],
             {"metadata": "read", "contents": "read"},
@@ -177,11 +177,12 @@ class GitHubAppScopeTests(unittest.TestCase):
             patch.object(broker, "_request", return_value={
                 "token": "under-scoped-token",
                 "permissions": {"metadata": "read"},
+                "repositories": [{"id": 1, "name": "repo"}],
             }),
             patch.object(broker, "revoke_installation_token") as revoke,
         ):
             with self.assertRaisesRegex(RuntimeError, "unexpected permission scope"):
-                broker.mint_installation_token({"contents": "write", "metadata": "read"})
+                broker.mint_installation_token({"contents": "write", "metadata": "read"}, repository_ids=[1])
         revoke.assert_called_once_with("under-scoped-token")
 
     def test_supervisor_token_uses_installed_permissions_without_re_requesting_them(self) -> None:
@@ -197,11 +198,12 @@ class GitHubAppScopeTests(unittest.TestCase):
             patch.object(broker, "_request", return_value={
                 "token": "root",
                 "permissions": dict(SUPERVISOR_APP_PERMISSIONS),
+                "repositories": [{"id": 1, "name": "repo"}],
             }) as request,
         ):
-            result = broker.mint_supervisor_token()
+            result = broker.mint_supervisor_token(repository_ids=[1])
         self.assertEqual(result["token"], "root")
-        self.assertEqual(request.call_args.args, ("POST", "/app/installations/456/access_tokens", "app-jwt", None))
+        self.assertEqual(request.call_args.args, ("POST", "/app/installations/456/access_tokens", "app-jwt", {"repository_ids": [1]}))
 
     def test_supervisor_token_accepts_the_owner_installed_permission_scope(self) -> None:
         broker = GitHubAppTokenBroker(
@@ -216,12 +218,13 @@ class GitHubAppScopeTests(unittest.TestCase):
             patch.object(broker, "_request", return_value={
                 "token": "root",
                 "permissions": installed,
+                "repositories": [{"id": 1, "name": "repo"}],
             }) as request,
         ):
-            result = broker.mint_supervisor_token()
+            result = broker.mint_supervisor_token(repository_ids=[1])
         self.assertEqual(result["token"], "root")
         self.assertEqual(result["permissions"], installed)
-        self.assertEqual(request.call_args.args, ("POST", "/app/installations/456/access_tokens", "app-jwt", None))
+        self.assertEqual(request.call_args.args, ("POST", "/app/installations/456/access_tokens", "app-jwt", {"repository_ids": [1]}))
 
 
 if __name__ == "__main__":
