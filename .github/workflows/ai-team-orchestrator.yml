@@ -268,6 +268,7 @@ jobs:
           TARGET_REPO: ${{ env.TARGET_REPO }}
           BASE_BRANCH: ${{ inputs.base_branch || 'main' }}
           REPORT_PATH: ${{ runner.temp }}/TASK_STATUS_REPORT.md
+          PR_BODY_PATH: ${{ runner.temp }}/DRAFT_PR_BODY.md
         run: |
           set -euo pipefail
           BRANCH="${SUPERVISOR_BRANCH:-}"
@@ -310,13 +311,42 @@ jobs:
           unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
 
           export GH_TOKEN="$TARGET_TOKEN"
+          python - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path("../.ai-team-engine/scripts/agent").resolve()))
+          from team_budget import compact_pull_request_body
+
+          report_path = Path(os.environ["REPORT_PATH"])
+          body_path = Path(os.environ["PR_BODY_PATH"])
+          source = report_path.read_text(encoding="utf-8") if report_path.is_file() else (
+              "# AI Team task run\\n\\nThe execution report was unavailable; inspect the workflow logs."
+          )
+          run_url = (
+              f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/"
+              f"{os.environ['TARGET_REPO']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          )
+          artifact_name = f"ai-team-status-report-{os.environ['GITHUB_RUN_ID']}"
+          note = (
+              f"Full, unabridged `TASK_STATUS_REPORT.md` is uploaded in the workflow Artifacts "
+              f"as `{artifact_name}`. Run: {run_url}"
+          )
+          compacted = compact_pull_request_body(source, max_chars=50000, artifact_note=note)
+          if len(compacted) > 50000:
+              raise SystemExit("Internal error: compacted Draft PR body exceeded 50,000 characters.")
+          body_path.write_text(compacted, encoding="utf-8")
+          print(f"Draft PR body prepared: {len(compacted)} characters (limit 50000).")
+          PY
+
           PR_URL="$(gh pr create \
             --repo "$TARGET_REPO" \
             --head "$BRANCH" \
             --base "$BASE_BRANCH" \
             --draft \
             --title "AI Team task run ${GITHUB_RUN_NUMBER}" \
-            --body-file "$REPORT_PATH")"
+            --body-file "$PR_BODY_PATH")"
           echo "Draft PR created: $PR_URL"
 
       - name: Revoke target checkout token

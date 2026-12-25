@@ -19,11 +19,12 @@ from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS, safe_repo_pat
 from config import ROUTES, available_executable_model_routes, available_model_routes, provider_secret_value, validate_task_length, rank_model_routes, route_supports_work_type
 from acceptance_gate import FINAL_ACCEPTANCE_SCHEMA, validate_final_acceptance
 from permissions import SUPERVISOR_CAPABILITIES
-from team_budget import (ProviderQuotaLedger, RouteQuotaState, SubtaskOutcome, TaskStatusReport, load_provider_health_cache, save_provider_health_cache, expire_quarantines, save_repo_map_cache, load_repo_map_cache, repo_map_cache_path)
+from team_budget import (ProviderQuotaLedger, RouteQuotaState, SubtaskOutcome, TaskStatusReport, load_provider_health_cache, save_provider_health_cache, expire_quarantines, save_repo_map_cache, load_repo_map_cache, repo_map_cache_path, classify_permanent_route_error)
 
 
 ROOT = Path(__file__).resolve().parents[2]
 MAX_PLAN_CHARS = 20000
+MAX_DEAD_ROUTE_HOPS_PER_ROUND = 4
 ORCHESTRATION_AUDIT: list[dict[str, object]] = []
 DELEGATION_COUNT = 0
 DELEGATED_WORK_TYPES: list[str] = []
@@ -187,7 +188,8 @@ def _record_route_result(route_id: str, *, success: bool, error=None, tokens_use
         return
     message = str(error or "")
     daily = bool(error is not None and is_daily_quota_error(error))
-    code = "429_DAILY" if daily else None
+    permanent_code = classify_permanent_route_error(error) if error is not None else ""
+    code = permanent_code or ("429_DAILY" if daily else None)
     if error is not None:
         match = re.search(r"(?<!\d)(429|503|502|504|408)(?!\d)", message)
         if match:
@@ -195,11 +197,17 @@ def _record_route_result(route_id: str, *, success: bool, error=None, tokens_use
     QUOTA_LEDGER.record_call(
         route_id, tokens_used=tokens_used, success=success,
         error_code=code, daily_quota_hit=daily,
-        transient_failure=bool(error is not None and is_transient_provider_error(error)),
+        transient_failure=bool(error is not None and not permanent_code and is_transient_provider_error(error)),
         cooldown_seconds=45.0,
         latency_ms=latency_ms,
         json_error=bool(error is not None and ("json" in message.casefold() or "decode" in message.casefold())),
     )
+    if permanent_code:
+        ORCHESTRATION_AUDIT.append({
+            "event": "model_route_permanently_quarantined",
+            "route_id": route_id,
+            "reason": permanent_code,
+        })
 
 
 def _record_route_tokens(route_id: str, tokens_used: int) -> None:
@@ -738,8 +746,11 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
     from openai import OpenAI
 
     failures: list[str] = []
+    dead_route_hops = 0
     routes = _fallback_supervisor_routes(include_lazy=True)
     for index, (route_id, route) in enumerate(routes):
+        if QUOTA_LEDGER is not None and route_id in QUOTA_LEDGER.routes and not QUOTA_LEDGER.can_start_request(route_id):
+            continue
         try:
             client = OpenAI(
                 api_key=provider_secret_value(route.secret_name),
@@ -784,6 +795,16 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
                 "model": route.model,
                 "error": reason[:1000],
             })
+            if classify_permanent_route_error(exc):
+                dead_route_hops += 1
+                if dead_route_hops >= MAX_DEAD_ROUTE_HOPS_PER_ROUND:
+                    ORCHESTRATION_AUDIT.append({
+                        "event": "dead_route_hop_limit_reached",
+                        "stage": "planning",
+                        "limit": MAX_DEAD_ROUTE_HOPS_PER_ROUND,
+                        "reason": "Further permanently unavailable routes were skipped for this round.",
+                    })
+                    break
             if index + 1 < len(routes):
                 remaining = routes[index + 1:]
                 if is_provider_auth_or_billing_error(exc):
@@ -1306,8 +1327,12 @@ def run_delegated_specialist(
         print(f"DELEGATION STARTED — agent={agent_id}, role={role}, work_type={work_type}, primary={selected_route.provider}/{selected_route.model}, capabilities={sorted(capabilities)}")
         result = None
         route_failures: list[str] = []
+        dead_route_hops = 0
         selected_attempt_latency_ms: float | None = None
         for attempt_index, candidate_id in enumerate(candidate_ids):
+            if QUOTA_LEDGER is not None and candidate_id in QUOTA_LEDGER.routes and not QUOTA_LEDGER.can_start_request(candidate_id):
+                route_failures.append(f"{candidate_id}: skipped because route is quarantined or unavailable")
+                continue
             attempt_route = available_routes[candidate_id]
             route_key_value = provider_secret_value(attempt_route.secret_name)
             if not route_key_value:
@@ -1397,6 +1422,17 @@ def run_delegated_specialist(
                 })
                 before_agent_sha = rollback_sha
             print(f"MODEL FALLBACK — {candidate_id} failed: {route_failures[-1]}")
+            if classify_permanent_route_error(errors or output):
+                dead_route_hops += 1
+                if dead_route_hops >= MAX_DEAD_ROUTE_HOPS_PER_ROUND:
+                    ORCHESTRATION_AUDIT.append({
+                        "event": "dead_route_hop_limit_reached",
+                        "stage": "specialist",
+                        "agent_id": agent_id,
+                        "limit": MAX_DEAD_ROUTE_HOPS_PER_ROUND,
+                        "reason": "Further permanently unavailable routes were skipped for this round.",
+                    })
+                    break
         if result is None:
             raise RuntimeError("All selected model routes failed: " + " | ".join(route_failures))
         output = (result.stdout or "")[-12000:]
@@ -1870,7 +1906,10 @@ def _fallback_supervisor_routes(*, include_lazy: bool = False):
             if (
                 state.tokens_used >= state.token_budget
                 or state.requests_used >= state.request_budget
-                or state.quarantined
+                or (
+                    state.quarantined
+                    and not state.quarantine_reason.startswith("Permanent unavailable:")
+                )
                 or state.cooldown_until > time.time()
             ):
                 SUPERVISOR_FAILED_PROVIDERS.add(state.provider.casefold())
