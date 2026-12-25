@@ -97,7 +97,7 @@ class PhaseSevenRoutingTests(unittest.TestCase):
         good_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
             create=Mock(return_value=SimpleNamespace(choices=[
                 SimpleNamespace(message=SimpleNamespace(
-                    content="Plan follows:\n\`\`\`json\n" + json.dumps(valid_plan) + "\n\`\`\`\n"
+                    content="Plan follows:\n" + chr(96) * 3 + "json\n" + json.dumps(valid_plan) + "\n" + chr(96) * 3 + "\n"
                 ))
             ]))
         )))
