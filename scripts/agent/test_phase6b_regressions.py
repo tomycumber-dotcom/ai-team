@@ -247,7 +247,7 @@ class Phase6BClassifierCacheAndRankingTests(unittest.TestCase):
         self.assertFalse(audio_route.supports_tools)
         self.assertFalse(smoke_test.route_is_preflight_eligible(audio_route))
 
-    def test_repo_map_cache_isolated_by_base_branch):
+    def test_repo_map_cache_isolated_by_base_branch(self):
         with tempfile.TemporaryDirectory() as directory:
             main_path = repo_map_cache_path(directory, target_repo="owner/repo", base_branch="main", commit_sha="e" * 40)
             release_path = repo_map_cache_path(directory, target_repo="owner/repo", base_branch="release", commit_sha="e" * 40)
