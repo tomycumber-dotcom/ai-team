@@ -410,11 +410,11 @@ class TaskStatusReport:
 def classify_permanent_route_error(error: object) -> str:
     """Return a stable code for model IDs/endpoints that cannot work with this API."""
     message = str(error or "").casefold()
-    if re.search(r"(?<!\\d)410(?!\\d)", message) or "end of life" in message or "end-of-life" in message:
+    if re.search(r"(?<!\d)410(?!\d)", message) or "end of life" in message or "end-of-life" in message:
         return "HTTP_410_EOL"
-    if re.search(r"(?<!\\d)404(?!\\d)", message) and ("model" in message or "not found" in message):
+    if re.search(r"(?<!\d)404(?!\d)", message) and ("model" in message or "not found" in message):
         return "HTTP_404_MODEL_NOT_FOUND"
-    if re.search(r"(?<!\\d)400(?!\\d)", message) and "bidigeneratecontent" in message:
+    if re.search(r"(?<!\d)400(?!\d)", message) and "bidigeneratecontent" in message:
         return "HTTP_400_WEBSOCKET_ONLY"
     return ""
 
