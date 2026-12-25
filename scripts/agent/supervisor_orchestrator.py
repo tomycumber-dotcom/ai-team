@@ -2019,7 +2019,7 @@ def _rank_specialist_routes(work_type: str, requested_route: str, fallback_ids: 
 def _strip_json_fence(raw: str) -> str:
     """Extract one JSON object from plain output, a Markdown fence, or surrounding prose."""
     value = (raw or "").strip()
-    match = re.search(r"\`\`\`(?:json)?\s*(.*?)\s*\`\`\`", value, flags=re.IGNORECASE | re.DOTALL)
+    match = re.search(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", value, flags=re.IGNORECASE | re.DOTALL)
     if match:
         value = match.group(1).strip()
     if value.startswith("{") and value.endswith("}"):
