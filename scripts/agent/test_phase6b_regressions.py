@@ -149,25 +149,36 @@ class Phase6BQuotaAccountingTests(unittest.TestCase):
         for detail, daily in (("503 service unavailable", False), ("429 daily quota exceeded", True)):
             with self.subTest(detail=detail):
                 route_id = "gemini:control"
+                state = RouteQuotaState(
+                    route_id, "Gemini", "gemini-control",
+                    capabilities=("tool_calling",), task_types=("planning",),
+                )
+                ledger = ProviderQuotaLedger([state])
                 supervisor.QUOTA_ROUTE_CATALOG = {
                     route_id: SimpleNamespace(provider="Gemini", model="gemini-control")
                 }
                 client = SimpleNamespace(
                     models=SimpleNamespace(generate_content=unittest.mock.Mock(side_effect=RuntimeError(detail)))
                 )
-                with patch.object(supervisor, "QUOTA_LEDGER", None), \
+                with patch.object(supervisor, "QUOTA_LEDGER", ledger), \
                      patch.object(supervisor, "GEMINI_RETRY_DELAYS", ()), \
                      patch.object(supervisor, "MAX_GEMINI_429_RETRIES", 0), \
                      patch.object(supervisor, "is_transient_provider_error", return_value=True), \
                      patch.object(supervisor, "is_daily_quota_error", return_value=daily), \
                      patch.object(supervisor, "short_retry_delay_seconds", return_value=None), \
                      patch.object(supervisor, "_fallback_supervisor_routes", return_value=[]), \
-                     patch.object(supervisor, "_generate_with_openai_fallback", return_value=SimpleNamespace()), \
-                     patch.object(supervisor, "_record_route_result") as record:
+                     patch.object(supervisor, "_generate_with_openai_fallback", return_value=SimpleNamespace()):
                     supervisor.generate_gemini_with_retries(
                         client, model="gemini-control", contents="x", config={}, stage="supervisor control loop"
                     )
-                record.assert_called_once_with(route_id, success=False, error=unittest.mock.ANY)
+                recorded = ledger.routes[route_id]
+                self.assertEqual(recorded.requests_used, 1)
+                self.assertEqual(recorded.attempts, 1)
+                if daily:
+                    self.assertTrue(recorded.quarantined)
+                    self.assertEqual(recorded.quarantine_reason, "Daily quota exhausted")
+                else:
+                    self.assertEqual(recorded.transient_failures, 1)
 
     def test_run_agent_fallback_failure_and_success_are_reported_once_each(self):
         first = ModelRoute("primary", "ProviderA", "https://a.invalid", "model-a", "A_API_KEY")
