@@ -1069,6 +1069,53 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 )
 
 
+    def test_minimal_preflight_keeps_other_providers_as_lazy_control_loop_candidates(self):
+        preflight = replace(orchestrator.ROUTES["planner"], provider="ProviderA", model="preflight")
+        lazy_b = replace(orchestrator.ROUTES["planner"], provider="ProviderB", model="backup-b")
+        lazy_c = replace(orchestrator.ROUTES["planner"], provider="ProviderC", model="backup-c")
+        orchestrator.initialize_quota_ledger(
+            {"preflight": preflight, "lazy-b": lazy_b, "lazy-c": lazy_c},
+            preflight_route_ids={"preflight"},
+        )
+        normal_pool = orchestrator._fallback_supervisor_routes()
+        lazy_pool = orchestrator._fallback_supervisor_routes(include_lazy=True)
+        self.assertEqual([route_id for route_id, _ in normal_pool], ["preflight"])
+        self.assertEqual({route_id for route_id, _ in lazy_pool}, {"preflight", "lazy-b", "lazy-c"})
+
+    def test_exhausted_route_is_not_reintroduced_when_ledger_ranking_is_empty(self):
+        exhausted = replace(orchestrator.ROUTES["planner"], provider="ProviderA", model="exhausted", token_budget=60000)
+        ledger = orchestrator.initialize_quota_ledger(
+            {"only-route": exhausted},
+            preflight_route_ids={"only-route"},
+        )
+        ledger.routes["only-route"].tokens_used = 218678
+        with (
+            patch("openai.OpenAI") as openai_client,
+            self.assertRaisesRegex(RuntimeError, "budget_exhausted_no_backup_route"),
+        ):
+            orchestrator._generate_with_openai_fallback(
+                [types.Content(role="user", parts=[types.Part.from_text(text="continue")])],
+                {},
+                "supervisor control loop",
+            )
+        openai_client.assert_not_called()
+        self.assertGreater(ledger.routes["only-route"].tokens_used, ledger.routes["only-route"].token_budget)
+
+    def test_history_compaction_bounds_native_genai_context_and_keeps_summary(self):
+        history = [
+            types.Content(role="user", parts=[types.Part.from_text(text="P" * 40000)]),
+            *[
+                types.Content(role="model", parts=[types.Part.from_text(text=f"Round {index} " + ("detail " * 100))])
+                for index in range(12)
+            ],
+        ]
+        compacted = orchestrator.compact_history_tool_results(history, types, keep_recent=8)
+        self.assertGreaterEqual(compacted, 2)
+        self.assertEqual(len(history), 10)
+        self.assertLessEqual(len(history[0].parts[0].text), 32000)
+        self.assertIn("COMPACTED PRIOR EXECUTION HISTORY", history[1].parts[0].text)
+        self.assertIn("Round 11", history[-1].parts[0].text)
+
     def test_budget_gate_prevents_request_that_would_exceed_route_cap(self):
         route_a = replace(orchestrator.ROUTES["planner"], provider="ProviderA", model="large-context", token_budget=60000)
         route_b = replace(orchestrator.ROUTES["planner"], provider="ProviderB", model="backup", token_budget=60000)
@@ -1169,6 +1216,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
                     "GITHUB_REPOSITORY": "owner/repo",
                     "SUPERVISOR_BRANCH": "feature/test",
                     "TASK_TEXT": "offline report regression",
+                    "AI_TEAM_CACHE_DIR": str(Path(directory) / "cache"),
                 }, clear=False):
                     orchestrator._write_terminal_status("owner/repo", "offline report regression")
                 markdown = md.read_text(encoding="utf-8")
