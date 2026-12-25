@@ -151,7 +151,8 @@ def _route_from_record(route_id: str, record: dict[str, Any]) -> ModelRoute:
 
 def _split_model_list(raw: str, variable_name: str) -> list[str]:
     """Parse a comma/newline-separated Actions variable while preserving model IDs."""
-    values = [item.strip() for item in re.split(r"[,;\r\n]+", raw) if item.strip()]
+    invisible = str.maketrans("", "", "\u200b\u200c\u200d\ufeff")
+    values = [item.translate(invisible).strip() for item in re.split(r"[,;\r\n]+", raw) if item.translate(invisible).strip()]
     unique = list(dict.fromkeys(values))
     if len(unique) != len(values):
         logging.warning("%s contains duplicate model IDs; duplicates were removed in order.", variable_name)
