@@ -1941,7 +1941,7 @@ Return only the required structured decision. Every plan criterion must be liste
 """
             acceptance_response = generate_gemini_with_retries(
                 client,
-                model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
+                model=_selected_gemini_model(),
                 contents=[types.Content(role="user", parts=[types.Part.from_text(text=acceptance_prompt)])],
                 config={
                     "response_mime_type": "application/json",
