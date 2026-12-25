@@ -1551,18 +1551,17 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
             for path in file_paths
             for index in range(1, len(path.split("/")))
         })
-        try:
-            save_repo_map_cache(
-                cache_path or repo_map_cache_path(
-                    cache_dir, target_repo=target_repo, base_branch=base_branch, commit_sha=commit_sha
-                ),
-                target_repo=target_repo,
-                commit_sha=commit_sha,
-                base_branch=base_branch,
-                summary={"directories": directories, "files": sorted(set(file_paths))},
-            )
-        except (OSError, ValueError, TypeError) as exc:
-            print(f"Repository map cache save skipped: {type(exc).__name__}: {exc}")
+        if cache_path is not None:
+            try:
+                save_repo_map_cache(
+                    cache_path,
+                    target_repo=target_repo,
+                    commit_sha=commit_sha,
+                    base_branch=base_branch,
+                    summary={"directories": directories, "files": sorted(set(file_paths))},
+                )
+            except (OSError, ValueError, TypeError) as exc:
+                print(f"Repository map cache save skipped: {type(exc).__name__}: {exc}")
     guidance_files: dict[str, str] = {}
     for guidance_path in ("AGENTS.md", ".ai/TEAM_RULES.md", "README.md", "docs/agent-setup.md"):
         try:
