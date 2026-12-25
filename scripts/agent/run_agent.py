@@ -963,7 +963,7 @@ def main() -> int:
     if specialist_mode:
         read_only_capabilities = frozenset({"repo.discover", "repo.read", "checks.read", "pull_request.read", "issues.read", "discussions.read", "workflow.read", "repository.settings.read", "collaborators.read", "releases.read", "deployments.read", "environments.read", "pages.read", "statuses.read", "projects.read", "secret_scanning.read", "code_scanning.read", "dependabot.read", "actions.secrets.read"})
         granted = ACTIVE_GRANT.capabilities if ACTIVE_GRANT else frozenset()
-        READ_ONLY_TASK = bool(granted) and granted.issubset(read_only_capabilities)
+        READ_ONLY_TASK = granted.issubset(read_only_capabilities)
 
     if specialist_mode:
         print(
