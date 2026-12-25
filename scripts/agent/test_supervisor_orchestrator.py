@@ -15,9 +15,71 @@ import supervisor_orchestrator as orchestrator
 from google.genai import types
 from github_tools import TOOL_DECLARATIONS
 from team_budget import RouteQuotaState, SubtaskOutcome, ProviderQuotaLedger
+from github_app import GitHubAppTokenBroker, SUPERVISOR_APP_PERMISSIONS
 
 
 class SupervisorAuthorityTests(unittest.TestCase):
+    def test_orchestrator_initialization_uses_scoped_installation_token_for_repo_get(self):
+        app_jwt = "header.payload.signature"
+        installation_token = "ghs_repository_scoped_token"
+        broker = GitHubAppTokenBroker(
+            app_id="123456",
+            private_key="-----BEGIN PRIVATE KEY-----\\nexample\\n-----END PRIVATE KEY-----",
+            installation_id="987654",
+        )
+        requests = []
+
+        def guarded_request(method, path, token, payload=None):
+            requests.append((method, path, token, payload))
+            if path.startswith("/repos/"):
+                if token == app_jwt or str(token).count(".") == 2:
+                    raise AssertionError("App JWT must never be sent to a /repos endpoint")
+                self.assertEqual(token, installation_token)
+                raise AssertionError("Orchestrator bootstrap must rely on the confirmed token scope, not GET /repos")
+            if path == "/app/installations/987654":
+                self.assertEqual(token, app_jwt)
+                return {"permissions": dict(SUPERVISOR_APP_PERMISSIONS)}
+            if path == "/app/installations/987654/access_tokens":
+                self.assertEqual(token, app_jwt)
+                self.assertEqual((payload or {}).get("repositories"), ["repo"])
+                return {
+                    "token": installation_token,
+                    "permissions": dict(SUPERVISOR_APP_PERMISSIONS),
+                    "repositories": [{"id": 42, "name": "repo", "full_name": "owner/repo"}],
+                }
+            if path == "/installation/token":
+                self.assertEqual(token, installation_token)
+                return {}
+            raise AssertionError(f"Unexpected mocked GitHub endpoint: {method} {path}")
+
+        with (
+            patch.object(broker, "_app_jwt", return_value=app_jwt),
+            patch.object(broker, "_request", side_effect=guarded_request),
+            patch.dict(os.environ, {
+                "PERMISSION_SIGNING_KEY": "test-control-plane-signing-key-123456",
+                "TASK_TEXT": "Offline initialization regression test",
+                "GITHUB_REPOSITORY": "owner/repo",
+                "SUPERVISOR_BRANCH": "ai-team/test-init",
+                "AGENT_REPORT_PATH": str(Path(tempfile.gettempdir()) / f"ai-team-init-{os.getpid()}-{id(self)}.md"),
+            }, clear=True),
+            patch("control_plane.GitHubAppTokenBroker.from_environment", return_value=broker),
+            patch.object(orchestrator, "run_gemini_supervisor", return_value="offline mocked report"),
+            patch.object(orchestrator, "synchronize_task_branch"),
+            patch.object(orchestrator, "repository_changed_files", return_value=[]),
+        ):
+            self.assertEqual(orchestrator._main_impl(), 0)
+
+        repo_requests = [item for item in requests if item[1].startswith("/repos/")]
+        self.assertEqual(repo_requests, [], "Initialization must not issue a /repos request")
+        mint_requests = [item for item in requests if item[1] == "/app/installations/987654/access_tokens"]
+        self.assertEqual(len(mint_requests), 1)
+        self.assertEqual(mint_requests[0][3]["repositories"], ["repo"])
+        source = inspect.getsource(orchestrator)
+        self.assertNotIn("_app_jwt(", source)
+        workflow = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ai-team-orchestrator.yml").read_text(encoding="utf-8")
+        self.assertNotIn("_app_jwt(", workflow)
+        self.assertIn("repository_names=[repo_name]", workflow)
+
     def setUp(self):
         orchestrator.reset_provider_usage()
         # Each test starts with an isolated route ledger; no test may inherit

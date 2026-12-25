@@ -65,17 +65,29 @@ class SupervisorControlPlane:
         issued = self.github.mint_supervisor_token(repository_names=[repository_name])
         self.supervisor_token = issued["token"]
         effective = issued.get("permissions") or {}
+        scope_verified = (
+            issued.get("repository_scope_verified") is True
+            and issued.get("repositories") == [repository_name]
+        )
+        if not scope_verified:
+            failure = PermissionError(
+                "GitHub App did not confirm the exact repository-scoped supervisor token."
+            )
+            self._revoke_failed_initialization_token(failure)
+            raise failure
         if not effective:
             failure = PermissionError("GitHub App returned no effective installation permissions.")
             self._revoke_failed_initialization_token(failure)
             raise failure
-        try:
-            self.repository_access = self.github.verify_repository_access(
-                self.supervisor_token, self.repository
-            )
-        except Exception as failure:
-            self._revoke_failed_initialization_token(failure)
-            raise
+        # mint_supervisor_token has already validated GitHub's returned repository
+        # restriction. Avoid an additional bootstrap GET /repos request entirely.
+        self.repository_access = {
+            "repository": self.repository,
+            "access_verified": True,
+            "repository_scope_verified": True,
+            "default_branch": None,
+            "visibility": None,
+        }
         return {
             **self.repository_access,
             "token_expires_at": issued.get("expires_at"),

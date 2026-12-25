@@ -135,11 +135,21 @@ class GitHubAppTokenBroker:
         except Exception as exc:
             raise GitHubAppError("Unable to authenticate the GitHub App: verify SUPERVISOR_APP_ID and the SUPERVISOR_APP_PRIVATE_KEY format and key validity. Secret values are not displayed.") from exc
 
+    @staticmethod
+    def _require_installation_token(token: str, *, operation: str) -> str:
+        """Reject App JWTs before any repository-scoped API operation."""
+        if not isinstance(token, str) or not token.strip() or token.count(".") == 2:
+            raise GitHubAppError(
+                f"{operation} requires a repository-scoped installation token; "
+                "App JWTs cannot authenticate repository endpoints."
+            )
+        return token
+
     def _request(self, method: str, path: str, token: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        # GitHub App JWTs authenticate only App-level endpoints. Repository endpoints
-        # require an installation token (or another repository-scoped credential).
-        if path.startswith("/repos/") and str(token).count(".") == 2:
-            raise GitHubAppError("App JWT authentication is not valid for /repos/{owner}/{repo}; obtain a repository-scoped installation token first.")
+        # Never permit an App JWT on a repository endpoint. Installation tokens are
+        # opaque credentials; App JWTs are reserved for /app/* token-minting endpoints.
+        if path.startswith("/repos/"):
+            self._require_installation_token(token, operation=f"{method.upper()} {path}")
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         request = urllib.request.Request(
             self.api_base + path,
@@ -232,6 +242,9 @@ class GitHubAppTokenBroker:
         token = result.get("token")
         if not token:
             raise GitHubAppError("GitHub did not return an installation token.")
+        # Fail closed if the API response is malformed or unexpectedly contains
+        # an App JWT rather than an installation token.
+        self._require_installation_token(token, operation="Installation-token issuance")
         effective = result.get("permissions") or {}
         if repository_ids is not None or repository_names is not None:
             returned = result.get("repositories") or []
@@ -258,12 +271,14 @@ class GitHubAppTokenBroker:
             "permissions": effective,
             "repository_ids": repository_ids,
             "repositories": repository_names,
+            "repository_scope_verified": True,
         }
 
     def repository_id(self, repository: str, installation_token: str) -> int:
         """Resolve a repository ID using an already repository-scoped installation token."""
-        if not installation_token or installation_token.count(".") == 2:
-            raise GitHubAppError("repository_id requires an installation token; App JWTs cannot authenticate repository endpoints.")
+        installation_token = self._require_installation_token(
+            installation_token, operation="repository_id"
+        )
         result = self._request("GET", f"/repos/{repository}", installation_token)
         if str(result.get("full_name", "")).casefold() != repository.casefold() or not isinstance(result.get("id"), int):
             raise GitHubAppError("GitHub repository metadata did not verify the requested target.")
@@ -293,6 +308,7 @@ class GitHubAppTokenBroker:
         token = result.get("token")
         if not token:
             raise GitHubAppError("GitHub did not return a supervisor installation token.")
+        self._require_installation_token(token, operation="Supervisor installation-token issuance")
         if repository_ids is not None or repository_names is not None:
             returned = result.get("repositories") or []
             returned_ids = {int(item.get("id")) for item in returned if isinstance(item, dict) and item.get("id") is not None}
@@ -319,6 +335,7 @@ class GitHubAppTokenBroker:
             "permissions": effective,
             "repository_ids": repository_ids,
             "repositories": repository_names,
+            "repository_scope_verified": True,
         }
 
     def mint_for_capabilities(
