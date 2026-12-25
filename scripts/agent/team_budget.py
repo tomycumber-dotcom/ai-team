@@ -84,6 +84,8 @@ class ProviderQuotaLedger:
         self.routes: dict[str, RouteQuotaState] = {r.route_id: r for r in routes}
         self.soft_limit_ratio = soft_limit_ratio
         self.last_provider: str | None = None
+        self.last_route_id: str | None = None
+        self.last_model: str | None = None
         self.provider_calls: dict[str, int] = {}
 
     def record_call(
@@ -186,6 +188,7 @@ class ProviderQuotaLedger:
             return (
                 over_soft,
                 avoid_hit,
+                same_model_other_provider,
                 -wt_match,
                 -cap_hits,
                 -r.quality_tier,
