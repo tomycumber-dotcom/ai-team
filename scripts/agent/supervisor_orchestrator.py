@@ -44,6 +44,72 @@ RUN_TERMINAL_ERROR = ""
 RUN_TASK_FINGERPRINT = ""
 RUN_BASE_SHA = ""
 RUN_TARGET_REPO = ""
+CURRENT_TASK_COMPLEXITY = "medium"
+
+
+def classify_task_complexity(task: str, likely_files=None) -> tuple[str, str]:
+    """Classify task complexity deterministically; this function never calls a model."""
+    text = str(task or "").casefold()
+    paths = set(re.findall(r"(?:[\\w.-]+/)+[\\w.-]+\\.[a-z0-9]{1,8}", text))
+    if isinstance(likely_files, (list, tuple, set)):
+        paths.update(str(item) for item in likely_files if isinstance(item, str) and "/" in item)
+    complex_terms = (
+        "architecture", "architectural", "security", "migration", "migrate",
+        "refactor", "restructure", "multi-file", "multiple files", "cross-cutting",
+        "cryptograph", "authentication", "authorization", "permissions",
+        "infrastructure", "concurrency", "orchestration",
+    )
+    if len(paths) >= 4:
+        return "complex", f"{len(paths)} distinct file paths indicate a multi-file change"
+    matched = [term for term in complex_terms if term in text]
+    if matched:
+        return "complex", "high-risk or architectural signal(s): " + ", ".join(matched[:5])
+    if len(paths) >= 2 or any(term in text for term in ("bug", "fallback", "integration", "workflow", "test suite", "several")):
+        return "medium", "multiple-file, integration, debugging, or test-work signal"
+    if any(term in text for term in ("create a file", "add a file", "new file", "simple function", "small function", "documentation", "typo", "rename")):
+        return "simple", "bounded single-file or documentation task signal"
+    return "medium", "default conservative classification; insufficient evidence for simple"
+
+
+def _rank_routes_for_task(
+    layer: str, *, work_type: str = "planning",
+    required_capabilities=None, avoid_provider: str | None = None,
+):
+    """Apply deterministic complexity tiers on top of the healthy quota-ledger ranking."""
+    if QUOTA_LEDGER is None:
+        return []
+    ranked = QUOTA_LEDGER.rank_for_layer(
+        layer, work_type=work_type, required_capabilities=required_capabilities,
+        avoid_provider=avoid_provider,
+    )
+    tier = CURRENT_TASK_COMPLEXITY
+    if tier == "complex":
+        selected = [state for state in ranked if state.quality_tier >= 3]
+        tier_order = {3: 0}
+    elif tier == "medium":
+        selected = [state for state in ranked if state.quality_tier in {2, 3}]
+        tier_order = {2: 0, 3: 1}
+    else:
+        selected = [state for state in ranked if state.quality_tier in {1, 2}]
+        tier_order = ({1: 0, 2: 1} if layer == "support_team" else {2: 0, 1: 1})
+        if not selected and layer != "support_team":
+            selected = [state for state in ranked if state.quality_tier >= 3]
+            if selected:
+                ORCHESTRATION_AUDIT.append({
+                    "event": "tier3_escalation",
+                    "layer": layer, "stage": work_type,
+                    "reason": "No healthy suitable Tier 1/2 route remained; Tier 3 fallback permitted.",
+                })
+    selected.sort(key=lambda state: (tier_order.get(state.quality_tier, 99), ranked.index(state)))
+    if tier == "simple" and layer != "support_team" and any(state.quality_tier >= 3 for state in ranked):
+        ORCHESTRATION_AUDIT.append({
+            "event": "tier3_skipped",
+            "layer": layer, "stage": work_type,
+            "reason": "Simple task: healthy Tier 1/2 routes are preferred; Tier 3 is excluded unless all suitable Tier 1/2 routes fail.",
+        })
+    return selected
+
+
 STATE_LOCK = threading.RLock()
 BRANCH_SYNC_LOCK = threading.RLock()
 RESUMED_SUBTASK_IDS: set[str] = set()
@@ -208,7 +274,7 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
     for event in ORCHESTRATION_AUDIT:
         if event.get("event") in {
             "supervisor_route_succeeded", "supervisor_fallback_used",
-            "supervisor_route_failed", "supervisor_route_rotation",
+            "supervisor_route_failed", "supervisor_route_rotation", "task_complexity_selected", "tier3_skipped", "tier3_escalation",
             "delegation_issued", "delegation_result_received",
         }:
             markdown += "- " + json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
@@ -596,7 +662,7 @@ def validate_plan(raw: str, source: str) -> str:
     if len(raw) > MAX_PLAN_CHARS:
         raise RuntimeError(f"{source} plan exceeds the configured size limit.")
     try:
-        plan = json.loads(raw)
+        plan = json.loads(_strip_json_fence(raw))
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"{source} returned invalid plan JSON.") from exc
     if not isinstance(plan, dict):
@@ -655,7 +721,7 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
     from openai import OpenAI
 
     failures: list[str] = []
-    routes = _fallback_supervisor_routes()
+    routes = _fallback_supervisor_routes(include_lazy=True)
     for index, (route_id, route) in enumerate(routes):
         try:
             client = OpenAI(
