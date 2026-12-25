@@ -1494,7 +1494,8 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
         except Exception:
             commit_sha = "unknown"
     cached_map = load_repo_map_cache(
-        cache_dir / "repo_map_cache.json", target_repo=target_repo, commit_sha=commit_sha
+        cache_dir / "repo_map_cache.json", target_repo=target_repo, commit_sha=commit_sha,
+        base_branch=base_branch
     ) if commit_sha != "unknown" else None
     if cached_map is not None:
         tree = cached_map
@@ -1517,6 +1518,7 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
                 cache_dir / "repo_map_cache.json",
                 target_repo=target_repo,
                 commit_sha=commit_sha,
+                base_branch=base_branch,
                 summary={"directories": directories, "files": sorted(set(file_paths))},
             )
         except (OSError, ValueError, TypeError) as exc:
