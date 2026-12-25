@@ -70,7 +70,13 @@ class Phase8PrBodyAndEolQuarantineTests(unittest.TestCase):
             model="model",
             quality_tier=2,
         )
-        ledger = ProviderQuotaLedger([route])
+        sibling = RouteQuotaState(
+            route_id="provider/healthy-model",
+            provider="provider",
+            model="healthy-model",
+            quality_tier=2,
+        )
+        ledger = ProviderQuotaLedger([route, sibling])
         ledger.record_call(
             route.route_id,
             success=False,
@@ -87,14 +93,23 @@ class Phase8PrBodyAndEolQuarantineTests(unittest.TestCase):
                 model="model",
                 quality_tier=2,
             )
-            restored_ledger = ProviderQuotaLedger([restored_route])
+            restored_sibling = RouteQuotaState(
+                route_id="provider/healthy-model",
+                provider="provider",
+                model="healthy-model",
+                quality_tier=2,
+            )
+            restored_ledger = ProviderQuotaLedger([restored_route, restored_sibling])
             restored = load_provider_health_cache(cache_path, restored_ledger)
 
         self.assertEqual(restored, ["provider/model"])
         self.assertTrue(restored_route.quarantined)
         self.assertIn("HTTP 410", restored_route.quarantine_reason)
         self.assertFalse(restored_ledger.can_start_request("provider/model"))
-        self.assertEqual(restored_ledger.rank_for_layer("worker_team"), [])
+        self.assertEqual(
+            [item.route_id for item in restored_ledger.rank_for_layer("worker_team")],
+            ["provider/healthy-model"],
+        )
 
 
 if __name__ == "__main__":
