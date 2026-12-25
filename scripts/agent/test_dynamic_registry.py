@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from config import (
     ModelRoute,
+    _model_class,
+    _split_model_list,
     available_executable_model_routes,
     available_model_routes,
     configured_model_routes,
@@ -451,3 +453,90 @@ class DynamicModelRegistryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SevenProviderRegistryRegressionTests(unittest.TestCase):
+    def test_all_seven_provider_environment_mappings(self):
+        providers = {
+            "EXPLABS": ("Explabs", "vendor/explabs-coder"),
+            "FREEMODELIN": ("FreeModelIn", "vendor/fmi-coder"),
+            "GEMINI": ("Gemini", "gemini-4-hydrogen"),
+            "GROQ": ("Groq", "llama-70b"),
+            "NVIDIA": ("NVIDIA", "nvidia/nemotron-120b"),
+            "OPENROUTER": ("OpenRouter", "vendor/model:free"),
+            "XKIRO": ("xKiro", "qwen/qwen3-coder-plus"),
+        }
+        env = {}
+        for prefix, (_, model) in providers.items():
+            env[f"{prefix}_API_KEY"] = "offline-test-key"
+            env[f"{prefix}_BASE_URL"] = "https://example.invalid/v1"
+            env[f"{prefix}_MODELS"] = model
+        with patch.dict(os.environ, env, clear=True):
+            routes = configured_model_routes()
+        for prefix, (provider, model) in providers.items():
+            route = routes[f"env:{provider.lower()}:{model}"]
+            self.assertEqual(route.provider, provider)
+            self.assertEqual(route.model, model)
+            self.assertEqual(route.secret_name, f"{prefix}_API_KEY")
+
+    def test_xkiro_models_precedes_legacy_fallback(self):
+        env = {
+            "XKIRO_API_KEY": "offline-test-key",
+            "XKIRO_BASE_URL": "https://example.invalid/v1",
+            "XKIRO_MODELS": "new-model",
+            "XKIRO_QWEN3_CODE_PLUS": "legacy-model",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            routes = configured_model_routes()
+        self.assertIn("env:xkiro:new-model", routes)
+        self.assertNotIn("env:xkiro:legacy-model", routes)
+
+    def test_duplicate_model_ids_are_deduplicated_in_order(self):
+        self.assertEqual(_split_model_list("alpha,beta,alpha;gamma", "MODELS"), ["alpha", "beta", "gamma"])
+
+    def test_non_tool_model_classes_are_excluded(self):
+        for model in ("text-embedding-3", "bge-reranker", "whisper-large", "tts-1", "orpheus-voice", "guard-model", "pii-decider"):
+            with self.subTest(model=model):
+                supports_tools, tags = _model_class(model)
+                self.assertFalse(supports_tools)
+                self.assertTrue(tags)
+
+
+class ProviderRouteIdentityRegressionTests(unittest.TestCase):
+    def test_same_model_on_different_providers_remains_two_independent_routes(self):
+        env = {
+            "EXPLABS_API_KEY": "offline-placeholder",
+            "EXPLABS_BASE_URL": "https://explabs.example/v1",
+            "EXPLABS_MODELS": "claude-haiku-5.5,claude-haiku-5.5",
+            "FREEMODELIN_API_KEY": "offline-placeholder",
+            "FREEMODELIN_BASE_URL": "https://freemodelin.example/v1",
+            "FREEMODELIN_MODELS": "claude-haiku-5.5",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            routes = configured_model_routes()
+        self.assertIn("env:explabs:claude-haiku-5.5", routes)
+        self.assertIn("env:freemodelin:claude-haiku-5.5", routes)
+        self.assertEqual(routes["env:explabs:claude-haiku-5.5"].provider, "Explabs")
+        self.assertEqual(routes["env:freemodelin:claude-haiku-5.5"].provider, "FreeModelIn")
+        self.assertEqual(
+            sum(route.model == "claude-haiku-5.5" for route in routes.values()),
+            2,
+        )
+
+    def test_same_provider_duplicates_collapse_but_other_provider_is_retained(self):
+        env = {
+            "OPENROUTER_API_KEY": "offline-placeholder",
+            "OPENROUTER_BASE_URL": "https://openrouter.example/v1",
+            "OPENROUTER_MODELS": "recursive/flint-v1.1:free,recursive/flint-v1.1:free",
+            "XKIRO_API_KEY": "offline-placeholder",
+            "XKIRO_BASE_URL": "https://xkiro.example/v1",
+            "XKIRO_MODELS": "recursive/flint-v1.1:free",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            routes = configured_model_routes()
+        self.assertIn("env:openrouter:recursive/flint-v1.1:free", routes)
+        self.assertIn("env:xkiro:recursive/flint-v1.1:free", routes)
+        self.assertEqual(
+            sum(route.model == "recursive/flint-v1.1:free" for route in routes.values()),
+            2,
+        )

@@ -1,22 +1,33 @@
-"""Tests that Gemini Helium remains the sole central supervisor."""
+"""Tests for model-agnostic dynamic supervisor routing and control-plane safety."""
 from __future__ import annotations
 
 import ast
 import inspect
 import json
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from dataclasses import replace
 from unittest.mock import Mock, patch
 
 import supervisor_orchestrator as orchestrator
 from google.genai import types
 from github_tools import TOOL_DECLARATIONS
+from team_budget import RouteQuotaState, SubtaskOutcome, ProviderQuotaLedger
 
 
 class SupervisorAuthorityTests(unittest.TestCase):
     def setUp(self):
         orchestrator.reset_provider_usage()
+        # Each test starts with an isolated route ledger; no test may inherit
+        # route health or provider selection from an earlier test.
+        orchestrator.QUOTA_LEDGER = None
+        orchestrator.QUOTA_ROUTE_CATALOG.clear()
+        orchestrator.TASK_OUTCOMES.clear()
+        orchestrator.ORCHESTRATION_AUDIT.clear()
+        orchestrator.RUN_TERMINAL_STATE = "PENDING"
+        orchestrator.RUN_TERMINAL_ERROR = ""
 
     def test_part_from_text_calls_always_pass_text_as_keyword(self):
         source = inspect.getsource(orchestrator)
@@ -994,3 +1005,173 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PhaseTwoQuotaAndLayerRoutingTests(unittest.TestCase):
+    def setUp(self):
+        orchestrator.reset_provider_usage()
+        orchestrator.TASK_OUTCOMES.clear()
+        orchestrator.ORCHESTRATION_AUDIT.clear()
+        orchestrator.LAST_PROVIDER_USED = None
+        orchestrator.initialize_quota_ledger({})
+
+    def _route(self, provider, model, tier=2, work_types=("planning", "inspection", "implementation", "review", "testing")):
+        return replace(
+            orchestrator.ROUTES["planner"],
+            provider=provider,
+            model=model,
+            secret_name=(provider.upper().replace("-", "_") + "_API_KEY"),
+            quality_tier=tier,
+            token_budget=1000,
+            request_budget=10,
+            capabilities=("planning", "reasoning", "tool_calling", "coding", "code_generation", "code_review", "testing", "test_analysis"),
+            task_types=tuple(work_types),
+            context_window=64000,
+        )
+
+    def test_layer1_uses_strongest_healthy_non_gemini_when_gemini_quarantined(self):
+        routes = {
+            "gemini-route": self._route("Gemini", "gemini-pro", 3, ("planning",)),
+            "nvidia-route": self._route("NVIDIA", "nvidia-strong", 3, ("planning",)),
+            "groq-route": self._route("Groq", "groq-small", 1, ("planning",)),
+        }
+        ledger = orchestrator.initialize_quota_ledger(routes)
+        ledger.record_call("gemini-route", success=False, error_code="429_DAILY", daily_quota_hit=True)
+        winner = ledger.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"})[0]
+        self.assertEqual(winner.route_id, "nvidia-route")
+
+    def test_layer2_prefers_lightest_high_budget_inspection_route(self):
+        routes = {
+            "heavy": self._route("NVIDIA", "large-reviewer", 3, ("inspection",)),
+            "light": self._route("Groq", "small-inspector", 1, ("inspection",)),
+        }
+        ledger = orchestrator.initialize_quota_ledger(routes)
+        ledger.routes["light"].token_budget = 10000
+        winner = ledger.rank_for_layer("support_team", work_type="inspection", required_capabilities={"tool_calling"})[0]
+        self.assertEqual(winner.route_id, "light")
+
+    def test_layer2_patch_verification_uses_ranked_support_route(self):
+        routes = {
+            "worker": self._route("Gemini", "coder-model", 3, ("implementation",)),
+            "support-light": self._route("Groq", "light-inspector", 1, ("inspection",)),
+            "support-heavy": self._route("NVIDIA", "heavy-inspector", 3, ("inspection",)),
+        }
+        orchestrator.initialize_quota_ledger(routes)
+        from types import SimpleNamespace
+        response = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="No integration conflicts identified; run offline tests."))],
+            usage=SimpleNamespace(total_tokens=321),
+        )
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=response))))
+        with (
+            patch("openai.OpenAI", return_value=client),
+            patch.object(orchestrator, "current_change_diff", return_value="diff --git a/a.py b/a.py"),
+        ):
+            result = orchestrator._support_patch_verification(
+                "worker-1", "worker report", ["a.py"], "a" * 40, avoid_provider="Gemini"
+            )
+        self.assertIn("No integration conflicts", result)
+        self.assertEqual(orchestrator.QUOTA_LEDGER.routes["support-light"].requests_used, 1)
+        self.assertEqual(orchestrator.QUOTA_LEDGER.routes["support-light"].tokens_used, 321)
+        self.assertEqual(orchestrator.TASK_OUTCOMES[-1].provider, "Groq")
+
+    def test_layer3_review_prefers_a_different_provider(self):
+        routes = {
+            "gemini-review": self._route("Gemini", "review-model", 3, ("review",)),
+            "nvidia-review": self._route("NVIDIA", "review-model-alt", 3, ("review",)),
+        }
+        orchestrator.initialize_quota_ledger(routes)
+        orchestrator.LAST_PROVIDER_USED = "Gemini"
+        ranked = orchestrator._rank_specialist_routes("review", "gemini-review", [], routes)
+        self.assertEqual(ranked[0], "nvidia-review")
+
+    def test_same_model_cross_provider_is_independent_and_first_fallback(self):
+        for error_code, daily in (("503", False), ("429_DAILY", True)):
+            with self.subTest(error_code=error_code):
+                routes = {
+                    "provider-a": self._route("ProviderA", "shared-model", 2, ("implementation",)),
+                    "provider-a-alt": self._route("ProviderA", "other-model", 2, ("implementation",)),
+                    "provider-b": self._route("ProviderB", "shared-model", 2, ("implementation",)),
+                }
+                ledger = orchestrator.initialize_quota_ledger(routes)
+                ledger.record_call(
+                    "provider-a", success=False, error_code=error_code,
+                    daily_quota_hit=daily,
+                )
+                ranked = ledger.rank_for_layer(
+                    "worker_team", work_type="implementation", avoid_provider="ProviderA"
+                )
+                self.assertEqual(ranked[0].route_id, "provider-b")
+                self.assertIsNot(ledger.routes["provider-a"], ledger.routes["provider-b"])
+                if daily:
+                    self.assertTrue(ledger.routes["provider-a"].quarantined)
+                else:
+                    self.assertGreater(ledger.routes["provider-a"].cooldown_until, 0)
+
+    def test_seventy_percent_soft_threshold_deprioritizes_near_limit_route(self):
+        routes = {
+            "near-limit": self._route("NVIDIA", "strong-model", 3, ("planning",)),
+            "healthy": self._route("Groq", "balanced-model", 2, ("planning",)),
+        }
+        ledger = orchestrator.initialize_quota_ledger(routes)
+        ledger.routes["near-limit"].tokens_used = 710
+        ledger.routes["healthy"].tokens_used = 200
+        ranked = ledger.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"})
+        self.assertEqual(ranked[0].route_id, "healthy")
+
+    def test_503_cooldown_and_daily_429_quarantine(self):
+        ledger = orchestrator.initialize_quota_ledger({
+            "transient": self._route("A", "model-a"),
+            "daily": self._route("B", "model-b"),
+        })
+        ledger.record_call("transient", success=False, error_code="503", cooldown_seconds=30)
+        self.assertGreater(ledger.routes["transient"].cooldown_until, 0)
+        self.assertFalse(ledger.routes["transient"].is_available())
+        ledger.record_call("daily", success=False, error_code="429_DAILY", daily_quota_hit=True)
+        self.assertTrue(ledger.routes["daily"].quarantined)
+        self.assertFalse(ledger.routes["daily"].is_available())
+
+
+    def test_native_gemini_is_skipped_when_non_gemini_route_is_current_winner(self):
+        routes = {
+            "nvidia": self._route("NVIDIA", "nvidia-planner", 3, ("planning",)),
+            "gemini": self._route("Gemini", "gemini-planner", 2, ("planning",)),
+        }
+        orchestrator.initialize_quota_ledger(routes)
+        response = object()
+        with (
+            patch.object(orchestrator, "_generate_with_openai_fallback", return_value=response) as fallback,
+        ):
+            result = orchestrator.generate_gemini_with_retries(
+                object(), model="gemini-planner", contents=[], config={}, stage="test"
+            )
+        self.assertIs(result, response)
+        fallback.assert_called_once()
+
+    def test_report_artifacts_cover_success_partial_blocked_and_exception(self):
+        cases = ("COMPLETED", "PARTIAL", "BLOCKED", "FAILED")
+        with tempfile.TemporaryDirectory() as directory:
+            for state in cases:
+                with self.subTest(state=state):
+                    orchestrator.TASK_OUTCOMES[:] = [SubtaskOutcome(
+                        subtask_id="case", title="Case outcome", layer="worker_team",
+                        assigned_route="route", provider="Provider", state=state,
+                        blocker_or_error="" if state == "COMPLETED" else "mocked terminal reason",
+                    )]
+                    orchestrator.RUN_TERMINAL_STATE = state
+                    orchestrator.RUN_TERMINAL_ERROR = "mocked exception" if state == "FAILED" else ""
+                    md = Path(directory) / f"{state}.md"
+                    js = Path(directory) / f"{state}.json"
+                    with patch.dict(os.environ, {
+                        "AGENT_REPORT_PATH": str(md),
+                        "TASK_STATUS_JSON_PATH": str(js),
+                        "GITHUB_STEP_SUMMARY": "",
+                        "GITHUB_REPOSITORY": "owner/repo",
+                        "SUPERVISOR_BRANCH": "feature/test",
+                        "TASK_TEXT": "offline status test",
+                    }, clear=False):
+                        orchestrator._write_terminal_status("owner/repo", "offline status test")
+                    payload = json.loads(js.read_text(encoding="utf-8"))
+                    self.assertEqual(payload["overall_status"], state)
+                    self.assertIn(state, md.read_text(encoding="utf-8"))
+                    self.assertEqual(payload["subtasks"][0]["state"], state)

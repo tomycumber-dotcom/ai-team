@@ -1,0 +1,140 @@
+PHASE 5 — V2 IMPLEMENTATION REPORT
+Repository: tomycumber-dotcom/ai-team
+Branch: refactor/ai-team-7-providers-3-layer
+Pull Request #46: https://github.com/tomycumber-dotcom/ai-team/pull/46
+
+1. LATEST VALIDATED CODE HEAD
+
+Validated implementation/workflow HEAD:
+c0c236e09c229b984e2d6ffda680329ae00606fa
+
+The validation runs below completed successfully for this exact code HEAD.
+After validation, PHASE4_FINAL_READINESS_REPORT.txt was deleted and this
+Phase 5 report was added. Those are report/cleanup-only commits and do not
+change the validated implementation code.
+
+PR #46 is OPEN, DRAFT, and NOT MERGED. Base branch: main.
+No merge, force-push, or write to main was performed.
+
+2. EXACT PHASE 5 FILE CHANGES
+
+Modified:
+- .github/workflows/ai-team-orchestrator.yml
+- scripts/agent/supervisor_orchestrator.py
+- scripts/agent/team_budget.py
+
+Added:
+- scripts/agent/test_phase5_v2.py
+- PHASE5_V2_REPORT.txt (this temporary report; report-only commit after implementation validation)
+
+Deleted:
+- PHASE4_FINAL_READINESS_REPORT.txt
+
+No core security-control files were modified. No requirements or third-party
+Python dependencies were added for V2; its runtime helpers use Python stdlib.
+
+3. STATUS OF THE FIVE V2 UPGRADES
+
+A. Parallel Worker Dispatch — PARTIAL
+- Added a ThreadPoolExecutor dispatch helper capped at three workers.
+- Parallel eligibility requires explicit disjoint file scopes, no dependencies,
+  tool-capable routes, and different providers.
+- Provider route selection is pinned for parallel workers so they cannot silently
+  converge on the same provider.
+- Ledger updates and SubtaskOutcome recording are protected by locks.
+- Safety limitation: parallel dispatch is currently restricted to read-only
+  specialist grants. Write-capable subtasks remain sequential because the current
+  signed task grants do not enforce per-file write scopes on the shared task branch.
+  This prevents concurrent writes from escaping their declared file boundaries.
+
+B. Cross-Run Persistent Cache / State — DONE
+- Added stdlib JSON serialization/deserialization for provider_health_cache.json
+  and repo_map_cache.json.
+- Provider health cache stores route identifiers, provider/model labels,
+  daily-quota quarantine UTC expiry, and bounded telemetry only; it stores no
+  API keys, tokens, or prompts.
+- Repo map cache is keyed by exact target repository and target commit SHA.
+- Workflow restores and saves the cache directory using actions/cache v4.
+- Expired daily-429 quarantine entries are automatically cleared.
+
+C. Smart Resume Mode — DONE
+- Added optional resume_status_json workflow_dispatch and workflow_call inputs.
+- Previously COMPLETED subtasks are carried forward with the marker
+  "COMPLETED (resumed)" and are guarded against re-execution.
+- PARTIAL, BLOCKED, FAILED, and PENDING IDs are surfaced as remaining work.
+- Empty or malformed JSON logs a clear message/warning and falls back to normal
+  full execution without crashing.
+
+D. Adaptive Telemetry Scoring — DONE
+- Route telemetry tracks attempts, successes, JSON errors, average latency,
+  and average tokens.
+- A bounded adaptive adjustment is used as a ranking tie-breaker after primary
+  task-fit and quality ordering.
+- Availability, quarantine, cooldown, supports_tools, and required-capability
+  gates are applied before scoring and cannot be overridden by telemetry.
+
+E. Fast-Path Bypass for Tiny Tasks — DONE
+- Added a deterministic stdlib-only classifier for clearly small, single-file
+  README/docs typo, wording, punctuation, and comment changes.
+- Security, secret, permission, workflow, architecture, dependency, and
+  multi-file tasks are rejected.
+- Eligible tasks use one healthy tier-1/tier-2 tool-calling specialist and a
+  focused file-scope / git diff --check verification path, then use the standard
+  TASK_STATUS_REPORT.md and task_status.json reporting path.
+
+4. EXACT CI RESULTS
+
+A. AI Team Validation
+- Workflow: AI Team Validation
+- Run number: 589
+- Run ID: 51703857293
+- Validated HEAD: c0c236e09c229b984e2d6ffda680329ae00606fa
+- Result: SUCCESS
+- Dependency installation: SUCCESS
+- python -m compileall -q scripts/agent: SUCCESS
+- python -m unittest discover -s scripts/agent -p "test_*.py" -v: SUCCESS
+- Tests run: 209
+- Tests passed: 209
+- Failures: 0
+- Errors: 0
+- Skipped: 0
+- Final test-runner output: Ran 209 tests; OK.
+
+B. AI Team — Sensitive File Guard
+- Workflow: AI Team — Sensitive File Guard
+- Run number: 455
+- Run ID: 51703857294
+- Validated HEAD: c0c236e09c229b984e2d6ffda680329ae00606fa
+- Result: SUCCESS
+- protect-sensitive-files job: SUCCESS
+- Changed-path validation: SUCCESS
+- This workflow does not execute a unit-test suite:
+  tests run: 0 (not applicable); passed: 0; failures: 0; errors: 0; skipped: 0.
+
+Both required workflows completed successfully for the same validated code HEAD.
+
+5. ZERO-QUOTA AND SECURITY VERIFICATION
+
+- No external AI model or provider API was called, probed, or pinged during
+  Phase 5 implementation or validation.
+- No OpenRouter discovery, smoke_test.py execution, or live orchestrator
+  workflow was invoked.
+- New V2 regression tests are offline and mocked.
+- GitHub Secrets and Variables values were not read, printed, guessed,
+  copied, modified, or exposed.
+- No changes were made to github_app.py, control_plane.py, github_tools.py,
+  acceptance_gate.py, guard.yml denylist, Ed25519 grants, or token revocation.
+- No new Python runtime dependencies were introduced.
+- No merge, force-push, or write to main was performed.
+
+6. OWNER PRE-MERGE CHECKLIST
+
+1. Review this report and the complete Draft PR #46 diff, including the
+   documented PARTIAL limitation for parallel write-capable subtasks.
+2. Delete PHASE5_V2_REPORT.txt from this branch after review and immediately
+   before any merge.
+3. Merge PR #46 only after the owner explicitly approves the reviewed diff.
+4. After merge, perform the first minimal live test with preflight_mode=minimal.
+   Do not run full preflight for the first live test.
+
+END OF REPORT

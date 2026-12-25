@@ -5,9 +5,9 @@ on:
     inputs:
       target_repo:
         description: "Target repository (owner/repo). Leave default to run on this repo."
-        required: true
+        required: false
         type: string
-        default: "tomycumber-dotcom/Lingua-learning"
+        default: ""
       base_branch:
         description: "Base branch in target repository"
         required: false
@@ -17,10 +17,24 @@ on:
         description: "Describe your goal / task for the 3-layer AI Team"
         required: true
         type: string
+      preflight_mode:
+        description: "Provider preflight scope (skip conserves quota; minimal is recommended)"
+        required: true
+        type: choice
+        options:
+          - skip
+          - minimal
+          - full
+        default: minimal
+      resume_status_json:
+        description: "Optional prior task_status.json content; completed subtasks will be resumed"
+        required: false
+        type: string
+        default: ""
   workflow_call:
     inputs:
       target_repo:
-        required: true
+        required: false
         type: string
       base_branch:
         required: false
@@ -29,19 +43,27 @@ on:
       prompt:
         required: true
         type: string
-    secrets:
-      inherit
+      preflight_mode:
+        required: false
+        type: string
+        default: minimal
+      resume_status_json:
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: ai-team-${{ inputs.target_repo }}-${{ inputs.base_branch || 'main' }}
+  group: ai-team-${{ inputs.target_repo || github.repository }}-${{ inputs.base_branch || 'main' }}
   cancel-in-progress: false
 
 jobs:
   orchestrate:
     name: Run 3-Layer AI Team
+    env:
+      TARGET_REPO: ${{ inputs.target_repo || github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -71,14 +93,32 @@ jobs:
           PY
 
       - name: Check out target repository
+        id: target-checkout
         uses: actions/checkout@v4
         with:
-          repository: ${{ inputs.target_repo }}
+          repository: ${{ env.TARGET_REPO }}
           ref: ${{ inputs.base_branch || 'main' }}
           token: ${{ steps.target-token.outputs.token }}
           path: target-repo
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Prepare cache directory
+        shell: bash
+        working-directory: target-repo
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ai-team-cache"
+          echo "AI_TEAM_CACHE_DIR=${RUNNER_TEMP}/ai-team-cache" >> "$GITHUB_ENV"
+          echo "TARGET_REPO_COMMIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Restore non-secret AI Team caches
+        id: ai-team-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ai-team-cache
+          key: ${{ runner.os }}-ai-team-v2-${{ hashFiles('.ai-team-engine/scripts/agent/team_budget.py') }}-${{ env.TARGET_REPO }}-${{ steps.target-checkout.outputs.commit }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-ai-team-v2-${{ hashFiles('.ai-team-engine/scripts/agent/team_budget.py') }}-${{ env.TARGET_REPO }}-
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -90,19 +130,31 @@ jobs:
       - name: Install AI Team runtime dependencies
         run: python -m pip install --disable-pip-version-check -r .ai-team-engine/scripts/agent/requirements.txt
 
-      - name: Live preflight across all configured free-tier providers
+      - name: Run quota-aware live preflight
+        if: inputs.preflight_mode != 'skip'
         env:
+          PREFLIGHT_MODE: ${{ inputs.preflight_mode || 'minimal' }}
+          EXPLABS_API_KEY: ${{ secrets.EXPLABS_API_KEY }}
+          EXPLABS_BASE_URL: ${{ vars.EXPLABS_BASE_URL }}
+          EXPLABS_MODELS: ${{ vars.EXPLABS_MODELS }}
+          FREEMODELIN_API_KEY: ${{ secrets.FREEMODELIN_API_KEY }}
+          FREEMODELIN_BASE_URL: ${{ vars.FREEMODELIN_BASE_URL }}
+          FREEMODELIN_MODELS: ${{ vars.FREEMODELIN_MODELS }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
           GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_BASE_URL: ${{ vars.GROQ_BASE_URL }}
+          GROQ_MODELS: ${{ vars.GROQ_MODELS }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           NVIDIA_BASE_URL: ${{ vars.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1' }}
           NVIDIA_MODELS: ${{ vars.NVIDIA_MODELS }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL }}
           OPENROUTER_MODELS: ${{ vars.OPENROUTER_MODELS }}
+          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           XKIRO_BASE_URL: ${{ vars.XKIRO_BASE_URL }}
+          XKIRO_MODELS: ${{ vars.XKIRO_MODELS }}
           XKIRO_QWEN3_CODE_PLUS: ${{ vars.XKIRO_QWEN3_CODE_PLUS }}
           MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
           MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
@@ -110,6 +162,7 @@ jobs:
         run: python .ai-team-engine/scripts/agent/smoke_test.py
 
       - name: Create isolated task branch in target repo
+        id: task-branch
         working-directory: target-repo
         shell: bash
         run: |
@@ -120,24 +173,38 @@ jobs:
           echo "SUPERVISOR_BRANCH=$BRANCH" >> "$GITHUB_ENV"
 
       - name: Execute 3-Layer AI Team Orchestrator
+        id: execute
         working-directory: target-repo
         env:
           TASK_TEXT: ${{ inputs.prompt }}
-          GITHUB_REPOSITORY: ${{ inputs.target_repo }}
+          RESUME_STATUS_JSON: ${{ inputs.resume_status_json || '' }}
+          AI_TEAM_CACHE_DIR: ${{ runner.temp }}/ai-team-cache
+          TARGET_REPO_COMMIT_SHA: ${{ env.TARGET_REPO_COMMIT_SHA }}
+          GITHUB_REPOSITORY: ${{ env.TARGET_REPO }}
           SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
           MODEL_ROUTE_HEALTH_JSON: ${{ env.MODEL_ROUTE_HEALTH_JSON }}
           SUPERVISOR_FALLBACK_ROUTE_IDS: ${{ env.SUPERVISOR_FALLBACK_ROUTE_IDS }}
+          EXPLABS_API_KEY: ${{ secrets.EXPLABS_API_KEY }}
+          EXPLABS_BASE_URL: ${{ vars.EXPLABS_BASE_URL }}
+          EXPLABS_MODELS: ${{ vars.EXPLABS_MODELS }}
+          FREEMODELIN_API_KEY: ${{ secrets.FREEMODELIN_API_KEY }}
+          FREEMODELIN_BASE_URL: ${{ vars.FREEMODELIN_BASE_URL }}
+          FREEMODELIN_MODELS: ${{ vars.FREEMODELIN_MODELS }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
           GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_BASE_URL: ${{ vars.GROQ_BASE_URL }}
+          GROQ_MODELS: ${{ vars.GROQ_MODELS }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           NVIDIA_BASE_URL: ${{ vars.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1' }}
           NVIDIA_MODELS: ${{ vars.NVIDIA_MODELS }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL }}
           OPENROUTER_MODELS: ${{ vars.OPENROUTER_MODELS }}
+          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           XKIRO_BASE_URL: ${{ vars.XKIRO_BASE_URL }}
+          XKIRO_MODELS: ${{ vars.XKIRO_MODELS }}
           XKIRO_QWEN3_CODE_PLUS: ${{ vars.XKIRO_QWEN3_CODE_PLUS }}
           MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
           MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
@@ -149,6 +216,91 @@ jobs:
           AGENT_REPORT_PATH: ${{ runner.temp }}/TASK_STATUS_REPORT.md
           TASK_STATUS_JSON_PATH: ${{ runner.temp }}/task_status.json
         run: python ../.ai-team-engine/scripts/agent/supervisor_orchestrator.py
+
+      - name: Save non-secret AI Team caches
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ai-team-cache
+          key: ${{ runner.os }}-ai-team-v2-${{ hashFiles('.ai-team-engine/scripts/agent/team_budget.py') }}-${{ env.TARGET_REPO }}-${{ steps.target-checkout.outputs.commit }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Ensure status files exist for artifact upload
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}"
+          if [[ ! -s "${RUNNER_TEMP}/TASK_STATUS_REPORT.md" ]]; then
+            cat > "${RUNNER_TEMP}/TASK_STATUS_REPORT.md" <<'EOF'
+          # AI Team — Task Status Report
+          
+          - Overall status: workflow did not produce an orchestration report.
+          - No merge was performed.
+          - Review the workflow logs for the exact failure or skipped stage.
+          EOF
+          fi
+          if [[ ! -s "${RUNNER_TEMP}/task_status.json" ]]; then
+            printf '%s\n' '{"overall_status":"FAILED_OR_NOT_STARTED","subtasks":[],"draft_pr_url":null}' > "${RUNNER_TEMP}/task_status.json"
+          fi
+
+      - name: Commit and publish reviewable changes as a Draft PR
+        if: always() && steps.target-token.outputs.token != '' && steps.target-checkout.outcome == 'success' && steps.task-branch.outcome == 'success'
+        working-directory: target-repo
+        shell: bash
+        env:
+          TARGET_TOKEN: ${{ steps.target-token.outputs.token }}
+          TARGET_REPO: ${{ env.TARGET_REPO }}
+          BASE_BRANCH: ${{ inputs.base_branch || 'main' }}
+          REPORT_PATH: ${{ runner.temp }}/TASK_STATUS_REPORT.md
+        run: |
+          set -euo pipefail
+          BRANCH="${SUPERVISOR_BRANCH:-}"
+          if [[ -z "$BRANCH" ]]; then
+            echo "No isolated task branch was created; publishing is skipped."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
+            git add -A
+            if ! git diff --cached --quiet; then
+              git -c core.hooksPath=/dev/null commit -m "feat: AI Team task run ${GITHUB_RUN_NUMBER}"
+            fi
+          fi
+
+          AUTH="$(printf 'x-access-token:%s' "$TARGET_TOKEN" | base64 -w 0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $AUTH"
+
+          git fetch origin --prune
+          if git ls-remote --exit-code origin "refs/heads/$BRANCH" >/dev/null 2>&1; then
+            git fetch origin "$BRANCH"
+            if git merge-base --is-ancestor HEAD FETCH_HEAD; then
+              git merge --ff-only FETCH_HEAD
+            elif ! git merge-base --is-ancestor FETCH_HEAD HEAD; then
+              git -c core.hooksPath=/dev/null rebase FETCH_HEAD
+            fi
+          fi
+
+          if git diff --quiet "origin/$BASE_BRANCH...HEAD" && [[ -z "$(git status --porcelain --untracked-files=all)" ]]; then
+            echo "No reviewable changes detected; no push or pull request was created."
+            exit 0
+          fi
+
+          git push origin "HEAD:refs/heads/$BRANCH"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+
+          export GH_TOKEN="$TARGET_TOKEN"
+          PR_URL="$(gh pr create \
+            --repo "$TARGET_REPO" \
+            --head "$BRANCH" \
+            --base "$BASE_BRANCH" \
+            --draft \
+            --title "AI Team task run ${GITHUB_RUN_NUMBER}" \
+            --body-file "$REPORT_PATH")"
+          echo "Draft PR created: $PR_URL"
 
       - name: Revoke target checkout token
         if: always() && steps.target-token.outputs.token != ''
@@ -175,5 +327,5 @@ jobs:
           path: |
             ${{ runner.temp }}/TASK_STATUS_REPORT.md
             ${{ runner.temp }}/task_status.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
