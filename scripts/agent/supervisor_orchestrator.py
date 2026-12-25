@@ -56,6 +56,8 @@ def _selected_gemini_model() -> str:
             "supervisor", work_type="planning", required_capabilities={"tool_calling"}
         )
         for state in ranked:
+            if state.route_id not in PREFLIGHTED_ROUTE_IDS:
+                continue
             if state.provider.casefold() == "gemini":
                 return state.model
     return os.environ.get("GEMINI_MODEL", "").strip()
@@ -617,6 +619,7 @@ def build_plan(task: str, context_brief: str = "") -> str:
     if QUOTA_LEDGER is None:
         initialize_quota_ledger()
     ranked = QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else []
+    ranked = [state for state in ranked if state.route_id in PREFLIGHTED_ROUTE_IDS]
     winner = ranked[0] if ranked else None
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
@@ -1491,6 +1494,7 @@ def run_fast_path(task: str, control_plane: SupervisorControlPlane) -> str:
     ranked = QUOTA_LEDGER.rank_for_layer(
         "worker_team", work_type="implementation", required_capabilities={"tool_calling", "coding"}
     )
+    ranked = [state for state in ranked if state.route_id in PREFLIGHTED_ROUTE_IDS]
     route_state = next((x for x in ranked if x.quality_tier in {1, 2}), None)
     if route_state is None:
         raise RuntimeError("No healthy tier-1/tier-2 tool-calling route is available for the fast path.")
@@ -2073,6 +2077,7 @@ def generate_gemini_with_retries(
         ranked = QUOTA_LEDGER.rank_for_layer(
             "supervisor", work_type="planning", required_capabilities={"tool_calling"}
         )
+        ranked = [state for state in ranked if state.route_id in PREFLIGHTED_ROUTE_IDS]
         winner = ranked[0] if ranked else None
         if not winner or winner.provider.casefold() != "gemini" or winner.model != model:
             client = None
@@ -2186,6 +2191,7 @@ def _compress_repository_context(context: dict[str, object]) -> str:
     ranked = QUOTA_LEDGER.rank_for_layer(
         "support_team", work_type="inspection", required_capabilities={"tool_calling"}
     )
+    ranked = [state for state in ranked if state.route_id in PREFLIGHTED_ROUTE_IDS]
     if not ranked:
         return json.dumps(context, ensure_ascii=False, default=str)[:12000]
     from openai import OpenAI
@@ -2256,6 +2262,7 @@ def _support_patch_verification(
         "support_team", work_type="inspection",
         required_capabilities={"tool_calling"}, avoid_provider=avoid_provider,
     )
+    ranked = [state for state in ranked if state.route_id in PREFLIGHTED_ROUTE_IDS]
     from openai import OpenAI
     failures = []
     for state in ranked:
@@ -2377,6 +2384,7 @@ def run_gemini_supervisor(
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
     supervisor_ranked = QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else []
+    supervisor_ranked = [state for state in supervisor_ranked if state.route_id in PREFLIGHTED_ROUTE_IDS]
     supervisor_winner = supervisor_ranked[0] if supervisor_ranked else None
     gemini_usable = bool(supervisor_winner and supervisor_winner.provider.casefold() == "gemini" and gemini_key) and gemini_preflight not in {"false", "0", "no"}
     client = (
@@ -2400,7 +2408,8 @@ def run_gemini_supervisor(
     support_brief = _compress_repository_context(initial_context)
     plan = build_plan(task, context_brief=support_brief)
     selected_supervisor = next(
-        (state for state in (QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else [])),
+        (state for state in (QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else [])
+         if state.route_id in PREFLIGHTED_ROUTE_IDS),
         None,
     )
     _record_subtask(SubtaskOutcome(
