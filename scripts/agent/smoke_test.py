@@ -13,6 +13,7 @@ from config import (
     available_model_routes, configured_model_routes, provider_secret_value,
     route_supports_work_type, rank_model_routes,
 )
+from model_classification import classify_model
 
 
 # Retry only transient provider-capacity/network failures. Authentication, model-name,
@@ -24,16 +25,9 @@ TRANSIENT_FAILURE_MARKERS = (
     "TOO MANY REQUESTS", "RATE_LIMIT", "RATE-LIMITED",
     "TIMED OUT", "TIMEOUT", "CONNECTION RESET", "TEMPORARILY UNAVAILABLE",
 )
-NON_TOOL_MODEL_MARKERS = (
-    "audio", "tts", "whisper", "orpheus", "voice", "transcribe",
-    "embedding", "rerank", "guard", "safeguard", "pii", "decider",
-)
-
-
 def is_non_tool_model(model: str) -> bool:
-    """Reject specialist model classes that cannot satisfy the tool-call contract."""
-    name = str(model or "").casefold()
-    return any(marker in name for marker in NON_TOOL_MODEL_MARKERS)
+    """Use the canonical model-family classifier shared with configuration."""
+    return not classify_model(model)[0]
 
 
 def route_is_preflight_eligible(route: Any) -> bool:
