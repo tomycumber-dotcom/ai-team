@@ -35,11 +35,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 if token == app_jwt or str(token).count(".") == 2:
                     raise AssertionError("App JWT must never be sent to a /repos endpoint")
                 self.assertEqual(token, installation_token)
-                return {
-                    "full_name": "owner/repo",
-                    "default_branch": "main",
-                    "visibility": "private",
-                }
+                raise AssertionError("Orchestrator bootstrap must rely on the confirmed token scope, not GET /repos")
             if path == "/app/installations/987654":
                 self.assertEqual(token, app_jwt)
                 return {"permissions": dict(SUPERVISOR_APP_PERMISSIONS)}
@@ -74,8 +70,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
             self.assertEqual(orchestrator._main_impl(), 0)
 
         repo_requests = [item for item in requests if item[1].startswith("/repos/")]
-        self.assertEqual(len(repo_requests), 1)
-        self.assertEqual(repo_requests[0][2], installation_token)
+        self.assertEqual(repo_requests, [], "Initialization must not issue a /repos request")
         mint_requests = [item for item in requests if item[1] == "/app/installations/987654/access_tokens"]
         self.assertEqual(len(mint_requests), 1)
         self.assertEqual(mint_requests[0][3]["repositories"], ["repo"])

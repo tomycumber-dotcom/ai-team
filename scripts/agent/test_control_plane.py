@@ -22,6 +22,8 @@ class FakeGitHubBroker:
             "token": "root-token",
             "expires_at": "later",
             "permissions": dict(SUPERVISOR_APP_PERMISSIONS),
+            "repositories": repository_names,
+            "repository_scope_verified": True,
         }
 
     def verify_repository_access(self, token, repository):

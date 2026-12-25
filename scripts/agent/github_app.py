@@ -271,6 +271,7 @@ class GitHubAppTokenBroker:
             "permissions": effective,
             "repository_ids": repository_ids,
             "repositories": repository_names,
+            "repository_scope_verified": True,
         }
 
     def repository_id(self, repository: str, installation_token: str) -> int:
@@ -334,6 +335,7 @@ class GitHubAppTokenBroker:
             "permissions": effective,
             "repository_ids": repository_ids,
             "repositories": repository_names,
+            "repository_scope_verified": True,
         }
 
     def mint_for_capabilities(
