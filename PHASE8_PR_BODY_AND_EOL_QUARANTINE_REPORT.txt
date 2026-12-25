@@ -46,7 +46,7 @@ No other paths are intended to be changed. In particular, github_app.py, config.
 
 4. GIT DIFF STAT
 
-5 files changed, 361 insertions(+), 7 deletions(-).
+5 files changed, 368 insertions(+), 7 deletions(-).
 Compared against main at base commit 46368ed7852c9047481712b1c217da26c5c4c1d7.
 
 5. TESTS AND CI
