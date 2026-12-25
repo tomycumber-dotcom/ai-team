@@ -120,6 +120,9 @@ class ProviderQuotaLedger:
                 return
             state.requests_used += 1
             state.tokens_used += max(0, int(tokens_used))
+            if state.tokens_used >= state.token_budget:
+                state.quarantined = True
+                state.quarantine_reason = "Token budget exhausted"
             state.attempts += 1
             state.avg_tokens = _rolling_average(state.avg_tokens, state.attempts, max(0, int(tokens_used)))
             if latency_ms is not None and latency_ms >= 0:
@@ -153,12 +156,37 @@ class ProviderQuotaLedger:
                 state.quarantined = True
                 state.quarantine_reason = f"Circuit breaker tripped after {state.transient_failures} failures ({error_code or 'unknown'})"
 
+    def can_start_request(self, route_id: str, *, estimated_tokens: int = 0) -> bool:
+        """Fail closed before sending a request that cannot fit the route's remaining token budget."""
+        with self.lock:
+            state = self.routes.get(route_id)
+            if state is None:
+                return False
+            if state.tokens_used >= state.token_budget:
+                state.quarantined = True
+                state.quarantine_reason = "Token budget exhausted"
+                return False
+            if (
+                state.quarantined or not state.supports_tools
+                or state.requests_used >= state.request_budget
+                or time.time() < state.cooldown_until
+            ):
+                return False
+            if max(0, int(estimated_tokens)) > state.remaining_tokens:
+                state.quarantined = True
+                state.quarantine_reason = "Token budget exhausted (estimated request exceeds remaining budget)"
+                return False
+            return True
+
     def record_tokens(self, route_id: str, tokens_used: int) -> None:
         """Add reported token usage without counting a second request attempt."""
         with self.lock:
             state = self.routes.get(route_id)
             if state is not None:
                 state.tokens_used += max(0, int(tokens_used))
+                if state.tokens_used >= state.token_budget:
+                    state.quarantined = True
+                    state.quarantine_reason = "Token budget exhausted"
 
     def rank_for_layer(
         self,
