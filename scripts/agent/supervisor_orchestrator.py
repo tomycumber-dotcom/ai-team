@@ -64,9 +64,9 @@ def classify_task_complexity(task: str, likely_files=None) -> tuple[str, str]:
     matched = [term for term in complex_terms if term in text]
     if matched:
         return "complex", "high-risk or architectural signal(s): " + ", ".join(matched[:5])
-    if len(paths) >= 2 or any(term in text for term in ("bug", "fallback", "integration", "workflow", "test suite", "several")):
+    if len(paths) >= 3 or any(term in text for term in ("bug", "fallback", "integration", "workflow", "test suite", "several")):
         return "medium", "multiple-file, integration, debugging, or test-work signal"
-    if any(term in text for term in ("create a file", "add a file", "new file", "create a function", "add a function", "simple function", "small function", "single file", "one file", "small test", "documentation", "write docs", "typo", "rename")):
+    if any(term in text for term in ("create a file", "add a file", "new file", "create a function", "add a function", "simple function", "small function", "single file", "one file", "small test", "two files", "unit test", "documentation", "write docs", "typo", "rename")):
         return "simple", "bounded single-file or documentation task signal"
     return "medium", "default conservative classification; insufficient evidence for simple"
 
