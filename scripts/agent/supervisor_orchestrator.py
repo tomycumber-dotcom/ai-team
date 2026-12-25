@@ -869,7 +869,7 @@ def run_delegated_specialist(
     work_type = work_type.lower()
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", work_type):
         raise ValueError("work_type must be a short alphanumeric category; custom categories are allowed.")
-    available_routes = available_executable_model_routes(discover=False)
+    available_routes = dict(QUOTA_ROUTE_CATALOG) if QUOTA_ROUTE_CATALOG else available_executable_model_routes()
     if QUOTA_LEDGER is not None and route in QUOTA_LEDGER.routes:
         QUOTA_LEDGER.last_provider = QUOTA_LEDGER.routes[route].provider
         QUOTA_LEDGER.last_model = QUOTA_LEDGER.routes[route].model
@@ -1743,7 +1743,7 @@ def run_gemini_supervisor(
     from google.genai import types
 
     declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
-    route_catalog = available_executable_model_routes(discover=False)
+    route_catalog = available_executable_model_routes()
     initialize_quota_ledger(route_catalog)
     if not route_catalog:
         raise RuntimeError(
@@ -1868,7 +1868,7 @@ Use tools until the work is actually complete. Review every specialist report an
             print(f"SUPERVISOR HISTORY COMPACTED — older tool results={compacted}")
         response = generate_gemini_with_retries(
             client,
-            model=os.environ.get("GEMINI_MODEL", "gemini-helium"),
+            model=_selected_gemini_model(),
             contents=history,
             config=types.GenerateContentConfig(
                 tools=[tool],
@@ -2109,7 +2109,7 @@ def _main_impl() -> int:
         github_env = os.environ.get("GITHUB_ENV", "").strip()
         if not changed and REMOTE_FILE_WRITES == 0 and github_env:
             write_no_changes_flag(github_env)
-        report_path = Path(required_env("AGENT_REPORT_PATH"))
+        report_path = Path(os.environ.get("AGENT_REPORT_PATH", "/tmp/TASK_STATUS_REPORT.md"))
         report_path.parent.mkdir(parents=True, exist_ok=True)
         full_report = build_success_report(
             repository,
