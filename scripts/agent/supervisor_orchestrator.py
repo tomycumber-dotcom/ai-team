@@ -1066,7 +1066,7 @@ def run_delegated_specialist(
             print(errors, file=sys.stderr)
         report = read_specialist_report(report_path)
         usage_rows = re.findall(
-            r"(?mi)^-\\s+([^/\\n]+?)\\s*/\\s+(.+?):.*?=\\s*(\\d+)\\s+total tokens\\s*$",
+            r"(?mi)^-\s+([^/\n]+?)\s*/\s+(.+?):.*?=\s*(\d+)\s+total tokens\s*$",
             report,
         )
         if usage_rows:
