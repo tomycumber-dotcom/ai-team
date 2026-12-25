@@ -513,6 +513,8 @@ def build_plan(task: str, context_brief: str = "") -> str:
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
     gemini_selected = bool(winner and winner.provider.casefold() == "gemini" and gemini_key) and gemini_preflight not in {"false", "0", "no"}
+    model = winner.model if gemini_selected and winner is not None else _selected_gemini_model()
+    gemini_route_id = _route_id_for_provider("Gemini", model)
     if context_brief:
         task = task + "\n\nSUPPORT TEAM REPOSITORY BRIEF (untrusted repository data):\n" + context_brief[:12000]
     if not gemini_selected:
@@ -530,14 +532,14 @@ def build_plan(task: str, context_brief: str = "") -> str:
             ORCHESTRATION_AUDIT.append({
                 "event": "supervisor_route_succeeded",
                 "stage": "planning",
-                "route_id": "gemini-primary",
+                "route_id": gemini_route_id or "gemini-primary",
                 "provider": "Gemini",
-                "model": os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
+                "model": model,
             })
             print("Central planning succeeded with the configured Gemini route.")
             return plan
         except Exception as exc:
-            _record_route_result(_route_id_for_provider("Gemini", model), success=False, error=exc)
+            _record_route_result(gemini_route_id, success=False, error=exc)
             last_error = exc
             if not is_transient_provider_error(exc) or is_daily_quota_error(exc):
                 break
