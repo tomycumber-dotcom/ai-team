@@ -14,15 +14,10 @@ class FakeGitHubBroker:
         self.minted = []
         self.revoked = []
         self.fail_revocations = set()
-        self.requested_repository_ids = []
+        self.requested_repositories = []
 
-    def repository_id(self, repository):
-        if repository != "owner/repo":
-            raise AssertionError("Unexpected target repository.")
-        return 12345
-
-    def mint_supervisor_token(self, repository_ids=None):
-        self.requested_repository_ids.append(("supervisor", repository_ids))
+    def mint_supervisor_token(self, repository_ids=None, repository_names=None):
+        self.requested_repositories.append(("supervisor", repository_ids, repository_names))
         return {
             "token": "root-token",
             "expires_at": "later",
@@ -36,9 +31,9 @@ class FakeGitHubBroker:
             raise RuntimeError("repository verification failed")
         return {"repository": repository, "access_verified": True, "default_branch": "main"}
 
-    def mint_for_capabilities(self, capabilities, repository_ids=None):
+    def mint_for_capabilities(self, capabilities, repository_ids=None, repository_names=None):
         token = "delegated-" + str(len(self.minted) + 1)
-        self.minted.append((token, set(capabilities), repository_ids))
+        self.minted.append((token, set(capabilities), repository_ids, repository_names))
         return {"token": token}
 
     def revoke_installation_token(self, token):
@@ -55,7 +50,7 @@ class ControlPlaneTests(unittest.TestCase):
         from_environment.return_value = fake
         plane = SupervisorControlPlane("owner/repo")
         self.assertTrue(plane.initialize()["access_verified"])
-        self.assertIn(("supervisor", [12345]), fake.requested_repository_ids)
+        self.assertIn(("supervisor", None, ["repo"]), fake.requested_repositories)
         grant = plane.delegate(
             task_id="TASK_201",
             agent_id="model-coder",
@@ -66,7 +61,8 @@ class ControlPlaneTests(unittest.TestCase):
             plane.authorize(grant.grant_id, agent_id="model-coder", capability="repo.write"),
             "delegated-1",
         )
-        self.assertEqual(fake.minted[0][2], [12345])
+        self.assertEqual(fake.minted[0][2], None)
+        self.assertEqual(fake.minted[0][3], ["repo"])
         with self.assertRaises(PermissionError):
             plane.authorize(grant.grant_id, agent_id="different-model", capability="repo.write")
         plane.revoke(grant.grant_id)
