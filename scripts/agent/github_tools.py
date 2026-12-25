@@ -32,10 +32,14 @@ SENSITIVE_PARTS = {
     "coverage", ".next", ".cache",
 }
 SENSITIVE_NAMES = {
-    ".env", ".env.local", ".env.production", ".dev.vars", ".netrc",
-    "credentials.json", "secrets.json", "id_rsa", "id_ed25519",
+    ".dev.vars", ".netrc", ".npmrc", ".pypirc", "credentials.json",
+    "secrets.json", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+    "authorized_keys", "known_hosts",
 }
-SENSITIVE_SUFFIXES = (".pem", ".p12", ".pfx", ".key", ".keystore", ".tfstate", ".tfvars")
+SENSITIVE_SUFFIXES = (
+    ".pem", ".key", ".p12", ".pfx", ".keystore", ".tfstate",
+    ".tfvars", ".asc", ".gpg", ".p8",
+)
 MAX_READ_BYTES = 120_000
 MAX_WRITE_BYTES = 120_000
 
@@ -54,7 +58,7 @@ def safe_repo_path(value: str) -> str:
         raise PermissionError("Generated and private repository paths are not accessible.")
     if any("secret" in part or "credential" in part for part in lowered):
         raise PermissionError("Secret and credential-like repository paths are not accessible.")
-    if name in SENSITIVE_NAMES or name.startswith(".env.") or name.endswith(SENSITIVE_SUFFIXES):
+    if name in SENSITIVE_NAMES or name.startswith(".env") or name.endswith(SENSITIVE_SUFFIXES):
         raise PermissionError("Credential and secret files are not accessible.")
     return path
 

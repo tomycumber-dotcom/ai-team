@@ -185,7 +185,7 @@ class GitHubAppTokenBroker:
                 )
             )
 
-    def mint_installation_token(self, permissions: dict[str, str]) -> dict[str, Any]:
+    def mint_installation_token(self, permissions: dict[str, str], repository_ids: list[int] | None = None) -> dict[str, Any]:
         installed = self.installed_permissions()
         if not permissions or set(permissions) - set(installed):
             raise PermissionError("Requested GitHub permissions exceed the owner-installed App permissions.")
@@ -200,12 +200,21 @@ class GitHubAppTokenBroker:
             "POST",
             f"/app/installations/{self.installation_id}/access_tokens",
             self._app_jwt(),
-            {"permissions": requested} if requested else None,
+            {**({"permissions": requested} if requested else {}),
+             **({"repository_ids": repository_ids} if repository_ids is not None else {})},
         )
         token = result.get("token")
         if not token:
             raise GitHubAppError("GitHub did not return an installation token.")
         effective = result.get("permissions") or {}
+        if repository_ids is not None:
+            returned_ids = {int(item.get("id")) for item in (result.get("repositories") or []) if isinstance(item, dict) and item.get("id") is not None}
+            if not repository_ids or returned_ids != set(repository_ids):
+                try:
+                    self.revoke_installation_token(token)
+                except Exception:
+                    self._pending_revocations.add(token)
+                raise GitHubAppError("GitHub did not confirm the exact requested repository token restriction.")
         try:
             self._verify_effective_permissions(effective, requested)
         except GitHubAppError:
@@ -218,9 +227,17 @@ class GitHubAppTokenBroker:
             "token": token,
             "expires_at": result.get("expires_at"),
             "permissions": effective,
+            "repository_ids": repository_ids,
         }
 
-    def mint_supervisor_token(self) -> dict[str, Any]:
+    def repository_id(self, repository: str) -> int:
+        """Resolve the immutable numeric repository ID using an App JWT."""
+        result = self._request("GET", f"/repos/{repository}", self._app_jwt())
+        if str(result.get("full_name", "")).casefold() != repository.casefold() or not isinstance(result.get("id"), int):
+            raise GitHubAppError("GitHub repository metadata did not verify the requested target.")
+        return int(result["id"])
+
+    def mint_supervisor_token(self, repository_ids: list[int] | None = None) -> dict[str, Any]:
         """Mint the installation's complete owner-approved permission scope.
 
         The installation manifest is authoritative. The supervisor must not be
@@ -233,10 +250,19 @@ class GitHubAppTokenBroker:
             "POST",
             f"/app/installations/{self.installation_id}/access_tokens",
             self._app_jwt(),
+            {"repository_ids": repository_ids} if repository_ids is not None else None,
         )
         token = result.get("token")
         if not token:
             raise GitHubAppError("GitHub did not return a supervisor installation token.")
+        if repository_ids is not None:
+            returned_ids = {int(item.get("id")) for item in (result.get("repositories") or []) if isinstance(item, dict) and item.get("id") is not None}
+            if not repository_ids or returned_ids != set(repository_ids):
+                try:
+                    self.revoke_installation_token(token)
+                except Exception:
+                    self._pending_revocations.add(token)
+                raise GitHubAppError("GitHub did not confirm the exact requested supervisor repository restriction.")
         effective = {str(name): str(level) for name, level in (result.get("permissions") or {}).items()}
         try:
             self._verify_effective_permissions(effective, installed)
@@ -250,9 +276,10 @@ class GitHubAppTokenBroker:
             "token": token,
             "expires_at": result.get("expires_at"),
             "permissions": effective,
+            "repository_ids": repository_ids,
         }
 
-    def mint_for_capabilities(self, capabilities: set[str] | frozenset[str]) -> dict[str, Any]:
+    def mint_for_capabilities(self, capabilities: set[str] | frozenset[str], repository_ids: list[int] | None = None) -> dict[str, Any]:
         # Metadata is read-only and required for repository-scoped API calls.
         permissions: dict[str, str] = {"metadata": "read"}
         for capability in capabilities:
@@ -264,7 +291,7 @@ class GitHubAppTokenBroker:
             for name, level in mapping.items():
                 if permissions.get(name) != "write":
                     permissions[name] = level
-        return self.mint_installation_token(permissions)
+        return self.mint_installation_token(permissions, repository_ids=repository_ids)
 
     def request_with_token(
         self,

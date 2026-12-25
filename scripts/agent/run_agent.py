@@ -39,8 +39,8 @@ GENERATED_DIRS = {
 }
 SENSITIVE_NAMES = {
     ".dev.vars", "wrangler.toml", "credentials.json", "secrets.json",
-    ".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519",
-    "authorized_keys", "known_hosts", "lingua-db",
+    ".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+    "authorized_keys", "known_hosts",
 }
 SENSITIVE_SUFFIXES = (
     ".pem", ".p12", ".pfx", ".key", ".keystore",
@@ -106,6 +106,7 @@ def record_usage(route: ModelRoute, response: Any) -> None:
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "total_tokens": total_tokens,
+        "status": "success",
     })
     cap = MAX_PROVIDER_TOKENS_PER_RUN.get(route.provider)
     provider_total = sum(
@@ -167,12 +168,31 @@ def model_client(route: ModelRoute) -> OpenAI:
 
 
 def ask(route: ModelRoute, messages: list[dict[str, Any]], max_tokens: int = 2500) -> str:
-    response = model_client(route).chat.completions.create(
-        model=route.model,
-        messages=messages,
-        temperature=0.1,
-        max_tokens=max_tokens,
-    )
+    request_attempted = False
+    try:
+        client = model_client(route)
+        request_attempted = True
+        response = client.chat.completions.create(
+            model=route.model,
+            messages=messages,
+            temperature=0.1,
+            max_tokens=max_tokens,
+        )
+    except Exception as exc:
+        # Failed internal fallback attempts are visible in usage telemetry.
+        # A received successful response is recorded only by record_usage below.
+        USAGE.append({
+            "provider": route.provider,
+            "model": route.model,
+            "configured_model": route.model,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "status": "failed",
+            "request_attempted": request_attempted,
+            "error_type": type(exc).__name__,
+        })
+        raise
     record_usage(route, response)
     text = response.choices[0].message.content
     if not text:
@@ -215,6 +235,9 @@ def load_task_grant() -> None:
         raise RuntimeError("The supervisor task grant signature is invalid.")
     if int(time.time()) >= ACTIVE_GRANT.expires_at:
         raise RuntimeError("The supervisor task grant has expired.")
+    active_route = os.environ.get("AGENT_ROUTE", "").strip()
+    if ACTIVE_GRANT.route_id is not None and ACTIVE_GRANT.route_id != active_route:
+        raise RuntimeError("The signed task grant route_id does not match the active worker route.")
     PERMISSION_AUDIT.append({"event": "worker_grant_accepted", **ACTIVE_GRANT.public_record()})
     delegated_token = os.environ.get("DELEGATED_GITHUB_TOKEN", "").strip()
     repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
@@ -262,7 +285,6 @@ def _relative_safe_path(raw: str) -> tuple[Path, str]:
     if any(
         part.startswith(".env")
         or part in SENSITIVE_NAMES
-        or "lingua-db" in part
         or "secret" in part
         or "credential" in part
         or part.endswith(SENSITIVE_SUFFIXES)
@@ -959,7 +981,9 @@ def main() -> int:
     specialist_mode = os.environ.get("DELEGATED_SPECIALIST_MODE", "").strip().lower() == "true"
     specialist_role = os.environ.get("AGENT_ROLE", "coder").strip()
     if specialist_mode:
-        READ_ONLY_TASK = not has_capability("repo.write")
+        read_only_capabilities = frozenset({"repo.discover", "repo.read", "checks.read", "pull_request.read", "issues.read", "discussions.read", "workflow.read", "repository.settings.read", "collaborators.read", "releases.read", "deployments.read", "environments.read", "pages.read", "statuses.read", "projects.read", "secret_scanning.read", "code_scanning.read", "dependabot.read", "actions.secrets.read"})
+        granted = ACTIVE_GRANT.capabilities if ACTIVE_GRANT else frozenset()
+        READ_ONLY_TASK = granted.issubset(read_only_capabilities)
 
     if specialist_mode:
         print(

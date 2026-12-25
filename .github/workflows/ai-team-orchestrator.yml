@@ -85,7 +85,11 @@ jobs:
           sys.path.insert(0, ".ai-team-engine/scripts/agent")
           from github_app import GitHubAppTokenBroker
           broker = GitHubAppTokenBroker.from_environment()
-          issued = broker.mint_for_capabilities({"repo.read", "repo.write", "pull_request.create"})
+          target_repository_id = broker.repository_id(os.environ["TARGET_REPO"])
+          issued = broker.mint_for_capabilities(
+              {"repo.read", "repo.write", "pull_request.create"},
+              repository_ids=[target_repository_id],
+          )
           token = issued["token"]
           print(f"::add-mask::{token}")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
@@ -181,6 +185,7 @@ jobs:
           AI_TEAM_CACHE_DIR: ${{ runner.temp }}/ai-team-cache
           TARGET_REPO_COMMIT_SHA: ${{ env.TARGET_REPO_COMMIT_SHA }}
           GITHUB_REPOSITORY: ${{ env.TARGET_REPO }}
+          BASE_BRANCH: ${{ inputs.base_branch || 'main' }}
           SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
           MODEL_ROUTE_HEALTH_JSON: ${{ env.MODEL_ROUTE_HEALTH_JSON }}
           SUPERVISOR_FALLBACK_ROUTE_IDS: ${{ env.SUPERVISOR_FALLBACK_ROUTE_IDS }}
@@ -240,6 +245,15 @@ jobs:
           fi
           if [[ ! -s "${RUNNER_TEMP}/task_status.json" ]]; then
             printf '%s\n' '{"overall_status":"FAILED_OR_NOT_STARTED","subtasks":[],"draft_pr_url":null}' > "${RUNNER_TEMP}/task_status.json"
+          fi
+          if [[ "${{ steps.execute.outcome }}" != "success" ]]; then
+            {
+              echo "## AI Team orchestration status"
+              echo ""
+              echo "- Orchestration step outcome: **${{ steps.execute.outcome }}**"
+              echo "- A fallback status report was generated because orchestration did not complete successfully."
+              echo "- No merge was performed."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Commit and publish reviewable changes as a Draft PR

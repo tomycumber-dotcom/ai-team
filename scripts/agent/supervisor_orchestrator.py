@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import hashlib
 import os
 import re
 import subprocess
@@ -18,7 +19,7 @@ from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS, safe_repo_pat
 from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length, rank_model_routes, route_supports_work_type
 from acceptance_gate import FINAL_ACCEPTANCE_SCHEMA, validate_final_acceptance
 from permissions import SUPERVISOR_CAPABILITIES
-from team_budget import (ProviderQuotaLedger, RouteQuotaState, SubtaskOutcome, TaskStatusReport, load_provider_health_cache, save_provider_health_cache, expire_quarantines, save_repo_map_cache, load_repo_map_cache)
+from team_budget import (ProviderQuotaLedger, RouteQuotaState, SubtaskOutcome, TaskStatusReport, load_provider_health_cache, save_provider_health_cache, expire_quarantines, save_repo_map_cache, load_repo_map_cache, repo_map_cache_path)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,12 +32,16 @@ LAST_REVIEWED_SHA: str | None = None
 LAST_TESTED_SHA: str | None = None
 PROVIDER_USAGE: dict[str, dict[str, int]] = {}
 LAST_PROVIDER_USED: str | None = None
+READ_ONLY_CAPABILITIES = frozenset({"repo.discover", "repo.read", "checks.read", "pull_request.read", "issues.read", "discussions.read", "workflow.read", "repository.settings.read", "collaborators.read", "releases.read", "deployments.read", "environments.read", "pages.read", "statuses.read", "projects.read", "secret_scanning.read", "code_scanning.read", "dependabot.read", "actions.secrets.read"})
 
 QUOTA_LEDGER: ProviderQuotaLedger | None = None
 QUOTA_ROUTE_CATALOG: dict[str, Any] = {}
 TASK_OUTCOMES: list[SubtaskOutcome] = []
 RUN_TERMINAL_STATE = "PENDING"
 RUN_TERMINAL_ERROR = ""
+RUN_TASK_FINGERPRINT = ""
+RUN_BASE_SHA = ""
+RUN_TARGET_REPO = ""
 STATE_LOCK = threading.RLock()
 BRANCH_SYNC_LOCK = threading.RLock()
 RESUMED_SUBTASK_IDS: set[str] = set()
@@ -182,6 +187,8 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
     payload = {
         "overall_status": RUN_TERMINAL_STATE if RUN_TERMINAL_STATE != "PENDING" else report.overall_state(),
         "target_repo": report.target_repo, "branch": report.branch,
+        "task_fingerprint": RUN_TASK_FINGERPRINT,
+        "base_sha": RUN_BASE_SHA,
         "supervisor_route": report.supervisor_route, "draft_pr_url": report.draft_pr_url,
         "subtasks": [item.__dict__ for item in report.subtasks],
         "quota_snapshot": ledger.supervisor_brief(),
@@ -222,12 +229,14 @@ def provider_usage_snapshot() -> dict[str, dict[str, int]]:
 def _provider_diversity_key(route_id, route, avoid_provider=None):
     provider = str(route.provider).casefold()
     avoid = str(avoid_provider or "").casefold()
-    used = PROVIDER_USAGE.get(route.provider, {})
+    with STATE_LOCK:
+        used = dict(PROVIDER_USAGE.get(route.provider, {}))
+        last_provider = LAST_PROVIDER_USED
     usage = int(used.get("calls", 0)) + int(used.get("delegations", 0))
     return (
         0 if avoid and provider != avoid else 1 if avoid else 0,
         usage,
-        1 if LAST_PROVIDER_USED and provider == LAST_PROVIDER_USED.casefold() else 0,
+        1 if last_provider and provider == last_provider.casefold() else 0,
     )
 
 
@@ -459,11 +468,15 @@ def build_plan_with_gemini(task: str) -> str:
             model=model, contents=plan_prompt(task),
             config={"response_mime_type": "application/json", "response_schema": PLAN_SCHEMA},
         )
-        _record_route_result(route_id, success=True, tokens_used=int(getattr(getattr(response, "usage_metadata", None), "total_token_count", 0) or 0))
+        validated = validate_plan(_strip_json_fence(response.text or ""), "Configured primary supervisor")
     except Exception as exc:
         _record_route_result(route_id, success=False, error=exc)
         raise
-    return validate_plan(_strip_json_fence(response.text or ""), "Configured primary supervisor")
+    _record_route_result(
+        route_id, success=True,
+        tokens_used=int(getattr(getattr(response, "usage_metadata", None), "total_token_count", 0) or 0),
+    )
+    return validated
 
 
 def _generate_plan_with_openai_fallback(task: str) -> str:
@@ -490,9 +503,12 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
                 response_format={"type": "json_object"},
                 max_tokens=5000,
             )
-            _record_route_result(route_id, success=True, tokens_used=int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0))
             raw = _strip_json_fence(response.choices[0].message.content or "")
             validated = validate_plan(raw, f"Fallback supervisor {route_id}")
+            _record_route_result(
+                route_id, success=True,
+                tokens_used=int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0),
+            )
             ORCHESTRATION_AUDIT.append({
                 "event": "supervisor_route_succeeded",
                 "stage": "planning",
@@ -546,7 +562,7 @@ def build_plan(task: str, context_brief: str = "") -> str:
     winner = ranked[0] if ranked else None
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
-    gemini_selected = bool(winner and winner.provider.casefold() == "gemini" and gemini_key) and gemini_preflight not in {"false", "0", "no"}
+    gemini_selected = bool(winner and winner.provider.casefold() == "gemini" and gemini_key) 
     model = winner.model if gemini_selected and winner is not None else _selected_gemini_model()
     gemini_route_id = _route_id_for_provider("Gemini", model)
     if context_brief:
@@ -573,7 +589,7 @@ def build_plan(task: str, context_brief: str = "") -> str:
             print("Central planning succeeded with the configured Gemini route.")
             return plan
         except Exception as exc:
-            _record_route_result(gemini_route_id, success=False, error=exc)
+            # build_plan_with_gemini owns the one ledger record for each Gemini attempt.
             last_error = exc
             if not is_transient_provider_error(exc) or is_daily_quota_error(exc):
                 break
@@ -931,6 +947,9 @@ def run_delegated_specialist(
     # A stale model-selected route is a routing signal, not a permission failure.
     # Keep all healthy tool routes eligible; signed TaskGrant/tool gates remain authoritative.
     if arguments.get("_parallel_dispatch") is True:
+        if not capabilities.issubset(READ_ONLY_CAPABILITIES):
+            rejected = sorted(capabilities - READ_ONLY_CAPABILITIES)
+            raise PermissionError("Parallel dispatch permits only explicit read-only capabilities; rejected: " + ", ".join(rejected))
         parallel_state = QUOTA_LEDGER.routes.get(route) if QUOTA_LEDGER is not None else None
         if (
             route not in available_routes or parallel_state is None
@@ -977,6 +996,8 @@ def run_delegated_specialist(
         role=role,
         capabilities=capabilities,
         ttl_seconds=max(1, min(ttl, 3600)),
+        work_type=work_type,
+        route_id=candidate_ids[0],
     )
     try:
         report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
@@ -1253,13 +1274,36 @@ def run_delegated_specialist(
 
 
 
-def parse_resume_status_json(raw: str) -> tuple[list[SubtaskOutcome], set[str], str]:
-    """Load completed prior subtasks; malformed or empty input safely disables resume."""
+def normalized_task_fingerprint(task: str) -> str:
+    """Fingerprint the normalized prompt without storing prompt text in resume metadata."""
+    normalized = " ".join(str(task or "").split())
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def parse_resume_status_json(
+    raw: str, *, target_repo: str = "", task_fingerprint: str = "", base_sha: str = ""
+) -> tuple[list[SubtaskOutcome], set[str], str]:
+    """Load completed subtasks only when repository, normalized task, and base SHA match."""
     if not str(raw or "").strip():
         return [], set(), "Resume input is empty; running the full task normally."
     try:
         payload = json.loads(raw)
-        rows = payload.get("subtasks") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict):
+            raise ValueError("resume JSON must be an object")
+        expected = {
+            "target_repo": target_repo,
+            "task_fingerprint": task_fingerprint,
+            "base_sha": base_sha,
+        }
+        if not all(isinstance(value, str) and value.strip() for value in expected.values()):
+            return [], set(), "WARNING: resume binding context is incomplete; ignoring resume and running full execution."
+        mismatches = [key for key, value in expected.items() if payload.get(key) != value]
+        if mismatches:
+            return [], set(), (
+                "WARNING: stale or mismatched resume_status_json rejected ("
+                + ", ".join(mismatches) + " mismatch); running full execution."
+            )
+        rows = payload.get("subtasks")
         if not isinstance(rows, list):
             raise ValueError("resume JSON must contain a subtasks array")
         resumed: list[SubtaskOutcome] = []
@@ -1335,9 +1379,9 @@ def can_parallelize_subtasks(items: list[dict[str, object]], route_catalog=None)
             return False
         seen_providers.add(provider)
         caps = {str(x) for x in item.get("capabilities", [])}
-        # Shared task-branch writes are not yet path-enforced by the signed grant.
-        # Parallel execution is therefore restricted to read-only specialist grants.
-        if caps.intersection({"repo.write", "repo.delete", "workflow.write", "pull_request.create"}):
+        # Parallel workers are limited to the canonical read-only capability ceiling.
+        # This rejects every mutation, including delete, branch, workflow, settings, and PR review.
+        if not caps or not caps.issubset(READ_ONLY_CAPABILITIES):
             return False
     return True
 
@@ -1478,19 +1522,23 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
     overview = github.execute("repository_overview", {})
     cache_dir = Path(os.environ.get("AI_TEAM_CACHE_DIR", "/tmp/ai-team-cache"))
     target_repo = os.environ.get("GITHUB_REPOSITORY", "unknown")
+    base_branch = os.environ.get("BASE_BRANCH", "main").strip() or "main"
     commit_sha = os.environ.get("TARGET_REPO_COMMIT_SHA", "").strip()
     if not commit_sha:
         try:
             commit_sha = current_head_sha()
         except Exception:
             commit_sha = "unknown"
-    cached_map = load_repo_map_cache(
-        cache_dir / "repo_map_cache.json", target_repo=target_repo, commit_sha=commit_sha
+    cache_path = repo_map_cache_path(
+        cache_dir, target_repo=target_repo, base_branch=base_branch, commit_sha=commit_sha
     ) if commit_sha != "unknown" else None
+    cached_map = load_repo_map_cache(
+        cache_path, target_repo=target_repo, commit_sha=commit_sha, base_branch=base_branch
+    ) if cache_path is not None else None
     if cached_map is not None:
         tree = cached_map
     else:
-        tree = github.execute("list_repository_files", {"ref": "main"})
+        tree = github.execute("list_repository_files", {"ref": base_branch})
         entries = tree.get("files", tree) if isinstance(tree, dict) else tree
         file_paths = []
         if isinstance(entries, list):
@@ -1503,20 +1551,22 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
             for path in file_paths
             for index in range(1, len(path.split("/")))
         })
-        try:
-            save_repo_map_cache(
-                cache_dir / "repo_map_cache.json",
-                target_repo=target_repo,
-                commit_sha=commit_sha,
-                summary={"directories": directories, "files": sorted(set(file_paths))},
-            )
-        except (OSError, ValueError, TypeError) as exc:
-            print(f"Repository map cache save skipped: {type(exc).__name__}: {exc}")
+        if cache_path is not None:
+            try:
+                save_repo_map_cache(
+                    cache_path,
+                    target_repo=target_repo,
+                    commit_sha=commit_sha,
+                    base_branch=base_branch,
+                    summary={"directories": directories, "files": sorted(set(file_paths))},
+                )
+            except (OSError, ValueError, TypeError) as exc:
+                print(f"Repository map cache save skipped: {type(exc).__name__}: {exc}")
     guidance_files: dict[str, str] = {}
-    for guidance_path in ("AGENTS.md", ".ai/SUPERVISOR_RULES.md", "README.md", "docs/agent-setup.md"):
+    for guidance_path in ("AGENTS.md", ".ai/TEAM_RULES.md", "README.md", "docs/agent-setup.md"):
         try:
             result = github.execute(
-                "read_repository_file", {"path": guidance_path, "ref": "main"}
+                "read_repository_file", {"path": guidance_path, "ref": base_branch}
             )
             guidance_files[guidance_path] = str(result.get("content", ""))
         except Exception as exc:
@@ -1793,7 +1843,6 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
 
             record_provider_use(route.provider)
             response = client.chat.completions.create(**kwargs)
-            _record_route_result(route_id, success=True, tokens_used=int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0))
             message = response.choices[0].message
             text = message.content or ""
             calls = message.tool_calls or []
@@ -1815,6 +1864,10 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                 arguments = json.loads(call.function.arguments or "{}")
                 parts.append(types.Part.from_function_call(name=call.function.name, args=arguments))
             content = types.Content(role="model", parts=parts)
+            _record_route_result(
+                route_id, success=True,
+                tokens_used=int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0),
+            )
             ORCHESTRATION_AUDIT.append({
                 "event": "supervisor_fallback_used",
                 "route_id": route_id,
@@ -1891,13 +1944,16 @@ def generate_gemini_with_retries(
             response = client.models.generate_content(
                 model=model, contents=contents, config=config,
             )
-            _record_route_result(_route_id_for_provider("Gemini", model), success=True, tokens_used=int(getattr(getattr(response, "usage_metadata", None), "total_token_count", 0) or 0))
             if stage == "final acceptance review":
                 json.loads(_strip_json_fence(response.text or ""))
             elif stage == "supervisor control loop":
                 candidate = response.candidates[0].content if response.candidates else None
                 if candidate is None:
                     raise RuntimeError("Primary supervisor returned no candidate content.")
+            _record_route_result(
+                _route_id_for_provider("Gemini", model), success=True,
+                tokens_used=int(getattr(getattr(response, "usage_metadata", None), "total_token_count", 0) or 0),
+            )
             ORCHESTRATION_AUDIT.append({
                 "event": "supervisor_route_succeeded",
                 "stage": stage,
@@ -1908,6 +1964,9 @@ def generate_gemini_with_retries(
             return response
         except Exception as exc:
             last_error = exc
+            # Every failed Gemini control-loop request, including 503 and daily 429,
+            # is recorded exactly once before retry/rotation decisions.
+            _record_route_result(_route_id_for_provider("Gemini", model), success=False, error=exc)
             if not is_transient_provider_error(exc):
                 try:
                     _fallback_supervisor_routes()
@@ -2121,8 +2180,21 @@ def run_gemini_supervisor(
     declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
     route_catalog = available_executable_model_routes()
     initialize_quota_ledger(route_catalog)
-    global RESUMED_SUBTASK_IDS
-    resumed_rows, RESUMED_SUBTASK_IDS, resume_message = parse_resume_status_json(os.environ.get("RESUME_STATUS_JSON", ""))
+    global RESUMED_SUBTASK_IDS, RUN_TASK_FINGERPRINT, RUN_BASE_SHA, RUN_TARGET_REPO
+    RUN_TARGET_REPO = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    RUN_TASK_FINGERPRINT = normalized_task_fingerprint(task)
+    RUN_BASE_SHA = os.environ.get("TARGET_REPO_COMMIT_SHA", "").strip()
+    if not RUN_BASE_SHA:
+        try:
+            RUN_BASE_SHA = current_head_sha()
+        except Exception:
+            RUN_BASE_SHA = ""
+    resumed_rows, RESUMED_SUBTASK_IDS, resume_message = parse_resume_status_json(
+        os.environ.get("RESUME_STATUS_JSON", ""),
+        target_repo=RUN_TARGET_REPO,
+        task_fingerprint=RUN_TASK_FINGERPRINT,
+        base_sha=RUN_BASE_SHA,
+    )
     print(resume_message)
     for resumed in resumed_rows:
         _record_subtask(resumed)

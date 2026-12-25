@@ -11,6 +11,8 @@ on:
       - ".ai/**"
       - "scripts/agent/**"
       - "docs/**"
+      - "AGENTS.md"
+      - "README.md"
   push:
     branches: [main, "fix/**"]
     paths:
@@ -20,6 +22,8 @@ on:
       - ".ai/**"
       - "scripts/agent/**"
       - "docs/**"
+      - "AGENTS.md"
+      - "README.md"
 
 permissions:
   contents: read

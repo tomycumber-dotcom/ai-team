@@ -1,0 +1,79 @@
+PHASE 6 SECURITY FIX REPORT
+Repository: tomycumber-dotcom/ai-team
+Pull request: #47 — https://github.com/tomycumber-dotcom/ai-team/pull/47
+Branch: fix/phase6-security-quota-contract-hardening
+Status: COMPLETE — READY FOR HUMAN REVIEW
+Latest validated code HEAD SHA: db007fb66f3fc9f0bd6202b402ebea9def3b738e
+Validation date: 2026-12-25 (UTC)
+
+1. EXACT PHASE 6B FILES MODIFIED
+- .github/workflows/guard.yml
+- PHASE6_SECURITY_FIX_REPORT.txt
+- scripts/agent/config.py
+- scripts/agent/model_classification.py
+- scripts/agent/run_agent.py
+- scripts/agent/smoke_test.py
+- scripts/agent/supervisor_orchestrator.py
+- scripts/agent/team_budget.py
+- scripts/agent/test_phase5_v2.py
+- scripts/agent/test_phase6b_regressions.py
+
+2. P0/P1 REQUIREMENT-TO-TEST TRACEABILITY
+- Repository-ID installation-token scope fails closed for mismatched and unconfirmed repository IDs:
+  - Phase6BTokenScopeTests.test_repository_id_mismatch_fails_closed_and_revokes_token
+  - Phase6BTokenScopeTests.test_unconfirmed_repository_id_fails_closed_and_revokes_token
+- Role/work-type capability ceilings and signed route_id binding:
+  - Phase6BPermissionAndDispatchTests.test_review_and_testing_roles_cannot_receive_repo_write
+  - Phase6BPermissionAndDispatchTests.test_route_id_is_signed_and_tampering_is_detected
+- Parallel dispatch rejects mutating capabilities, including repo.delete_file, branch.create, workflow.dispatch, repository.settings.write, and pull_request.review:
+  - Phase6BPermissionAndDispatchTests.test_parallel_dispatch_rejects_every_mutating_capability
+- Sensitive-path parity across broker read/write path validation, local agent path validation, and CI guard patterns:
+  - Phase6BSensitivePathTests.test_runtime_broker_and_local_agent_reject_sensitive_paths
+  - Phase6BSensitivePathTests.test_ci_guard_contains_matching_sensitive_globs
+- Exact-once failure accounting for Gemini planning, Gemini supervisor control-loop 503/daily-429 failures, and run_agent fallback attempts:
+  - Phase6BQuotaAccountingTests.test_gemini_planning_failure_is_not_recorded_twice_by_build_plan
+  - Phase6BQuotaAccountingTests.test_gemini_control_loop_503_and_daily_429_are_recorded_once
+  - Phase6BQuotaAccountingTests.test_run_agent_fallback_failure_and_success_are_reported_once_each
+- Smart Resume rejects mismatched target_repo, task_fingerprint, and base_sha; exact bindings are accepted:
+  - Phase6BSmartResumeTests.test_resume_rejects_each_binding_mismatch
+  - Phase6BSmartResumeTests.test_resume_accepts_only_exact_binding
+  - Phase5ResumeTests.test_completed_subtasks_are_resumed_and_incomplete_ones_are_not
+- One canonical non-tool model classifier is shared by config.py and smoke_test.py; generic audio and the required specialized model markers are excluded:
+  - Phase6BClassifierCacheAndRankingTests.test_shared_classifier_excludes_audio_and_all_specialized_families
+- Repo-map cache keys isolate target repository, case-sensitive base_branch, and commit SHA:
+  - Phase6BClassifierCacheAndRankingTests.test_repo_map_cache_isolated_by_base_branch
+  - Phase5PersistentCacheTests.test_repo_map_cache_requires_exact_repository_and_commit
+- adaptive_bonus is a final tie-breaker after task fit, quality tier, and provider diversity:
+  - Phase6BClassifierCacheAndRankingTests.test_adaptive_bonus_is_only_a_final_tie_breaker_after_quality_and_diversity
+
+3. VERIFIED CI RESULTS ON CODE HEAD db007fb66f3fc9f0bd6202b402ebea9def3b738e
+- Workflow: AI Team Validation
+- Run number: 676
+- Run ID: 51712366513
+- Conclusion: SUCCESS
+- Compile agent modules: SUCCESS
+- Offline unit tests: 224 passed; 0 failures; 0 errors; 0 skipped.
+- Test log: "Ran 224 tests in 0.271s" followed by "OK".
+
+- Workflow: AI Team — Sensitive File Guard
+- Run number: 494
+- Run ID: 51712366442
+- Conclusion: SUCCESS
+- Changed-path sensitive-file guard step: SUCCESS.
+
+4. EXECUTION SAFETY
+- No live AI model or provider API calls were made during Phase 6B implementation or verification.
+- No OpenRouter discovery, smoke_test.py live execution, or live orchestrator workflow was invoked.
+- CI verification used compilation and offline unit tests; provider/model interactions in tests were mocked.
+- No GitHub Secret or Variable values were read, printed, copied, or modified.
+- No secret values were exposed.
+- All repository changes were confined to fix/phase6-security-quota-contract-hardening.
+- main was not modified; PR #47 was not merged; no force-push was performed.
+- PR #47 remains Draft and is not merged.
+
+5. REMAINING MANUAL OWNER ACTIONS
+- Preserve a copy of this report, then delete PHASE6_SECURITY_FIX_REPORT.txt from the branch when the report is no longer needed.
+- Enable Branch Protection on main and configure the required status checks and review requirements.
+- Complete human review of PR #47, then merge it manually only after approving the final diff and repository protection settings.
+
+END OF REPORT

@@ -13,6 +13,7 @@ from config import (
     available_model_routes, configured_model_routes, provider_secret_value,
     route_supports_work_type, rank_model_routes,
 )
+from model_classification import classify_model
 
 
 # Retry only transient provider-capacity/network failures. Authentication, model-name,
@@ -24,16 +25,9 @@ TRANSIENT_FAILURE_MARKERS = (
     "TOO MANY REQUESTS", "RATE_LIMIT", "RATE-LIMITED",
     "TIMED OUT", "TIMEOUT", "CONNECTION RESET", "TEMPORARILY UNAVAILABLE",
 )
-NON_TOOL_MODEL_MARKERS = (
-    "audio", "tts", "whisper", "orpheus", "voice", "transcribe",
-    "embedding", "rerank", "guard", "safeguard", "pii", "decider",
-)
-
-
 def is_non_tool_model(model: str) -> bool:
-    """Reject specialist model classes that cannot satisfy the tool-call contract."""
-    name = str(model or "").casefold()
-    return any(marker in name for marker in NON_TOOL_MODEL_MARKERS)
+    """Use the canonical model-family classifier shared with configuration."""
+    return not classify_model(model)[0]
 
 
 def route_is_preflight_eligible(route: Any) -> bool:
@@ -184,19 +178,16 @@ def main(preflight_mode: str | None = None) -> int:
         print("PREFLIGHT SKIPPED | offline mode selected; zero provider requests made.")
         return 0
 
-    gemini_model = os.environ.get("GEMINI_MODEL", "gemini-helium")
-    if is_non_tool_model(gemini_model):
-        gemini_ok, gemini_detail = False, f"SKIP | non-tool model class: {gemini_model}"
-    else:
-        gemini_ok, gemini_detail = probe_with_retries(probe_gemini_helium)
-    print(("PASS" if gemini_ok else "UNAVAILABLE") + " | OPTIONAL_CENTRAL_ROUTE | gemini-helium | " + gemini_detail)
+    # Gemini-native planning is selected from the same ranked healthy route set below.
+    # Never spend an additional probe on a hard-coded Gemini model.
+    gemini_ok, gemini_detail = False, "NOT PROBED | evaluated through the ranked configured route set"
 
     configured = configured_model_routes()
     if not os.environ.get("MODEL_ROUTES_JSON", "").strip() and not any(
         os.environ.get(name, "").strip()
         for name in (
-            "GEMINI_MODELS", "NVIDIA_MODELS", "OPENROUTER_MODELS",
-            "XKIRO_QWEN3_CODE_PLUS",
+            "EXPLABS_MODELS", "FREEMODELIN_MODELS", "GEMINI_MODELS",
+            "GROQ_MODELS", "NVIDIA_MODELS", "OPENROUTER_MODELS", "XKIRO_MODELS",
         )
     ):
         print("CONFIG INFO | No provider model-list variables are set; built-in routes remain available.")
@@ -236,9 +227,6 @@ def main(preflight_mode: str | None = None) -> int:
     healthy: list[str] = []
     failures = 0
     exhausted_providers: set[str] = set()
-    if not gemini_ok and is_daily_quota_exhaustion(gemini_detail):
-        exhausted_providers.add("gemini")
-
     for identity, route_ids in aliases.items():
         route = all_routes[route_ids[0]]
         provider_key = route.provider.casefold()
@@ -267,12 +255,12 @@ def main(preflight_mode: str | None = None) -> int:
     if github_env:
         with open(github_env, "a", encoding="utf-8") as handle:
             handle.write("MODEL_ROUTE_HEALTH_JSON=" + json.dumps(healthy_ids) + "\n")
-            handle.write("GEMINI_HELIUM_PREFLIGHT_OK=" + ("true" if gemini_ok else "false") + "\n")
+            handle.write("GEMINI_HELIUM_PREFLIGHT_OK=" + ("true" if "gemini" in {all_routes[r].provider.casefold() for r in healthy_ids} else "false") + "\n")
             handle.write("SUPERVISOR_FALLBACK_ROUTE_IDS=" + json.dumps(fallback_route_ids) + "\n")
             if fallback_route_ids:
                 handle.write("SUPERVISOR_FALLBACK_ROUTE_ID=" + fallback_route_ids[0] + "\n")
 
-    print(f"\nPREFLIGHT SUMMARY | mode={mode} | Gemini Helium={'PASS' if gemini_ok else 'UNAVAILABLE'} | healthy_tool_routes={len(healthy_ids)} | supervisor_routes={json.dumps(fallback_route_ids)} | unavailable_routes={failures}")
+    print(f"\nPREFLIGHT SUMMARY | mode={mode} | Gemini route status={gemini_detail} | healthy_tool_routes={len(healthy_ids)} | supervisor_routes={json.dumps(fallback_route_ids)} | unavailable_routes={failures}")
     if not fallback_route_ids:
         print("No credentialed route passed live tool-call verification; no supervisor route is available.", file=sys.stderr)
         return 1

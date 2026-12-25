@@ -15,6 +15,8 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
+from model_classification import classify_model
+
 
 @dataclass(frozen=True)
 class ModelRoute:
@@ -156,24 +158,8 @@ def _split_model_list(raw: str, variable_name: str) -> list[str]:
     return unique
 
 
-NON_TOOL_MODEL_PATTERNS = (
-    "embedding", "rerank", "tts", "whisper", "orpheus", "voice",
-    "transcribe", "live-translate", "guard", "safeguard", "pii", "decider",
-)
-
-def _model_class(model: str) -> tuple[bool, tuple[str, ...]]:
-    key = model.casefold()
-    matches = tuple(pattern for pattern in NON_TOOL_MODEL_PATTERNS if pattern in key)
-    if not matches:
-        return True, ()
-    tags = {"non_tool_model", "specialized_inference"}
-    if any(x in key for x in ("embedding", "rerank")):
-        tags.add("retrieval")
-    if any(x in key for x in ("tts", "whisper", "orpheus", "voice", "transcribe", "live-translate")):
-        tags.add("audio")
-    if any(x in key for x in ("guard", "safeguard", "pii", "decider")):
-        tags.add("safety")
-    return False, tuple(sorted(tags))
+# Compatibility alias; classification logic lives in model_classification.py.
+_model_class = classify_model
 
 def _quality_tier(model: str) -> int:
     key = model.casefold()
@@ -380,7 +366,7 @@ def discover_openrouter_free_routes(*, timeout: float = 12.0, limit: int = 80) -
             capabilities=tuple(capabilities),
             task_types=tuple(str(value).lower() for value in task_types if isinstance(value, str)),
             context_window=context_window if isinstance(context_window, int) and context_window > 0 else None,
-            supports_tools=True,
+            supports_tools=classify_model(model_id)[0],
         )
         if len(discovered) >= limit:
             break

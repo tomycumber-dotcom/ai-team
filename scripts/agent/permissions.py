@@ -51,6 +51,7 @@ class TaskGrant:
     capabilities: frozenset[str]
     expires_at: int
     signature: str
+    route_id: str | None = None
 
     def public_record(self) -> dict[str, object]:
         return {
@@ -60,6 +61,7 @@ class TaskGrant:
             "role": self.role,
             "capabilities": sorted(self.capabilities),
             "expires_at": self.expires_at,
+            "route_id": self.route_id,
         }
 
     def to_wire(self) -> dict[str, object]:
@@ -74,6 +76,7 @@ class TaskGrant:
             role=str(payload["role"]),
             capabilities=frozenset(str(item) for item in payload["capabilities"]),
             expires_at=int(payload["expires_at"]),
+            route_id=str(payload["route_id"]) if payload.get("route_id") is not None else None,
             signature=str(payload["signature"]),
         )
 
@@ -132,6 +135,8 @@ class PermissionBroker:
         role: str,
         capabilities: Iterable[str],
         ttl_seconds: int = 1800,
+        work_type: str = "implementation",
+        route_id: str | None = None,
     ) -> TaskGrant:
         if not task_id.strip() or not agent_id.strip():
             raise ValueError("task_id and agent_id are required.")
@@ -144,6 +149,21 @@ class PermissionBroker:
                 "Requested capability is not supported by the installed broker: "
                 + ", ".join(sorted(unknown))
             )
+        normalized_work_type = work_type.strip().lower()
+        restricted_work_types = {"review", "security_audit", "inspection", "research", "testing"}
+        if normalized_work_type in restricted_work_types:
+            blocked = {"repo.write", "repo.delete_file", "workflow.dispatch",
+                       "repository.settings.write", "supervisor.config.write",
+                       "collaborators.manage"}
+            blocked.update(cap for cap in requested if cap.startswith("branch."))
+            if normalized_work_type != "testing":
+                blocked.add("checks.run")
+            if requested & blocked:
+                raise PermissionError("Work-type capability ceiling rejected: " + ", ".join(sorted(requested & blocked)))
+        if not isinstance(work_type, str) or not work_type.strip():
+            raise ValueError("work_type is required.")
+        if route_id is not None and (not isinstance(route_id, str) or not route_id.strip()):
+            raise ValueError("route_id must be a non-empty string when provided.")
         if (
             not isinstance(ttl_seconds, int)
             or isinstance(ttl_seconds, bool)
@@ -157,6 +177,7 @@ class PermissionBroker:
             "role": role,
             "capabilities": sorted(requested),
             "expires_at": int(time.time()) + ttl_seconds,
+            "route_id": route_id,
         }
         grant = TaskGrant(
             grant_id=str(payload["grant_id"]),
@@ -165,6 +186,7 @@ class PermissionBroker:
             role=role,
             capabilities=requested,
             expires_at=int(payload["expires_at"]),
+            route_id=route_id,
             signature=self._signature(payload),
         )
         self.audit.append({"event": "grant_issued", **grant.public_record()})
