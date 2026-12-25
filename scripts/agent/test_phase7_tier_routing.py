@@ -47,6 +47,11 @@ class PhaseSevenRoutingTests(unittest.TestCase):
         )
         self.assertEqual(complexity, "simple")
         self.assertTrue(reason)
+        two_file_complexity, _ = orchestrator.classify_task_complexity(
+            "Create two small files and add a simple unit test.",
+            ["scripts/agent/helper.py", "scripts/agent/test_helper.py"],
+        )
+        self.assertEqual(two_file_complexity, "simple")
         self.ledger()
         orchestrator.CURRENT_TASK_COMPLEXITY = complexity
 
