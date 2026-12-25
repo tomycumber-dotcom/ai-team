@@ -1159,10 +1159,11 @@ class SupervisorAuthorityTests(unittest.TestCase):
         backup_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
             create=Mock(return_value=success_response)
         )))
+        failed_providers = set()
         with (
             patch.object(orchestrator, "QUOTA_LEDGER", None),
             patch.object(orchestrator, "QUOTA_ROUTE_CATALOG", {}),
-            patch.object(orchestrator, "SUPERVISOR_FAILED_PROVIDERS", set()),
+            patch.object(orchestrator, "SUPERVISOR_FAILED_PROVIDERS", failed_providers),
             patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[
                 ("provider-a", route_a), ("provider-a-alt", route_a_alt), ("provider-b", route_b),
             ]),
@@ -1178,7 +1179,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual(openai_client.call_count, 2)
         failed_client.chat.completions.create.assert_called_once()
         backup_client.chat.completions.create.assert_called_once()
-        self.assertIn("providera", orchestrator.SUPERVISOR_FAILED_PROVIDERS)
+        self.assertIn("providera", failed_providers)
 
     def test_fallback_messages_keep_initial_context_and_bound_history_growth(self):
         history = [
