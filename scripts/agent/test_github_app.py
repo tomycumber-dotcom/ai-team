@@ -73,8 +73,8 @@ class GitHubAppEnvironmentTests(unittest.TestCase):
             private_key="-----BEGIN PRIVATE KEY-----\\nexample\\n-----END PRIVATE KEY-----",
             installation_id="987654",
         )
-        with patch.object(broker, "installed_permissions", return_value={"contents": "write", "metadata": "read"}), \\
-             patch.object(broker, "_app_jwt", return_value="app-jwt"), \\
+        with patch.object(broker, "installed_permissions", return_value={"contents": "write", "metadata": "read"}), \
+             patch.object(broker, "_app_jwt", return_value="app-jwt"), \
              patch.object(broker, "_request", side_effect=[
                  {"token": "installation-token", "permissions": {"contents": "write", "metadata": "read"},
                   "repositories": [{"id": 42, "name": "repo", "full_name": "owner/repo"}]},
