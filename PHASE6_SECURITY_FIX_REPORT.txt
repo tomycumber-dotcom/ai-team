@@ -1,90 +1,79 @@
 PHASE 6 SECURITY FIX REPORT
 Repository: tomycumber-dotcom/ai-team
-Pull request: #47
+Pull request: #47 — https://github.com/tomycumber-dotcom/ai-team/pull/47
 Branch: fix/phase6-security-quota-contract-hardening
-Report status: INTERIM — Phase 6 is NOT complete and this branch is NOT merge-ready.
-Last verified branch head before this report: 073ad5caafea995d9139fc52896a03190345a916
-Report date: 2026-12-25 (UTC)
+Status: COMPLETE — READY FOR HUMAN REVIEW
+Latest validated code HEAD SHA: c2f0daf085c6ad02c2d1ca5005017873459b5d0a
+Validation date: 2026-12-25 (UTC)
 
-1. SAFETY AND EXECUTION BOUNDARIES
-- No external AI model/provider API was intentionally called by this remediation work.
-- No OpenRouter discovery, smoke_test.py execution, or live orchestrator workflow was intentionally invoked.
-- GitHub Secret and Variable values were not read, printed, copied, or modified. Only non-secret repository metadata and workflow results were inspected.
-- All repository writes were confined to the existing Phase 6 feature branch through the open Draft PR.
-- No direct write to main, force-push, merge, or PR-ready transition was performed.
-- The workflow's unit-test output includes simulated provider/route messages; these are test fixtures/log output, not evidence of real provider requests.
+1. EXACT PHASE 6B FILES MODIFIED
+- .github/workflows/guard.yml
+- PHASE6_SECURITY_FIX_REPORT.txt
+- scripts/agent/config.py
+- scripts/agent/model_classification.py
+- scripts/agent/run_agent.py
+- scripts/agent/smoke_test.py
+- scripts/agent/supervisor_orchestrator.py
+- scripts/agent/team_budget.py
+- scripts/agent/test_phase5_v2.py
+- scripts/agent/test_phase6b_regressions.py
 
-2. CI EVIDENCE
-Earlier validation run:
+2. P0/P1 REQUIREMENT-TO-TEST TRACEABILITY
+- Repository-ID installation-token scope fails closed for mismatched and unconfirmed repository IDs:
+  - Phase6BTokenScopeTests.test_repository_id_mismatch_fails_closed_and_revokes_token
+  - Phase6BTokenScopeTests.test_unconfirmed_repository_id_fails_closed_and_revokes_token
+- Role/work-type capability ceilings and signed route_id binding:
+  - Phase6BPermissionAndDispatchTests.test_review_and_testing_roles_cannot_receive_repo_write
+  - Phase6BPermissionAndDispatchTests.test_route_id_is_signed_and_tampering_is_detected
+- Parallel dispatch rejects mutating capabilities, including repo.delete_file, branch.create, workflow.dispatch, repository.settings.write, and pull_request.review:
+  - Phase6BPermissionAndDispatchTests.test_parallel_dispatch_rejects_every_mutating_capability
+- Sensitive-path parity across broker read/write path validation, local agent path validation, and CI guard patterns:
+  - Phase6BSensitivePathTests.test_runtime_broker_and_local_agent_reject_sensitive_paths
+  - Phase6BSensitivePathTests.test_ci_guard_contains_matching_sensitive_globs
+- Exact-once failure accounting for Gemini planning, Gemini supervisor control-loop 503/daily-429 failures, and run_agent fallback attempts:
+  - Phase6BQuotaAccountingTests.test_gemini_planning_failure_is_not_recorded_twice_by_build_plan
+  - Phase6BQuotaAccountingTests.test_gemini_control_loop_503_and_daily_429_are_recorded_once
+  - Phase6BQuotaAccountingTests.test_run_agent_fallback_failure_and_success_are_reported_once_each
+- Smart Resume rejects mismatched target_repo, task_fingerprint, and base_sha; exact bindings are accepted:
+  - Phase6BSmartResumeTests.test_resume_rejects_each_binding_mismatch
+  - Phase6BSmartResumeTests.test_resume_accepts_only_exact_binding
+  - Phase5ResumeTests.test_completed_subtasks_are_resumed_and_incomplete_ones_are_not
+- One canonical non-tool model classifier is shared by config.py and smoke_test.py; generic audio and the required specialized model markers are excluded:
+  - Phase6BClassifierCacheAndRankingTests.test_shared_classifier_excludes_audio_and_all_specialized_families
+- Repo-map cache keys isolate target repository, case-sensitive base_branch, and commit SHA:
+  - Phase6BClassifierCacheAndRankingTests.test_repo_map_cache_isolated_by_base_branch
+  - Phase5PersistentCacheTests.test_repo_map_cache_requires_exact_repository_and_commit
+- adaptive_bonus is a final tie-breaker after task fit, quality tier, and provider diversity:
+  - Phase6BClassifierCacheAndRankingTests.test_adaptive_bonus_is_only_a_final_tie_breaker_after_quality_and_diversity
+
+3. VERIFIED CI RESULTS ON CODE HEAD c2f0daf085c6ad02c2d1ca5005017873459b5d0a
 - Workflow: AI Team Validation
-- Run ID: 51710056233 (run #620)
-- Result: FAILURE
-- Offline test suite: 209 tests; 5 failures and 6 errors.
-- Primary observed causes: FakeGitHubBroker did not implement repository_id(); token-request tests expected the old three-argument call although the implementation now passes an explicit null payload; preflight tests still expected an extra Gemini probe and therefore used stale mock call sequences.
+- Run number: 671
+- Run ID: 51712121134
+- Conclusion: SUCCESS
+- Compile agent modules: SUCCESS
+- Offline unit tests: 224 passed; 0 failures; 0 errors; 0 skipped.
+- Test log: "Ran 224 tests in 0.346s" followed by "OK".
+
 - Workflow: AI Team — Sensitive File Guard
-- Run ID: 51710056277 (run #467)
-- Result: SUCCESS.
+- Run number: 491
+- Run ID: 51712121119
+- Conclusion: SUCCESS
+- Changed-path sensitive-file guard step: SUCCESS.
 
-Second validation run after the first test corrections:
-- Workflow: AI Team Validation
-- Run ID: 51710556677
-- Result: FAILURE.
-- Offline test suite: 209 tests; 1 error, no assertion failures.
-- Remaining observed error: test_non_tool_audio_embedding_and_guard_routes_are_skipped_before_probe indexed a second probe call even though the corrected implementation makes exactly one eligible specialist probe.
-- Workflow: AI Team — Sensitive File Guard
-- Run ID: 51710556683 (run #468)
-- Result: SUCCESS.
+4. EXECUTION SAFETY
+- No live AI model or provider API calls were made during Phase 6B implementation or verification.
+- No OpenRouter discovery, smoke_test.py live execution, or live orchestrator workflow was invoked.
+- CI verification used compilation and offline unit tests; provider/model interactions in tests were mocked.
+- No GitHub Secret or Variable values were read, printed, copied, or modified.
+- No secret values were exposed.
+- All repository changes were confined to fix/phase6-security-quota-contract-hardening.
+- main was not modified; PR #47 was not merged; no force-push was performed.
+- PR #47 remains Draft and is not merged.
 
-Latest CI after correcting that final observed assertion:
-- Workflow: AI Team Validation
-- Run ID: 51710614437 (run #626)
-- Result: SUCCESS.
-- Job: validate — all steps completed successfully, including compilation and offline unit tests.
-- Offline test suite: 209 tests; OK (zero failures and zero errors).
-- Test log summary: "Ran 209 tests in 0.214s" followed by "OK".
-- Workflow: AI Team — Sensitive File Guard
-- Run ID: 51710614457 (run #469)
-- Result: SUCCESS.
-- Additional validation after the report was first added:
-- Workflow: AI Team Validation
-- Run ID: 51710696221 (run #627)
-- Result: SUCCESS.
-- Offline test suite: 209 tests; OK (zero failures and zero errors).
-- Test log summary: "Ran 209 tests in 0.341s" followed by "OK".
-- Run #627 validated the code-bearing PR tree after the report was added. The subsequent commit df8d8c... changed only this report file; no source or test code changed after the passing validation.
-- The latest PR head is report-only relative to the tested code tree. No validation failure is known for the current source/test content.
-
-3. CHANGES MADE IN THIS PHASE 6 BRANCH
-- Scoped GitHub App installation tokens to the exact numeric target repository ID and fail closed if GitHub does not confirm the exact returned repository restriction.
-- Passed the target repository restriction into supervisor and delegated token minting and the orchestrator workflow checkout-token path.
-- Added signed route_id and work-type capability ceilings to delegated task grants.
-- Added explicit read-only capability allowlisting for parallel specialist dispatch.
-- Added synchronization around shared provider-usage selection state.
-- Expanded sensitive-file path protection and aligned CI guard patterns.
-- Removed the unconditional hard-coded Gemini probe from smoke_test preflight; minimal mode now selects one ranked eligible specialist candidate.
-- Made repository context reads and cache operations aware of the selected base branch.
-- Updated validation path filters, workflow failure summaries, and generic seven-provider setup documentation.
-- Updated offline test doubles and regression assertions to reflect repository-scoped token arguments and the single-route preflight contract.
-
-4. REMAINING WORK — DO NOT MARK PHASE 6 COMPLETE
-The following items were explicitly identified as unfinished in the current Draft PR and still require implementation and offline regression coverage:
-- Exact-once quota accounting across retries, aliases, and provider/model route selection.
-- Smart Resume binding to the exact repository, prompt/task identity, and base/head SHA so stale state cannot be reused.
-- A single shared model-classification implementation used consistently by configuration and preflight code, avoiding duplicated marker lists.
-- Complete base-branch identity in every repository map/cache key and cache invalidation path.
-- A full P0/P1 requirement-to-test traceability pass, including fail-closed tests for repository token restrictions and permission/work-type boundaries.
-- Final review of sensitive-path parity between runtime file tools and CI guards.
-- Re-run and verify all required offline CI workflows after the remaining fixes.
-
-5. AUDIT REPORT FILE
-- FINAL_SYSTEM_AUDIT_REPORT.txt is absent from this Phase 6 branch.
-- The file exists on main; main was not modified or deleted as part of this branch-only work.
-- This report does not authorize merging or imply that the main-branch audit file was removed.
-
-6. REQUIRED NEXT ACTIONS
-1. The latest completed validation evidence is run #627: 209 offline tests passed; the sensitive-file guard passed in run #469.
-2. Complete the remaining items in Section 4 one at a time, with focused offline regression tests.
-3. Re-run AI Team Validation and AI Team — Sensitive File Guard after any source, test, or workflow changes.
-4. Keep PR #47 in Draft until every required Phase 6 requirement is implemented, all required checks pass on the final code head, and the owner explicitly approves the review/merge step.
+5. REMAINING MANUAL OWNER ACTIONS
+- Preserve a copy of this report, then delete PHASE6_SECURITY_FIX_REPORT.txt from the branch when the report is no longer needed.
+- Enable Branch Protection on main and configure the required status checks and review requirements.
+- Complete human review of PR #47, then merge it manually only after approving the final diff and repository protection settings.
 
 END OF REPORT
