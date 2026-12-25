@@ -96,7 +96,23 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         ),
         draft_pr_url=os.environ.get("DRAFT_PR_URL", ""),
     )
+    if not report.subtasks:
+        _record_subtask(SubtaskOutcome(
+            subtask_id="orchestration",
+            title="Overall orchestration run",
+            layer="supervisor",
+            assigned_route=report.supervisor_route,
+            provider="unknown",
+            state=RUN_TERMINAL_STATE if RUN_TERMINAL_STATE in {"COMPLETED", "PARTIAL", "BLOCKED", "FAILED", "SKIPPED"} else "FAILED",
+            blocker_or_error=RUN_TERMINAL_ERROR,
+        ))
+        report.subtasks = list(TASK_OUTCOMES)
     markdown = report.to_markdown(ledger)
+    markdown = markdown.replace(
+        f"- **Overall Status**: `{report.overall_state()}`",
+        f"- **Overall Status**: `{RUN_TERMINAL_STATE}`",
+        1,
+    )
     markdown += "\n## Model/provider and fallback history\n\n"
     for event in ORCHESTRATION_AUDIT:
         if event.get("event") in {
@@ -1018,6 +1034,12 @@ def run_delegated_specialist(
         if errors:
             print(errors, file=sys.stderr)
         report = read_specialist_report(report_path)
+        reported_tokens = [
+            int(value) for value in re.findall(r"=\s*(\d+)\s+total tokens", report, flags=re.IGNORECASE)
+        ]
+        delegated_tokens = sum(reported_tokens)
+        if delegated_tokens:
+            _record_route_result(route, success=True, tokens_used=delegated_tokens)
         synchronize_task_branch(control_plane, agent_id)
         after_agent_sha = current_head_sha()
         if after_agent_sha != before_agent_sha:
@@ -1647,6 +1669,15 @@ def _compress_repository_context(context: dict[str, object]) -> str:
             tokens = int(getattr(usage, "total_tokens", 0) or 0)
             _record_route_result(state.route_id, success=True, tokens_used=tokens)
             record_provider_use(route.provider)
+            _record_subtask(SubtaskOutcome(
+                subtask_id="layer2-context-inspection",
+                title="Initial repository inspection and context compression",
+                layer="support_team",
+                assigned_route=state.route_id,
+                provider=route.provider,
+                state="COMPLETED",
+                summary="Repository context compressed before supervisor planning.",
+            ))
             ORCHESTRATION_AUDIT.append({
                 "event": "support_context_compressed",
                 "route_id": state.route_id, "provider": route.provider, "model": route.model,
@@ -1655,6 +1686,15 @@ def _compress_repository_context(context: dict[str, object]) -> str:
         except Exception as exc:
             _record_route_result(state.route_id, success=False, error=exc)
             failures.append(f"{state.route_id}: {redact_sensitive_text(exc)[:300]}")
+    _record_subtask(SubtaskOutcome(
+        subtask_id="layer2-context-inspection",
+        title="Initial repository inspection and context compression",
+        layer="support_team",
+        assigned_route="unavailable",
+        provider="unknown",
+        state="PARTIAL",
+        blocker_or_error="No healthy support route completed compression; raw bounded context was passed to Layer 1. " + " | ".join(failures),
+    ))
     ORCHESTRATION_AUDIT.append({"event": "support_context_fallback", "failures": failures})
     return json.dumps(context, ensure_ascii=False, default=str)[:12000]
 
@@ -1707,6 +1747,19 @@ def run_gemini_supervisor(
     initial_context = load_initial_repository_context(github)
     support_brief = _compress_repository_context(initial_context)
     plan = build_plan(task, context_brief=support_brief)
+    selected_supervisor = next(
+        (state for state in (QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else [])),
+        None,
+    )
+    _record_subtask(SubtaskOutcome(
+        subtask_id="layer1-planning",
+        title="Central supervisor planning",
+        layer="supervisor",
+        assigned_route=selected_supervisor.route_id if selected_supervisor else "unavailable",
+        provider=selected_supervisor.provider if selected_supervisor else "unknown",
+        state="COMPLETED",
+        summary="Structured task plan created and passed to the supervisor control loop.",
+    ))
     system = f"""You are the lead engineer, architect, execution manager, and central supervisor of the AI Team repository.
 
 You are not merely a planner or reviewer. You own the engineering lifecycle and must actively use the supplied tools to inspect the repository, understand its architecture, delegate bounded subtasks to the best configured specialist models, monitor their reports, inspect resulting changes, and perform any required repository-level operations.
