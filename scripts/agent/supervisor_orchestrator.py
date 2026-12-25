@@ -1011,6 +1011,7 @@ def run_delegated_specialist(
         print(f"DELEGATION STARTED — agent={agent_id}, role={role}, work_type={work_type}, primary={selected_route.provider}/{selected_route.model}, capabilities={sorted(capabilities)}")
         result = None
         route_failures: list[str] = []
+        selected_attempt_latency_ms: float | None = None
         for attempt_index, candidate_id in enumerate(candidate_ids):
             attempt_route = available_routes[candidate_id]
             route_key_value = provider_secret_value(attempt_route.secret_name)
@@ -1054,7 +1055,7 @@ def run_delegated_specialist(
                 result = attempt
                 selected_route = attempt_route
                 route = candidate_id
-                _record_route_result(candidate_id, success=True, latency_ms=attempt_latency_ms)
+                selected_attempt_latency_ms = attempt_latency_ms
                 break
             _record_route_result(candidate_id, success=False, error=RuntimeError(errors or output or "specialist process failed"), latency_ms=attempt_latency_ms)
             route_failures.append(
@@ -1117,7 +1118,10 @@ def run_delegated_specialist(
         if usage_rows:
             for used_provider, used_model, token_text in usage_rows:
                 used_route_id = _route_id_for_provider(used_provider.strip(), used_model.strip()) or route
-                _record_route_result(used_route_id, success=True, tokens_used=int(token_text))
+                _record_route_result(
+                    used_route_id, success=True, tokens_used=int(token_text),
+                    latency_ms=selected_attempt_latency_ms if used_route_id == route else None,
+                )
                 ORCHESTRATION_AUDIT.append({
                     "event": "delegated_model_call_usage",
                     "route_id": used_route_id,
@@ -1127,7 +1131,7 @@ def run_delegated_specialist(
                     "agent_id": agent_id,
                 })
         else:
-            _record_route_result(route, success=True)
+            _record_route_result(route, success=True, latency_ms=selected_attempt_latency_ms)
         with BRANCH_SYNC_LOCK:
             synchronize_task_branch(control_plane, agent_id)
             after_agent_sha = current_head_sha()
