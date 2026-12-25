@@ -1,0 +1,295 @@
+PHASE 2 HANDOFF REPORT
+Repository: tomycumber-dotcom/ai-team
+Target branch: refactor/ai-team-7-providers-3-layer
+Pull request: #46 (Draft)
+Report purpose: implementation handoff and verification status
+
+======================================================================
+1. EXECUTIVE SUMMARY
+======================================================================
+
+Phase 2 implementation changes were committed to the existing feature
+branch associated with Draft PR #46. No new branch or pull request was
+created. The pull request was not merged.
+
+Recorded Phase 2 HEAD at handoff:
+ffb5d1e5177381cb03f9198206fc44e24a57881d
+
+Phase 2 starting commit:
+4d71a670c6407837277ab70d7e50273d4d6efe35
+
+The implementation covers quota-aware provider routing, dynamic
+three-layer orchestration, fallback selection, token/request accounting,
+layer outcome tracking, terminal reporting, and regression tests.
+
+IMPORTANT: Phase 2 is NOT fully validated. The CI compileall step passed,
+but unittest discovery failed because the validation runner did not have
+the existing Python dependencies 'cryptography' and 'openai' installed.
+Do not treat the runtime implementation or the full orchestrator test
+suite as verified until the dependency issue is resolved and CI is rerun.
+
+======================================================================
+2. PHASE 2 CHANGE SUMMARY
+======================================================================
+
+Files changed relative to the Phase 2 starting commit:
+
+1) scripts/agent/supervisor_orchestrator.py
+   - Added quota-ledger initialization and route-specific metadata.
+   - Added dynamic Layer 1 supervisor selection.
+   - Uses Gemini-native execution only when Gemini is the selected winner;
+     otherwise uses the OpenAI-compatible tool-calling path.
+   - Added initial context compression for Layer 2 planning.
+   - Added accepted-patch integration and verification briefs.
+   - Added dynamic Layer 3 worker, reviewer, and testing route selection.
+   - Added provider diversity and same-model cross-provider fallback
+     preference.
+   - Added token/request accounting, 70 percent soft threshold handling,
+     transient cooldown, and daily 429 quarantine behavior.
+   - Added rollback-before-fallback behavior.
+   - Added SubtaskOutcome tracking and final Markdown, JSON, and
+     GITHUB_STEP_SUMMARY reporting.
+   - Removed Lingua-learning-specific and legacy Gemini Helium naming
+     references from this file.
+
+2) scripts/agent/team_budget.py
+   - Tracks quota states independently by route ID.
+   - Tracks last provider, route, and model.
+   - Adds route ranking and soft-budget threshold behavior.
+   - Prefers same-model cross-provider fallbacks where applicable.
+   - Separates token usage recording from request-attempt recording.
+   - Applies exponential cooldown to transient failures and daily
+     quarantine to daily quota exhaustion.
+
+3) scripts/agent/run_agent.py
+   - Replaced legacy Gemini Helium naming and a stale workflow filename
+     reference with generic AI Team naming.
+
+4) scripts/agent/test_dynamic_registry.py
+   - Added regression coverage ensuring identical model IDs across
+     different providers remain distinct routes.
+   - Added coverage ensuring duplicates within one provider list are
+     deduplicated without collapsing another provider's route.
+
+5) scripts/agent/test_supervisor_orchestrator.py
+   - Added mocked coverage for non-Gemini Layer 1 selection.
+   - Added Layer 2 inspection and patch-verification coverage.
+   - Added Layer 3 provider-diversity coverage.
+   - Added cross-provider same-model fallback coverage for 503 and
+     daily-429 scenarios.
+   - Added 70 percent threshold, cooldown/quarantine, and terminal
+     reporting coverage.
+
+6) IMPLEMENTATION_HANDOFF_REPORT.txt
+   - Removed from the repository root.
+
+Phase 1 files were preserved and were not changed during Phase 2:
+   - config.py
+   - .github/workflows/ai-team-orchestrator.yml
+   - .github/workflows/supervisor-validation.yml
+   - permissions.py
+
+No Phase 2 changes were made to the protected security-control files:
+   - github_app.py
+   - control_plane.py
+   - github_tools.py
+   - acceptance_gate.py
+   - guard.yml denylist
+   - Ed25519 grants
+   - token revocation controls
+
+======================================================================
+3. VALIDATION RESULTS
+======================================================================
+
+CI run: AI Team Validation
+Run number: 553
+Run ID: 51697719998
+Commit tested:
+ffb5d1e5177381cb03f9198206fc44e24a57881d
+
+Result: FAILURE
+
+Step: python -m compileall -q scripts/agent
+Result: SUCCESS
+
+Step: python -m unittest discover -s scripts/agent -p "test_*.py" -v
+Result: FAILURE
+
+The test discovery run reported 59 tests executed and 7 test-module
+import errors. The import failures were caused by dependencies missing
+from the runner environment:
+
+- ModuleNotFoundError: No module named 'cryptography'
+  This blocked imports through permissions/control_plane and
+  supervisor_orchestrator.
+
+- ModuleNotFoundError: No module named 'openai'
+  This blocked imports through run_agent/smoke_test.
+
+The dynamic registry tests, including the new cross-provider duplicate
+regression tests, passed. However, the supervisor orchestrator module
+could not be imported in this CI run, so its full test suite did not run.
+
+CI run: AI Team — Sensitive File Guard
+Run number: 419
+Run ID: 51697719983
+Result: SUCCESS
+
+No separate local compileall or unittest run was performed. The results
+above are the GitHub Actions results only.
+
+======================================================================
+4. ACCEPTANCE CHECKLIST
+======================================================================
+
+1. Cross-provider duplicate route identity and provider-local
+   deduplication: DONE
+
+2. ProviderQuotaLedger integration: PARTIAL
+   Implementation is wired, but full runtime verification is blocked
+   by missing runner dependencies.
+
+3. Model-agnostic three-layer runtime: PARTIAL
+   Implementation is present, but execution-level verification remains
+   blocked by the failed test-module imports.
+
+4. Partial completion tracking and terminal reports: PARTIAL
+   Reporting and outcome tracking are implemented, but the relevant
+   orchestrator tests could not be imported and executed.
+
+5. Temporary artifact and legacy naming cleanup: DONE
+
+6. Comprehensive mocked tests: PARTIAL
+   Tests were added, but current CI could not import all required
+   modules because dependencies were absent.
+
+======================================================================
+5. REQUIRED FOLLOW-UP
+======================================================================
+
+Before considering Phase 2 validated:
+
+1. Decide how the offline validation environment should install or
+   otherwise provide the existing 'cryptography' and 'openai'
+   dependencies.
+2. Do not change the preserved Phase 1 workflow file implicitly.
+   Obtain explicit repository-owner approval before modifying
+   .github/workflows/supervisor-validation.yml or another protected
+   Phase 1 file to address dependency installation.
+3. After an approved dependency fix, rerun the complete AI Team
+   Validation workflow on this same branch.
+4. Review the full test output. Confirm that all test modules import
+   and all tests pass.
+5. Recheck the Sensitive File Guard workflow.
+6. Perform human review of the diff and this handoff report.
+7. Keep PR #46 Draft until the repository owner explicitly approves
+   changing its review state.
+8. Do not merge without explicit owner approval.
+
+======================================================================
+6. SAFETY AND SCOPE RECORD
+======================================================================
+
+- Work was confined to the existing feature branch.
+- No direct commit to main was made.
+- No force-push was performed.
+- No new branch or PR was created.
+- PR #46 remains Draft and unmerged.
+- No GitHub Secrets or Variables were read, printed, or modified.
+- No model/provider API calls were made.
+- No OpenRouter discovery, smoke_test, or live orchestrator workflow
+  was run.
+- No protected security-control files listed above were modified.
+- Phase 1 files listed above were preserved.
+
+======================================================================
+7. PHASE 2 COMMIT HISTORY
+======================================================================
+
+The following 27 Phase 2 commits were recorded, newest first:
+
+ffb5d1e5177381cb03f9198206fc44e24a57881d
+  fix: resolve independent quota ledger route IDs
+
+d6d059651f0ba5dae01c8d5d28ffb89deecb630b
+  fix: include inspection task fit in support layer ranking
+
+99c0561c1d513b62de9d895fe99efe77ba470a9e
+  fix: enforce required capabilities in layer route ranking
+
+30f48b28e01da3a6c1204986fb56056ed60fb705
+  test: cover Layer 2 patch verification routing
+
+eeba673f2b46b9c895d36c808fc1a2c8cfa997c0
+  feat: route accepted patch verification through support layer
+
+8b42ce9b85462c403e4d908ab0449003e543801d
+  fix: correct delegated token usage parser
+
+3a47cb06bb229f210d80291cd04ad4c96fe8b923
+  feat: account each reported delegated model call
+
+99a40a460e235de2fbefbb20b38fd1d0a78bc61b
+  chore: remove temporary implementation handoff report
+
+33dfc645d7d9d037723ecda37c5f2e586e2fb986
+  test: verify cross-provider quota fallback and dynamic Gemini winner
+
+b038b9f5744ac803067b918b5ec6b4b70d92bca2
+  fix: enforce selected-winner rule for Gemini native calls
+
+88114ff5b92912f58b79ed5fa04b461ff2da3e0c
+  fix: bind planning errors to selected Gemini route
+
+59a1f714985bd0660e1aee63c1bd2bbfe43b3496
+  fix: classify transient failures and diversify worker fallback
+
+eb6678e4a810b61093c16a599159f1605679beb4
+  fix: cooldown only on transient route failures
+
+fe125b014d4b079e1da6505007c2b03a3e44b5dd
+  fix: remove remaining fixed Gemini model default
+
+ea8985e96f1a487739f1ff4d990b565fd6abe638
+  fix: use configured routes and terminal report defaults
+
+4f6c8ceb90be8402813165fda24699c5f2d61572
+  refactor: remove legacy Gemini Helium naming
+
+3d4477b1a5989a97c65a42512bee058780fd4afe
+  refactor: remove fixed Gemini model lock-in
+
+0ad11c10e5c6f100a4c085ad9464320cd110f1e8
+  fix: initialize ledger route history and prefer same-model cross-provider fallback
+
+94c41a62ae8bb551112b64a83a3c72a23d305104
+  test: cover phase two quota routing and terminal reports
+
+11d45f5e0af82ac9dc24541ea41fb734e02bc7b4
+  test: preserve cross-provider duplicate model routes
+
+49c0c1a4224c865dc1cb6c30ba34b0ec038e8864
+  fix: prioritize cross-provider same-model fallbacks
+
+e2854e3934d3651456b78359ac27a657fa94ee4f
+  feat: account reported tokens without double-counting requests
+
+678a13f5958885ed26e802727c04bd03b6768ee7
+  feat: record layer outcomes and preserve terminal run status
+
+e593a792c56e6d78e2b388e2b9ca56138d0c102e
+  fix: handle routes with unspecified context windows
+
+da67518bf897b3215208f5b1f96ed5e8a08a6978
+  feat: record route outcomes and guarantee terminal status reports
+
+4d10ad461aa7c295caf66ca25775a2ac688b6bc9
+  feat: integrate quota ledger and model-agnostic routing
+
+daf1dbb986cfbdddd3c7b48dfca5541f5e04dcd9
+  feat: strengthen independent route quota and fallback ranking
+
+======================================================================
+END OF REPORT
+======================================================================
