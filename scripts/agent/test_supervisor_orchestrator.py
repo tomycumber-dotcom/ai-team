@@ -20,6 +20,14 @@ from team_budget import RouteQuotaState, SubtaskOutcome, ProviderQuotaLedger
 class SupervisorAuthorityTests(unittest.TestCase):
     def setUp(self):
         orchestrator.reset_provider_usage()
+        # Each test starts with an isolated route ledger; no test may inherit
+        # route health or provider selection from an earlier test.
+        orchestrator.QUOTA_LEDGER = None
+        orchestrator.QUOTA_ROUTE_CATALOG.clear()
+        orchestrator.TASK_OUTCOMES.clear()
+        orchestrator.ORCHESTRATION_AUDIT.clear()
+        orchestrator.RUN_TERMINAL_STATE = "PENDING"
+        orchestrator.RUN_TERMINAL_ERROR = ""
 
     def test_part_from_text_calls_always_pass_text_as_keyword(self):
         source = inspect.getsource(orchestrator)
