@@ -166,11 +166,17 @@ class ProviderQuotaLedger:
                 state.quarantined = True
                 state.quarantine_reason = "Token budget exhausted"
                 return False
+            if (
+                state.quarantined or not state.supports_tools
+                or state.requests_used >= state.request_budget
+                or time.time() < state.cooldown_until
+            ):
+                return False
             if max(0, int(estimated_tokens)) > state.remaining_tokens:
                 state.quarantined = True
                 state.quarantine_reason = "Token budget exhausted (estimated request exceeds remaining budget)"
                 return False
-            return state.is_available()
+            return True
 
     def record_tokens(self, route_id: str, tokens_used: int) -> None:
         """Add reported token usage without counting a second request attempt."""
