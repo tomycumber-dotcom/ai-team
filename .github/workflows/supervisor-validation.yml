@@ -36,6 +36,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: scripts/agent/requirements.txt
+
+      - name: Install agent test dependencies
+        run: python -m pip install --disable-pip-version-check -r scripts/agent/requirements.txt
 
       - name: Compile agent modules
         run: python -m compileall -q scripts/agent
