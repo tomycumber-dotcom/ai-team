@@ -71,6 +71,17 @@ class PhaseSevenRoutingTests(unittest.TestCase):
         self.assertTrue(any(event.get("event") == "tier3_deferred" for event in orchestrator.ORCHESTRATION_AUDIT))
         self.assertTrue(any(event.get("event") == "tier3_skipped" for event in orchestrator.ORCHESTRATION_AUDIT))
 
+    def test_simple_task_escalates_to_tier3_when_no_lower_tier_is_available(self):
+        orchestrator.initialize_quota_ledger({
+            "tier3": self.route("ProviderThree", "flagship-model", 3),
+        })
+        orchestrator.CURRENT_TASK_COMPLEXITY = "simple"
+        ranked = orchestrator._rank_routes_for_task(
+            "supervisor", work_type="planning", required_capabilities={"tool_calling"}
+        )
+        self.assertEqual([state.quality_tier for state in ranked], [3])
+        self.assertTrue(any(event.get("event") == "tier3_escalation" for event in orchestrator.ORCHESTRATION_AUDIT))
+
     def test_complex_task_selects_tier3_only(self):
         complexity, reason = orchestrator.classify_task_complexity(
             "Perform a security architecture refactor across several services."
