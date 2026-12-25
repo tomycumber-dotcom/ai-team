@@ -241,6 +241,15 @@ jobs:
           if [[ ! -s "${RUNNER_TEMP}/task_status.json" ]]; then
             printf '%s\n' '{"overall_status":"FAILED_OR_NOT_STARTED","subtasks":[],"draft_pr_url":null}' > "${RUNNER_TEMP}/task_status.json"
           fi
+          if [[ "${{ steps.execute.outcome }}" != "success" ]]; then
+            {
+              echo "## AI Team orchestration status"
+              echo ""
+              echo "- Orchestration step outcome: **${{ steps.execute.outcome }}**"
+              echo "- A fallback status report was generated because orchestration did not complete successfully."
+              echo "- No merge was performed."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Commit and publish reviewable changes as a Draft PR
         if: always() && steps.target-token.outputs.token != '' && steps.target-checkout.outcome == 'success' && steps.task-branch.outcome == 'success'
