@@ -366,7 +366,7 @@ def discover_openrouter_free_routes(*, timeout: float = 12.0, limit: int = 80) -
             capabilities=tuple(capabilities),
             task_types=tuple(str(value).lower() for value in task_types if isinstance(value, str)),
             context_window=context_window if isinstance(context_window, int) and context_window > 0 else None,
-            supports_tools=True,
+            supports_tools=classify_model(model_id)[0],
         )
         if len(discovered) >= limit:
             break
