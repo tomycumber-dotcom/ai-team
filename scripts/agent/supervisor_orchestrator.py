@@ -1085,6 +1085,14 @@ def run_delegated_specialist(
             _record_route_result(route, success=True)
         synchronize_task_branch(control_plane, agent_id)
         after_agent_sha = current_head_sha()
+        support_verification = ""
+        changed_after_agent = repository_changed_files()
+        if work_type in {"implementation", "review", "testing"} and changed_after_agent:
+            support_verification = _support_patch_verification(
+                agent_id, report, changed_after_agent, after_agent_sha,
+                avoid_provider=selected_route.provider,
+            )
+            report += "\n\n## Layer 2 integration verification\n\n" + support_verification
         if after_agent_sha != before_agent_sha:
             LAST_REVIEWED_SHA = None
             LAST_TESTED_SHA = None
@@ -1755,6 +1763,85 @@ def _compress_repository_context(context: dict[str, object]) -> str:
     ))
     ORCHESTRATION_AUDIT.append({"event": "support_context_fallback", "failures": failures})
     return json.dumps(context, ensure_ascii=False, default=str)[:12000]
+
+
+
+def _support_patch_verification(
+    agent_id: str,
+    report: str,
+    changed_files: list[str],
+    head_sha: str,
+    avoid_provider: str | None = None,
+) -> str:
+    """Layer 2: independently inspect accepted patch context before Layer 1 integrates it."""
+    if not changed_files or QUOTA_LEDGER is None:
+        return "Layer 2 patch verification skipped: no changed files or quota ledger."
+    ranked = QUOTA_LEDGER.rank_for_layer(
+        "support_team", work_type="inspection",
+        required_capabilities={"tool_calling"}, avoid_provider=avoid_provider,
+    )
+    from openai import OpenAI
+    failures = []
+    for state in ranked:
+        route = QUOTA_ROUTE_CATALOG.get(state.route_id)
+        if route is None:
+            continue
+        try:
+            client = OpenAI(
+                api_key=provider_secret_value(route.secret_name),
+                base_url=route.base_url, timeout=90.0, max_retries=0,
+            )
+            diff = current_change_diff(max_chars=14000)
+            response = client.chat.completions.create(
+                model=route.model,
+                messages=[
+                    {"role": "system", "content": "You are Layer 2 integration verifier. Inspect only the supplied specialist report and patch context. Identify integration conflicts, scope drift, missing verification, and concrete follow-up checks. Do not claim tests passed unless the evidence says so. Do not approve or reject the task; the central supervisor decides."},
+                    {"role": "user", "content": json.dumps({
+                        "subtask": agent_id, "head_sha": head_sha,
+                        "changed_files": changed_files,
+                        "specialist_report": report[-9000:],
+                        "diff": diff,
+                    }, ensure_ascii=False)},
+                ],
+                max_tokens=2500,
+            )
+            tokens = int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0)
+            _record_route_result(state.route_id, success=True, tokens_used=tokens)
+            record_provider_use(route.provider)
+            verification = str(response.choices[0].message.content or "").strip()
+            _record_subtask(SubtaskOutcome(
+                subtask_id=f"layer2-patch-{agent_id}",
+                title="Accepted-patch integration and verification",
+                layer="support_team",
+                assigned_route=state.route_id,
+                provider=route.provider,
+                state="COMPLETED" if verification else "PARTIAL",
+                files_changed=list(changed_files),
+                file_shas={path: head_sha for path in changed_files},
+                summary=verification[:5000],
+                blocker_or_error="" if verification else "Support route returned an empty verification brief.",
+            ))
+            ORCHESTRATION_AUDIT.append({
+                "event": "support_patch_verification",
+                "agent_id": agent_id, "route_id": state.route_id,
+                "provider": route.provider, "model": route.model, "head_sha": head_sha,
+            })
+            return verification or "Layer 2 returned an empty verification brief."
+        except Exception as exc:
+            _record_route_result(state.route_id, success=False, error=exc)
+            failures.append(f"{state.route_id}: {redact_sensitive_text(exc)[:300]}")
+    _record_subtask(SubtaskOutcome(
+        subtask_id=f"layer2-patch-{agent_id}",
+        title="Accepted-patch integration and verification",
+        layer="support_team",
+        assigned_route="unavailable",
+        provider="unknown",
+        state="PARTIAL",
+        files_changed=list(changed_files),
+        file_shas={path: head_sha for path in changed_files},
+        blocker_or_error="No support route completed patch verification: " + " | ".join(failures),
+    ))
+    return "Layer 2 patch verification unavailable: " + " | ".join(failures)
 
 
 def run_gemini_supervisor(
