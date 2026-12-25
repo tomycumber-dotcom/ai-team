@@ -168,97 +168,99 @@ class ProviderQuotaLedger:
         avoid_provider: str | None = None,
     ) -> list[RouteQuotaState]:
         """Rank currently healthy models by layer needs, capability fit, budget, and diversity."""
-        req = {c.lower() for c in (required_capabilities or set())}
-        wt = work_type.strip().lower()
-        now = time.time()
-        candidates = [
-            r for r in self.routes.values()
-            if r.is_available(now) and req.issubset({c.lower() for c in r.capabilities})
-        ]
-        if not candidates:
-            return []
+        with self.lock:
+            req = {c.lower() for c in (required_capabilities or set())}
+            wt = work_type.strip().lower()
+            now = time.time()
+            candidates = [
+                r for r in self.routes.values()
+                if r.is_available(now) and req.issubset({c.lower() for c in r.capabilities})
+            ]
+            if not candidates:
+                return []
 
-        def score_key(r: RouteQuotaState) -> tuple[Any, ...]:
-            caps = {c.lower() for c in r.capabilities}
-            tts = {t.lower() for t in r.task_types}
-            cap_hits = len(caps & req)
-            wt_match = 1 if wt in tts else 0
-            over_soft = 1 if max(r.token_ratio, r.request_ratio) >= self.soft_limit_ratio else 0
-            avoid_hit = 1 if (avoid_provider and r.provider.casefold() == avoid_provider.casefold()) else 0
-            same_as_last = 1 if (self.last_provider and r.provider.casefold() == self.last_provider.casefold()) else 0
-            same_model_other_provider = 0 if (avoid_provider and r.provider.casefold() != avoid_provider.casefold() and self.last_model and r.model.casefold() == self.last_model.casefold()) else 1
-            prov_usage = self.provider_calls.get(r.provider, 0)
-            # Bounded telemetry adjustment; hard availability/capability gates run first.
-            reliability = r.successes / max(1, r.attempts)
-            json_error_rate = r.json_errors / max(1, r.attempts)
-            adaptive_bonus = max(-0.15, min(0.15, (reliability - 0.5) * 0.20 - json_error_rate * 0.10))
+            def score_key(r: RouteQuotaState) -> tuple[Any, ...]:
+                caps = {c.lower() for c in r.capabilities}
+                tts = {t.lower() for t in r.task_types}
+                cap_hits = len(caps & req)
+                wt_match = 1 if wt in tts else 0
+                over_soft = 1 if max(r.token_ratio, r.request_ratio) >= self.soft_limit_ratio else 0
+                avoid_hit = 1 if (avoid_provider and r.provider.casefold() == avoid_provider.casefold()) else 0
+                same_as_last = 1 if (self.last_provider and r.provider.casefold() == self.last_provider.casefold()) else 0
+                same_model_other_provider = 0 if (avoid_provider and r.provider.casefold() != avoid_provider.casefold() and self.last_model and r.model.casefold() == self.last_model.casefold()) else 1
+                prov_usage = self.provider_calls.get(r.provider, 0)
+                # Bounded telemetry adjustment; hard availability/capability gates run first.
+                reliability = r.successes / max(1, r.attempts)
+                json_error_rate = r.json_errors / max(1, r.attempts)
+                adaptive_bonus = max(-0.15, min(0.15, (reliability - 0.5) * 0.20 - json_error_rate * 0.10))
 
-            if layer == "supervisor":
-                # Strongest planner/reasoner with healthy quota; prefer fresh provider
+                if layer == "supervisor":
+                    # Strongest planner/reasoner with healthy quota; prefer fresh provider
+                    return (
+                        over_soft,
+                        avoid_hit,
+                        same_model_other_provider,
+                        -adaptive_bonus,
+                        -r.quality_tier,
+                        -wt_match,
+                        -cap_hits,
+                        -int("planning" in caps or "reasoning" in caps),
+                        -(r.context_window or 0),
+                        prov_usage,
+                        same_as_last,
+                        r.route_id,
+                    )
+                if layer == "support_team":
+                    # Light/fast/abundant-budget models to protect the Supervisor's quota
+                    return (
+                        over_soft,
+                        avoid_hit,
+                        same_model_other_provider,
+                        -adaptive_bonus,
+                        -wt_match,
+                        r.quality_tier,  # prefer lighter tier (1 before 3)
+                        -r.remaining_tokens,
+                        prov_usage,
+                        same_as_last,
+                        r.route_id,
+                    )
+                # worker_team: best task fit first, then diversity, then remaining budget
                 return (
                     over_soft,
                     avoid_hit,
                     same_model_other_provider,
                     -adaptive_bonus,
-                    -r.quality_tier,
                     -wt_match,
                     -cap_hits,
-                    -int("planning" in caps or "reasoning" in caps),
-                    -(r.context_window or 0),
+                    -r.quality_tier,
                     prov_usage,
                     same_as_last,
-                    r.route_id,
-                )
-            if layer == "support_team":
-                # Light/fast/abundant-budget models to protect the Supervisor's quota
-                return (
-                    over_soft,
-                    avoid_hit,
-                    same_model_other_provider,
-                    -adaptive_bonus,
-                    -wt_match,
-                    r.quality_tier,  # prefer lighter tier (1 before 3)
                     -r.remaining_tokens,
-                    prov_usage,
-                    same_as_last,
                     r.route_id,
                 )
-            # worker_team: best task fit first, then diversity, then remaining budget
-            return (
-                over_soft,
-                avoid_hit,
-                same_model_other_provider,
-                -adaptive_bonus,
-                -wt_match,
-                -cap_hits,
-                -r.quality_tier,
-                prov_usage,
-                same_as_last,
-                -r.remaining_tokens,
-                r.route_id,
-            )
 
-        return sorted(candidates, key=score_key)
+            return sorted(candidates, key=score_key)
 
     def supervisor_brief(self) -> list[dict[str, Any]]:
         """Compact JSON manifest given to the Supervisor so it plans within live free-tier limits."""
-        now = time.time()
-        return [
-            {
-                "route_id": r.route_id,
-                "provider": r.provider,
-                "model": r.model,
-                "quality_tier": r.quality_tier,
-                "capabilities": list(r.capabilities),
-                "task_types": list(r.task_types),
-                "context_window": r.context_window,
-                "remaining_tokens": r.remaining_tokens,
-                "remaining_requests": r.remaining_requests,
-                "available": r.is_available(now),
-                "quarantined_reason": r.quarantine_reason or None,
-            }
-            for r in sorted(self.routes.values(), key=lambda x: (-x.quality_tier, x.provider, x.route_id))
-        ]
+        with self.lock:
+            now = time.time()
+            return [
+                {
+                    "route_id": r.route_id,
+                    "provider": r.provider,
+                    "model": r.model,
+                    "quality_tier": r.quality_tier,
+                    "capabilities": list(r.capabilities),
+                    "task_types": list(r.task_types),
+                    "context_window": r.context_window,
+                    "remaining_tokens": r.remaining_tokens,
+                    "remaining_requests": r.remaining_requests,
+                    "available": r.is_available(now),
+                    "quarantined_reason": r.quarantine_reason or None,
+                }
+                for r in sorted(self.routes.values(), key=lambda x: (-x.quality_tier, x.provider, x.route_id))
+            ]
 
 
 @dataclass
