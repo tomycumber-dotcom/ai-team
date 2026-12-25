@@ -159,7 +159,7 @@ class ProviderQuotaLedger:
                     -wt_match,
                     -cap_hits,
                     -int("planning" in caps or "reasoning" in caps),
-                    -r.context_window,
+                    -(r.context_window or 0),
                     prov_usage,
                     same_as_last,
                     r.route_id,
