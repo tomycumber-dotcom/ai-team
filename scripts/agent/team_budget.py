@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import hashlib
 import os
+import re
 import tempfile
 import threading
 import time
@@ -137,6 +138,13 @@ class ProviderQuotaLedger:
             if success:
                 state.successes += 1
                 state.transient_failures = 0
+                return
+
+            permanent_reason = _permanent_quarantine_reason(error_code)
+            if permanent_reason:
+                state.quarantined = True
+                state.quarantine_reason = permanent_reason
+                state.quarantine_expires_at = ""
                 return
 
             if daily_quota_hit or error_code == "429_DAILY":
@@ -399,6 +407,83 @@ class TaskStatusReport:
         return md_path, json_path
 
 
+def classify_permanent_route_error(error: object) -> str:
+    """Return a stable code for model IDs/endpoints that cannot work with this API."""
+    message = str(error or "").casefold()
+    if re.search(r"(?<!\\d)410(?!\\d)", message) or "end of life" in message or "end-of-life" in message:
+        return "HTTP_410_EOL"
+    if re.search(r"(?<!\\d)404(?!\\d)", message) and ("model" in message or "not found" in message):
+        return "HTTP_404_MODEL_NOT_FOUND"
+    if re.search(r"(?<!\\d)400(?!\\d)", message) and "bidigeneratecontent" in message:
+        return "HTTP_400_WEBSOCKET_ONLY"
+    return ""
+
+
+def _permanent_quarantine_reason(error_code: str | None) -> str:
+    reasons = {
+        "HTTP_410_EOL": "Permanent unavailable: HTTP 410 Gone / model end of life",
+        "HTTP_404_MODEL_NOT_FOUND": "Permanent unavailable: HTTP 404 Not Found / model not found",
+        "HTTP_400_WEBSOCKET_ONLY": "Permanent unavailable: HTTP 400 bidiGenerateContent requires WebSocket",
+    }
+    return reasons.get(str(error_code or ""), "")
+
+
+def compact_pull_request_body(body: str, *, max_chars: int = 50000, artifact_note: str = "") -> str:
+    """Keep review-critical PR sections while enforcing a hard character ceiling."""
+    if max_chars < 256:
+        raise ValueError("max_chars must be at least 256.")
+    note = artifact_note.strip() or "The complete TASK_STATUS_REPORT.md is available in this workflow run's Artifacts."
+    suffix = "\n\n---\n\n" + note
+    source = str(body or "")
+    if len(source) + len(suffix) <= max_chars:
+        return source + suffix
+
+    sections: list[tuple[str, str]] = []
+    current_heading = ""
+    current_lines: list[str] = []
+    for line in source.splitlines():
+        if line.startswith("#"):
+            if current_lines:
+                sections.append((current_heading, "\n".join(current_lines)))
+            current_heading = line
+            current_lines = [line]
+        else:
+            current_lines.append(line)
+    if current_lines:
+        sections.append((current_heading, "\n".join(current_lines)))
+
+    budget = max_chars - len(suffix) - 80
+    selected: list[str] = []
+    used = 0
+
+    def add_chunk(chunk: str, limit: int) -> None:
+        nonlocal used
+        remaining = budget - used
+        if remaining <= 0:
+            return
+        piece = chunk[:min(limit, remaining)]
+        if piece:
+            selected.append(piece)
+            used += len(piece) + 2
+
+    # The report's opening summary and task identity are the most useful context.
+    add_chunk(source[:min(7000, budget // 4)], 7000)
+    priority = ("summary", "status", "file", "completed", "remaining", "pending", "subtask", "task")
+    for heading, content in sections:
+        if not heading or not any(word in heading.casefold() for word in priority):
+            continue
+        if content[:300] in selected:
+            continue
+        add_chunk("\n\n" + content, 12000)
+
+    if used < min(12000, budget):
+        add_chunk("\n\n" + source[7000:], min(12000, budget - used))
+    compacted = "\n\n".join(selected)
+    marker = "\n\n[PR body shortened to stay within GitHub's 50,000-character safety limit.]"
+    result = compacted[:max_chars - len(suffix) - len(marker)] + marker + suffix
+    return result[:max_chars]
+
+
 def _rolling_average(previous: float, count: int, value: float) -> float:
     """Stable incremental average with no unbounded sample history."""
     return previous + (value - previous) / max(1, count)
@@ -441,7 +526,12 @@ def save_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger) ->
                 "provider": route.provider,
                 "model": route.model,
                 "quarantined": bool(route.quarantined),
-                "quarantine_reason": route.quarantine_reason if route.quarantine_reason == "Daily quota exhausted" else "",
+                "quarantine_reason": (
+                    route.quarantine_reason
+                    if route.quarantine_reason == "Daily quota exhausted"
+                    or route.quarantine_reason.startswith("Permanent unavailable:")
+                    else ""
+                ),
                 "quarantine_expires_at": route.quarantine_expires_at,
                 "attempts": route.attempts,
                 "successes": route.successes,
@@ -476,7 +566,13 @@ def load_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger, *,
             route.avg_latency_ms = max(0.0, float(row.get("avg_latency_ms", 0.0)))
             route.avg_tokens = max(0.0, float(row.get("avg_tokens", 0.0)))
             expiry_text = str(row.get("quarantine_expires_at", "") or "")
-            if row.get("quarantined") and row.get("quarantine_reason") == "Daily quota exhausted" and expiry_text:
+            saved_reason = str(row.get("quarantine_reason", "") or "")
+            if row.get("quarantined") and saved_reason.startswith("Permanent unavailable:"):
+                route.quarantined = True
+                route.quarantine_reason = saved_reason
+                route.quarantine_expires_at = ""
+                restored.append(route.route_id)
+            elif row.get("quarantined") and saved_reason == "Daily quota exhausted" and expiry_text:
                 expiry = datetime.fromisoformat(_normalize_utc_timestamp(expiry_text).replace("Z", "+00:00"))
                 if expiry.astimezone(timezone.utc) > current:
                     route.quarantined = True
