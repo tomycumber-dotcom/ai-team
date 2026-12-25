@@ -1038,6 +1038,7 @@ class PhaseTwoQuotaAndLayerRoutingTests(unittest.TestCase):
             "light": self._route("Groq", "small-inspector", 1, ("inspection",)),
         }
         ledger = orchestrator.initialize_quota_ledger(routes)
+        ledger.routes["light"].token_budget = 10000
         winner = ledger.rank_for_layer("support_team", work_type="inspection", required_capabilities={"tool_calling"})[0]
         self.assertEqual(winner.route_id, "light")
 
@@ -1052,17 +1053,27 @@ class PhaseTwoQuotaAndLayerRoutingTests(unittest.TestCase):
         self.assertEqual(ranked[0], "nvidia-review")
 
     def test_same_model_cross_provider_is_independent_and_first_fallback(self):
-        routes = {
-            "provider-a": self._route("ProviderA", "shared-model", 2, ("implementation",)),
-            "provider-a-alt": self._route("ProviderA", "other-model", 2, ("implementation",)),
-            "provider-b": self._route("ProviderB", "shared-model", 2, ("implementation",)),
-        }
-        ledger = orchestrator.initialize_quota_ledger(routes)
-        ledger.record_call("provider-a", success=False, error_code="503")
-        ranked = ledger.rank_for_layer("worker_team", work_type="implementation", avoid_provider="ProviderA")
-        self.assertEqual(ranked[0].route_id, "provider-b")
-        self.assertIsNot(ledger.routes["provider-a"], ledger.routes["provider-b"])
-        self.assertEqual(ledger.routes["provider-a"].cooldown_until > 0, True)
+        for error_code, daily in (("503", False), ("429_DAILY", True)):
+            with self.subTest(error_code=error_code):
+                routes = {
+                    "provider-a": self._route("ProviderA", "shared-model", 2, ("implementation",)),
+                    "provider-a-alt": self._route("ProviderA", "other-model", 2, ("implementation",)),
+                    "provider-b": self._route("ProviderB", "shared-model", 2, ("implementation",)),
+                }
+                ledger = orchestrator.initialize_quota_ledger(routes)
+                ledger.record_call(
+                    "provider-a", success=False, error_code=error_code,
+                    daily_quota_hit=daily,
+                )
+                ranked = ledger.rank_for_layer(
+                    "worker_team", work_type="implementation", avoid_provider="ProviderA"
+                )
+                self.assertEqual(ranked[0].route_id, "provider-b")
+                self.assertIsNot(ledger.routes["provider-a"], ledger.routes["provider-b"])
+                if daily:
+                    self.assertTrue(ledger.routes["provider-a"].quarantined)
+                else:
+                    self.assertGreater(ledger.routes["provider-a"].cooldown_until, 0)
 
     def test_seventy_percent_soft_threshold_deprioritizes_near_limit_route(self):
         routes = {
@@ -1086,6 +1097,23 @@ class PhaseTwoQuotaAndLayerRoutingTests(unittest.TestCase):
         ledger.record_call("daily", success=False, error_code="429_DAILY", daily_quota_hit=True)
         self.assertTrue(ledger.routes["daily"].quarantined)
         self.assertFalse(ledger.routes["daily"].is_available())
+
+
+    def test_native_gemini_is_skipped_when_non_gemini_route_is_current_winner(self):
+        routes = {
+            "nvidia": self._route("NVIDIA", "nvidia-planner", 3, ("planning",)),
+            "gemini": self._route("Gemini", "gemini-planner", 2, ("planning",)),
+        }
+        orchestrator.initialize_quota_ledger(routes)
+        response = object()
+        with (
+            patch.object(orchestrator, "_generate_with_openai_fallback", return_value=response) as fallback,
+        ):
+            result = orchestrator.generate_gemini_with_retries(
+                object(), model="gemini-planner", contents=[], config={}, stage="test"
+            )
+        self.assertIs(result, response)
+        fallback.assert_called_once()
 
     def test_report_artifacts_cover_success_partial_blocked_and_exception(self):
         cases = ("COMPLETED", "PARTIAL", "BLOCKED", "FAILED")
