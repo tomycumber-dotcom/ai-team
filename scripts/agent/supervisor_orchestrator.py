@@ -158,7 +158,7 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         ),
         draft_pr_url=os.environ.get("DRAFT_PR_URL", ""),
     )
-    if RUN_TERMINAL_ERROR and not any(item.state != "COMPLETED" for item in report.subtasks):
+    if RUN_TERMINAL_ERROR and not any(item.subtask_id == "supervisor-control-loop" for item in report.subtasks):
         failed_route = next(
             (event for event in reversed(ORCHESTRATION_AUDIT)
              if event.get("event") in {"supervisor_route_failed", "supervisor_primary_route_failed"}),
@@ -392,7 +392,7 @@ def compact_history_tool_results(
     keep_recent: int = 8,
     max_response_chars: int = 3000,
 ) -> int:
-    """Compact older function responses while preserving recent tool context."""
+    """Bound old tool payloads and conversation turns while preserving task context and recent actions."""
     compacted = 0
     cutoff = max(0, len(history) - keep_recent)
     for index in range(cutoff):
@@ -423,6 +423,57 @@ def compact_history_tool_results(
             compacted += 1
         if changed:
             history[index] = types.Content(role=content.role, parts=replacement_parts)
+
+    if history:
+        first_parts = getattr(history[0], "parts", None) or []
+        bounded_first = []
+        first_changed = False
+        for part in first_parts:
+            text_value = getattr(part, "text", None)
+            if text_value and len(text_value) > 32000:
+                bounded_first.append(types.Part.from_text(
+                    text=text_value[:24000] + "\n[Initial repository context compacted]\n" + text_value[-8000:]
+                ))
+                first_changed = True
+                compacted += 1
+            else:
+                bounded_first.append(part)
+        if first_changed:
+            history[0] = types.Content(role=history[0].role, parts=bounded_first)
+
+    if len(history) > keep_recent + 1:
+        older = history[1:cutoff]
+        summary_lines = []
+        for content in older:
+            role = str(getattr(content, "role", "user") or "user")
+            for part in getattr(content, "parts", None) or []:
+                text_value = getattr(part, "text", None)
+                if text_value:
+                    summary_lines.append(f"{role}: {str(text_value)[:350]}")
+                    continue
+                function_call = getattr(part, "function_call", None)
+                if function_call:
+                    summary_lines.append(
+                        "tool call: " + str(function_call.name) + " "
+                        + json.dumps(dict(function_call.args or {}), ensure_ascii=False)[:350]
+                    )
+                    continue
+                function_response = getattr(part, "function_response", None)
+                if function_response:
+                    summary_lines.append(
+                        "tool result: " + str(function_response.name) + " "
+                        + json.dumps(function_response.response, ensure_ascii=False, default=str)[:350]
+                    )
+        summary_text = "\n".join(summary_lines)
+        if summary_text:
+            summary_text = "COMPACTED PRIOR EXECUTION HISTORY (retain as reference; latest actions follow):\n" + summary_text
+            summary_text = summary_text[:6000]
+            summary_content = types.Content(
+                role="user",
+                parts=[types.Part.from_text(text=summary_text)],
+            )
+            history[:] = [history[0], summary_content, *history[-keep_recent:]]
+            compacted += 1
     return compacted
 
 
@@ -1865,8 +1916,9 @@ def _fallback_messages(contents):
             "role": "user",
             "content": "Proceed with the task described above using the available tools.",
         })
-    if len(messages) > 9:
-        messages = [messages[0], *messages[-8:]]
+    if len(messages) > 10:
+        prefix = messages[:2] if len(messages) > 1 and "COMPACTED PRIOR EXECUTION HISTORY" in messages[1]["content"] else messages[:1]
+        messages = [*prefix, *messages[-(10 - len(prefix)):]]
     if messages and len(messages[0]["content"]) > 32000:
         initial = messages[0]["content"]
         messages[0]["content"] = initial[:24000] + "\n[Earlier repository context compacted]\n" + initial[-8000:]
@@ -1888,7 +1940,20 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
     control_loop = stage == "supervisor control loop"
     routes = _fallback_supervisor_routes(include_lazy=control_loop)
     if not routes:
-        reason = "budget_exhausted_no_backup_route" if control_loop else "no_healthy_supervisor_route"
+        budget_limited = bool(
+            control_loop and QUOTA_LEDGER is not None
+            and any(
+                state.tokens_used >= state.token_budget
+                or state.requests_used >= state.request_budget
+                or "Token budget exhausted" in state.quarantine_reason
+                for state in QUOTA_LEDGER.routes.values()
+            )
+        )
+        reason = (
+            "budget_exhausted_no_backup_route" if budget_limited
+            else "no_healthy_cross_provider_backup_route" if control_loop
+            else "no_healthy_supervisor_route"
+        )
         ORCHESTRATION_AUDIT.append({
             "event": "supervisor_route_pool_exhausted",
             "stage": stage,
