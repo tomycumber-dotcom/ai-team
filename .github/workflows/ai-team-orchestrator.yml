@@ -42,8 +42,6 @@ on:
         required: false
         type: string
         default: minimal
-    secrets:
-      inherit
 
 permissions:
   contents: read
