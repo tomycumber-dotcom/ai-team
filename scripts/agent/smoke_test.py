@@ -76,7 +76,7 @@ def probe_with_retries(probe, *args, retry_delays=PREFLIGHT_RETRY_DELAYS):
 
 
 def _redact(message: str, secret: str) -> str:
-    return message.replace(secret, "[REDACTED]").replace("\\n", " ")[:400]
+    return message.replace(secret, "[REDACTED]").replace("\n", " ")[:400]
 
 
 def probe_specialist(route: Any, secret: str) -> tuple[bool, str]:
@@ -266,13 +266,13 @@ def main(preflight_mode: str | None = None) -> int:
     fallback_route_ids = _rank_supervisor_routes(healthy_ids, all_routes)
     if github_env:
         with open(github_env, "a", encoding="utf-8") as handle:
-            handle.write("MODEL_ROUTE_HEALTH_JSON=" + json.dumps(healthy_ids) + "\\n")
-            handle.write("GEMINI_HELIUM_PREFLIGHT_OK=" + ("true" if gemini_ok else "false") + "\\n")
-            handle.write("SUPERVISOR_FALLBACK_ROUTE_IDS=" + json.dumps(fallback_route_ids) + "\\n")
+            handle.write("MODEL_ROUTE_HEALTH_JSON=" + json.dumps(healthy_ids) + "\n")
+            handle.write("GEMINI_HELIUM_PREFLIGHT_OK=" + ("true" if gemini_ok else "false") + "\n")
+            handle.write("SUPERVISOR_FALLBACK_ROUTE_IDS=" + json.dumps(fallback_route_ids) + "\n")
             if fallback_route_ids:
-                handle.write("SUPERVISOR_FALLBACK_ROUTE_ID=" + fallback_route_ids[0] + "\\n")
+                handle.write("SUPERVISOR_FALLBACK_ROUTE_ID=" + fallback_route_ids[0] + "\n")
 
-    print(f"\\nPREFLIGHT SUMMARY | mode={mode} | Gemini Helium={'PASS' if gemini_ok else 'UNAVAILABLE'} | healthy_tool_routes={len(healthy_ids)} | supervisor_routes={json.dumps(fallback_route_ids)} | unavailable_routes={failures}")
+    print(f"\nPREFLIGHT SUMMARY | mode={mode} | Gemini Helium={'PASS' if gemini_ok else 'UNAVAILABLE'} | healthy_tool_routes={len(healthy_ids)} | supervisor_routes={json.dumps(fallback_route_ids)} | unavailable_routes={failures}")
     if not fallback_route_ids:
         print("No credentialed route passed live tool-call verification; no supervisor route is available.", file=sys.stderr)
         return 1
