@@ -1376,9 +1376,9 @@ def can_parallelize_subtasks(items: list[dict[str, object]], route_catalog=None)
             return False
         seen_providers.add(provider)
         caps = {str(x) for x in item.get("capabilities", [])}
-        # Shared task-branch writes are not yet path-enforced by the signed grant.
-        # Parallel execution is therefore restricted to read-only specialist grants.
-        if caps.intersection({"repo.write", "repo.delete", "workflow.write", "pull_request.create"}):
+        # Parallel workers are limited to the canonical read-only capability ceiling.
+        # This rejects every mutation, including delete, branch, workflow, settings, and PR review.
+        if not caps or not caps.issubset(READ_ONLY_CAPABILITIES):
             return False
     return True
 
