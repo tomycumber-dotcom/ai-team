@@ -102,7 +102,7 @@ class Phase6BSensitivePathTests(unittest.TestCase):
             "secrets.json", "id_rsa", "id_ecdsa", "id_dsa", "authorized_keys",
             "known_hosts", "tls.pem", "private.key", "archive.p12", "archive.pfx",
             "release.keystore", "terraform.tfstate", "terraform.tfvars",
-            "nested/client_secret.txt", ".git/config",
+            "nested/client_secret.txt", "nested/app_credential.json", ".envproduction", ".git/config",
         )
         for path in paths:
             with self.subTest(path=path):
@@ -261,6 +261,16 @@ class Phase6BClassifierCacheAndRankingTests(unittest.TestCase):
         )
         ledger = ProviderQuotaLedger([lower_quality, high_quality])
         self.assertEqual(ledger.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"})[0].route_id, "high")
+        task_match = RouteQuotaState(
+            "task-match", "ProviderTask", "model-task", capabilities=("tool_calling",),
+            task_types=("planning",), quality_tier=2, attempts=10, successes=0,
+        )
+        task_miss = RouteQuotaState(
+            "task-miss", "ProviderMiss", "model-miss", capabilities=("tool_calling",),
+            task_types=("documentation",), quality_tier=2, attempts=10, successes=10,
+        )
+        task_ledger = ProviderQuotaLedger([task_miss, task_match])
+        self.assertEqual(task_ledger.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"})[0].route_id, "task-match")
         same = RouteQuotaState("same", "LastProvider", "model-same", capabilities=("tool_calling",), task_types=("planning",), quality_tier=3, attempts=10, successes=10)
         diverse = RouteQuotaState("diverse", "OtherProvider", "model-diverse", capabilities=("tool_calling",), task_types=("planning",), quality_tier=3, attempts=10, successes=0)
         diversity_ledger = ProviderQuotaLedger([same, diverse])
