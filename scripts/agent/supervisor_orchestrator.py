@@ -1260,21 +1260,32 @@ def parse_resume_status_json(raw: str) -> tuple[list[SubtaskOutcome], set[str], 
             if not subtask_id or subtask_id in ids:
                 continue
             ids.add(subtask_id)
+            raw_files = row.get("files_changed", [])
+            raw_fallbacks = row.get("fallback_history", [])
+            raw_shas = row.get("file_shas", {})
+            raw_layer = row.get("layer", "worker_team")
+            layer = raw_layer if raw_layer in {"supervisor", "support_team", "worker_team"} else "worker_team"
             resumed.append(SubtaskOutcome(
                 subtask_id=subtask_id,
                 title=str(row.get("title", subtask_id)),
-                layer=row.get("layer", "worker_team"),
+                layer=layer,
                 assigned_route=str(row.get("assigned_route", "resumed")),
                 provider=str(row.get("provider", "previous run")),
                 state="COMPLETED",
-                files_changed=[str(x) for x in row.get("files_changed", []) if isinstance(x, str)],
+                files_changed=[str(x) for x in raw_files if isinstance(x, str)] if isinstance(raw_files, list) else [],
                 summary=(str(row.get("summary", "")) + " COMPLETED (resumed from prior run)").strip(),
                 blocker_or_error="",
-                fallback_history=[str(x) for x in row.get("fallback_history", []) if isinstance(x, str)],
+                fallback_history=[str(x) for x in raw_fallbacks if isinstance(x, str)] if isinstance(raw_fallbacks, list) else [],
                 tokens_used=max(0, int(row.get("tokens_used", 0) or 0)),
-                file_shas={str(k): str(v) for k, v in (row.get("file_shas", {}) or {}).items()},
+                file_shas={str(k): str(v) for k, v in raw_shas.items()} if isinstance(raw_shas, dict) else {},
             ))
-        return resumed, ids, f"Resume loaded: {len(ids)} completed subtask(s) will be carried forward."
+        remaining = [
+            f"{str(row.get('subtask_id', 'unnamed'))}:{str(row.get('state', 'PENDING')).upper()}"
+            for row in rows if isinstance(row, dict)
+            and str(row.get("state", "PENDING")).upper() in {"PARTIAL", "BLOCKED", "FAILED", "PENDING"}
+        ]
+        suffix = " Remaining: " + ", ".join(remaining) if remaining else " No incomplete subtasks were listed."
+        return resumed, ids, f"Resume loaded: {len(ids)} completed subtask(s) will be carried forward.{suffix}"
     except (ValueError, TypeError, json.JSONDecodeError) as exc:
         return [], set(), f"WARNING: malformed resume_status_json ignored; full execution will run ({exc})."
 
@@ -2167,7 +2178,8 @@ Initial task plan and mandatory acceptance criteria:
 {plan}
 
 Resume handoff:
-{json.dumps(sorted(RESUMED_SUBTASK_IDS), ensure_ascii=False)}
+{resume_message}
+Completed IDs: {json.dumps(sorted(RESUMED_SUBTASK_IDS), ensure_ascii=False)}
 The completed IDs above are already recorded as COMPLETED (resumed). Do not delegate them again. Continue only with subtasks that are still PARTIAL, BLOCKED, FAILED, or PENDING. If the resume input was empty or malformed, this list is empty and execute the task normally.
 
 For every delegate_specialist call, provide explicit target_files and depends_on arrays. Independent read-only subtasks with disjoint file scopes and distinct providers may be dispatched concurrently (maximum three workers). Any overlap, dependency, repeated provider, or write-capability task must remain sequential until path-scoped write grants are enforced.
