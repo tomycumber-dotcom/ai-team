@@ -130,6 +130,107 @@ class PreflightRetryTests(unittest.TestCase):
         self.assertEqual(probe.call_count, 3)  # Gemini, first OpenRouter model, xKiro; second OpenRouter model was skipped.
         self.assertEqual(json.loads(values["SUPERVISOR_FALLBACK_ROUTE_IDS"]), ["xkiro"])
 
+    def test_non_tool_audio_embedding_and_guard_routes_are_skipped_before_probe(self):
+        def route(provider, model, secret_name, supports_tools=True):
+            return SimpleNamespace(
+                provider=provider, model=model, base_url="https://api.invalid/v1",
+                secret_name=secret_name, supports_tools=supports_tools,
+                capabilities=("tool_calling", "reasoning"), task_types=(), context_window=32000,
+            )
+        routes = {
+            "audio": route("Groq", "whisper-large", "GROQ_API_KEY"),
+            "embedding": route("NVIDIA", "text-embedding-3", "NVIDIA_API_KEY"),
+            "guard": route("Explabs", "safe-guard-model", "EXPLABS_API_KEY", supports_tools=False),
+            "healthy": route("xKiro", "coder", "XKIRO_API_KEY"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            github_env = Path(directory) / "github-env"
+            with (
+                patch.dict("os.environ", {"GITHUB_ENV": str(github_env), "MODEL_PREFLIGHT_DISCOVERED_LIMIT": "0"}, clear=True),
+                patch("smoke_test.configured_model_routes", return_value=routes),
+                patch("smoke_test.available_model_routes", return_value=routes),
+                patch("smoke_test.provider_secret_value", return_value="test-secret"),
+                patch("smoke_test.probe_with_retries", side_effect=[
+                    (False, "Gemini key missing"),
+                    (True, "tool_call=PASS"),
+                ]) as probe,
+            ):
+                self.assertEqual(main("full"), 0)
+        self.assertEqual(probe.call_count, 2)  # Gemini and the one eligible specialist only.
+        self.assertEqual(probe.call_args_list[1].args[1].model, "coder")
+
+    def test_daily_429_quarantines_only_the_failing_provider(self):
+        def route(provider, model, secret_name):
+            return SimpleNamespace(
+                provider=provider, model=model, base_url="https://api.invalid/v1",
+                secret_name=secret_name, supports_tools=True,
+                capabilities=("tool_calling", "reasoning"), task_types=(), context_window=32000,
+            )
+        routes = {
+            "or-shared": route("OpenRouter", "shared-model", "OPENROUTER_API_KEY"),
+            "or-second": route("OpenRouter", "second-model", "OPENROUTER_API_KEY"),
+            "xkiro-shared": route("xKiro", "shared-model", "XKIRO_API_KEY"),
+            "groq": route("Groq", "groq-model", "GROQ_API_KEY"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            github_env = Path(directory) / "github-env"
+            with (
+                patch.dict("os.environ", {"GITHUB_ENV": str(github_env), "MODEL_PREFLIGHT_DISCOVERED_LIMIT": "0"}, clear=True),
+                patch("smoke_test.configured_model_routes", return_value=routes),
+                patch("smoke_test.available_model_routes", return_value=routes),
+                patch("smoke_test.provider_secret_value", return_value="test-secret"),
+                patch("smoke_test.probe_with_retries", side_effect=[
+                    (False, "Gemini key missing"),
+                    (False, "429 daily quota exceeded"),
+                    (True, "tool_call=PASS"),
+                    (True, "tool_call=PASS"),
+                ]) as probe,
+            ):
+                self.assertEqual(main("full"), 0)
+        specialist_models = [
+            call.args[1].model for call in probe.call_args_list[1:]
+        ]
+        self.assertEqual(specialist_models, ["shared-model", "shared-model", "groq-model"])
+        values = dict(line.split("=", 1) for line in github_env.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(
+            json.loads(values["SUPERVISOR_FALLBACK_ROUTE_IDS"]),
+            ["groq", "xkiro-shared"],
+        )
+
+    def test_skip_mode_returns_without_any_provider_or_discovery_calls(self):
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch("smoke_test.configured_model_routes") as configured,
+            patch("smoke_test.available_model_routes") as available,
+            patch("smoke_test.provider_secret_value") as secret,
+            patch("smoke_test.probe_gemini_helium") as gemini,
+            patch("smoke_test.probe_with_retries") as probe,
+        ):
+            self.assertEqual(main("skip"), 0)
+        configured.assert_not_called()
+        available.assert_not_called()
+        secret.assert_not_called()
+        gemini.assert_not_called()
+        probe.assert_not_called()
+
+    def test_specialist_probe_uses_sixteen_token_cap(self):
+        from smoke_test import probe_specialist
+        route = SimpleNamespace(
+            provider="xKiro", model="coder", base_url="https://api.invalid/v1",
+        )
+        tool_call = SimpleNamespace(function=SimpleNamespace(name="confirm_tool"))
+        response = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[tool_call]))],
+            usage=None,
+        )
+        with patch("smoke_test.OpenAI") as client_type:
+            client = client_type.return_value
+            client.chat.completions.create.return_value = response
+            self.assertTrue(probe_specialist(route, "test-secret")[0])
+            self.assertEqual(
+                client.chat.completions.create.call_args.kwargs["max_tokens"], 16
+            )
+
     def test_does_not_retry_permanent_configuration_failures(self):
         self.assertFalse(is_transient_preflight_failure("401 invalid API key"))
         self.assertFalse(is_transient_preflight_failure("unknown model name"))
