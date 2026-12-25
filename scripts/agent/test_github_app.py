@@ -180,8 +180,10 @@ class GitHubAppEnvironmentTests(unittest.TestCase):
         self.assertEqual(json.loads(seen[1][3].decode("utf-8"))["repositories"], ["repo"])
 
         # The same App JWT is rejected before an HTTP request can reach /repos.
-        with patch.object(broker, "_app_jwt", return_value=app_jwt), \\
-             patch("github_app.urllib.request.urlopen") as urlopen:
+        with (
+            patch.object(broker, "_app_jwt", return_value=app_jwt),
+            patch("github_app.urllib.request.urlopen") as urlopen,
+        ):
             with self.assertRaisesRegex(GitHubAppError, "App JWTs cannot authenticate"):
                 broker.request_with_token(app_jwt, "GET", "/repos/owner/repo")
             urlopen.assert_not_called()
