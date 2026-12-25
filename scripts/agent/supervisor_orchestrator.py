@@ -16,7 +16,7 @@ from pathlib import Path
 
 from control_plane import SupervisorControlPlane
 from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS, safe_repo_path
-from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length, rank_model_routes, route_supports_work_type
+from config import ROUTES, available_executable_model_routes, available_model_routes, provider_secret_value, validate_task_length, rank_model_routes, route_supports_work_type
 from acceptance_gate import FINAL_ACCEPTANCE_SCHEMA, validate_final_acceptance
 from permissions import SUPERVISOR_CAPABILITIES
 from team_budget import (ProviderQuotaLedger, RouteQuotaState, SubtaskOutcome, TaskStatusReport, load_provider_health_cache, save_provider_health_cache, expire_quarantines, save_repo_map_cache, load_repo_map_cache, repo_map_cache_path)
@@ -36,6 +36,8 @@ READ_ONLY_CAPABILITIES = frozenset({"repo.discover", "repo.read", "checks.read",
 
 QUOTA_LEDGER: ProviderQuotaLedger | None = None
 QUOTA_ROUTE_CATALOG: dict[str, Any] = {}
+PREFLIGHTED_ROUTE_IDS: set[str] = set()
+SUPERVISOR_FAILED_PROVIDERS: set[str] = set()
 TASK_OUTCOMES: list[SubtaskOutcome] = []
 RUN_TERMINAL_STATE = "PENDING"
 RUN_TERMINAL_ERROR = ""
@@ -59,11 +61,13 @@ def _selected_gemini_model() -> str:
     return os.environ.get("GEMINI_MODEL", "").strip()
 
 
-def initialize_quota_ledger(routes=None) -> ProviderQuotaLedger:
-    """Create independent quota state for every executable provider/model route."""
-    global QUOTA_LEDGER, QUOTA_ROUTE_CATALOG
+def initialize_quota_ledger(routes=None, *, preflight_route_ids=None) -> ProviderQuotaLedger:
+    """Create independent quota state for every configured credentialed route."""
+    global QUOTA_LEDGER, QUOTA_ROUTE_CATALOG, PREFLIGHTED_ROUTE_IDS
     catalog = routes if routes is not None else available_executable_model_routes(discover=False)
     QUOTA_ROUTE_CATALOG = dict(catalog)
+    PREFLIGHTED_ROUTE_IDS = set(catalog) if preflight_route_ids is None else set(preflight_route_ids)
+    SUPERVISOR_FAILED_PROVIDERS.clear()
     states = [
         RouteQuotaState(
             route_id=route_id, provider=route.provider, model=route.model,
@@ -152,14 +156,37 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         ),
         draft_pr_url=os.environ.get("DRAFT_PR_URL", ""),
     )
-    if not report.subtasks:
+    if RUN_TERMINAL_ERROR and not any(item.state != "COMPLETED" for item in report.subtasks):
+        failed_route = next(
+            (event for event in reversed(ORCHESTRATION_AUDIT)
+             if event.get("event") in {"supervisor_route_failed", "supervisor_primary_route_failed"}),
+            {},
+        )
+        failure_state = "BLOCKED" if RUN_TERMINAL_STATE == "BLOCKED" else "FAILED"
+        _record_subtask(SubtaskOutcome(
+            subtask_id="supervisor-control-loop",
+            title="Supervisor control loop execution",
+            layer="supervisor",
+            assigned_route=str(failed_route.get("route_id") or report.supervisor_route),
+            provider=str(failed_route.get("provider") or "unknown"),
+            state=failure_state,
+            blocker_or_error=RUN_TERMINAL_ERROR,
+        ))
+        report.subtasks = list(TASK_OUTCOMES)
+    elif not report.subtasks:
+        failure_state = (
+            "BLOCKED" if RUN_TERMINAL_STATE == "BLOCKED"
+            else "FAILED" if RUN_TERMINAL_ERROR
+            else RUN_TERMINAL_STATE if RUN_TERMINAL_STATE in {"COMPLETED", "PARTIAL", "BLOCKED", "FAILED", "SKIPPED"}
+            else "FAILED"
+        )
         _record_subtask(SubtaskOutcome(
             subtask_id="orchestration",
             title="Overall orchestration run",
             layer="supervisor",
             assigned_route=report.supervisor_route,
             provider="unknown",
-            state=RUN_TERMINAL_STATE if RUN_TERMINAL_STATE in {"COMPLETED", "PARTIAL", "BLOCKED", "FAILED", "SKIPPED"} else "FAILED",
+            state=failure_state,
             blocker_or_error=RUN_TERMINAL_ERROR,
         ))
         report.subtasks = list(TASK_OUTCOMES)
@@ -209,6 +236,7 @@ def reset_provider_usage() -> None:
     global LAST_PROVIDER_USED
     PROVIDER_USAGE.clear()
     LAST_PROVIDER_USED = None
+    SUPERVISOR_FAILED_PROVIDERS.clear()
 
 
 def record_provider_use(provider: str, *, kind: str = "call") -> None:
@@ -403,6 +431,19 @@ def is_transient_provider_error(error: Exception) -> bool:
     return str(code) in {"408", "429", "500", "502", "503", "504", "529"} or any(
         marker in message for marker in TRANSIENT_PROVIDER_MARKERS
     ) or is_daily_quota_error(error)
+
+
+def is_provider_timeout_error(error: Exception) -> bool:
+    """Identify request timeouts that should rotate immediately instead of retrying the same provider."""
+    return "TIMEOUT" in type(error).__name__.upper() or any(
+        marker in str(error).upper() for marker in ("TIMED OUT", "TIMEOUT", "DEADLINE_EXCEEDED")
+    )
+
+
+def estimate_request_tokens(messages: list[dict[str, str]], *, max_output_tokens: int = 7000) -> int:
+    """Conservative preflight estimate: input characters at 3 chars/token plus the full output allowance."""
+    serialized = json.dumps(messages, ensure_ascii=False, default=str)
+    return max(0, (len(serialized) + 2) // 3) + max(0, int(max_output_tokens))
 
 
 def plan_prompt(task: str) -> str:
@@ -1616,18 +1657,30 @@ def close_control_plane_or_raise(control_plane: SupervisorControlPlane) -> None:
     })
 
 
-def _fallback_supervisor_routes():
-    """Return healthy supervisor routes using the per-route quota ledger."""
+def _fallback_supervisor_routes(*, include_lazy: bool = False):
+    """Return preflighted healthy routes, optionally followed by unprobed cross-provider candidates."""
     if QUOTA_LEDGER is not None and QUOTA_ROUTE_CATALOG:
+        for state in QUOTA_LEDGER.routes.values():
+            if (
+                state.tokens_used >= state.token_budget
+                or state.requests_used >= state.request_budget
+                or state.quarantine_reason == "Daily quota exhausted"
+            ):
+                SUPERVISOR_FAILED_PROVIDERS.add(state.provider.casefold())
         ranked = QUOTA_LEDGER.rank_for_layer(
             "supervisor", work_type="planning", required_capabilities={"tool_calling"}
         )
-        selected = [
+        available = [
             (state.route_id, QUOTA_ROUTE_CATALOG[state.route_id])
-            for state in ranked if state.route_id in QUOTA_ROUTE_CATALOG
+            for state in ranked
+            if state.route_id in QUOTA_ROUTE_CATALOG
+            and state.provider.casefold() not in SUPERVISOR_FAILED_PROVIDERS
         ]
-        if selected:
-            return selected
+        preflighted = [item for item in available if item[0] in PREFLIGHTED_ROUTE_IDS]
+        if not include_lazy:
+            return preflighted
+        lazy = [item for item in available if item[0] not in PREFLIGHTED_ROUTE_IDS]
+        return preflighted + lazy
 
     """Return every executable tool route, preferring strong supervisor-fit profiles."""
     routes = available_executable_model_routes(discover=False)
@@ -1808,6 +1861,15 @@ def _fallback_messages(contents):
             "role": "user",
             "content": "Proceed with the task described above using the available tools.",
         })
+    if len(messages) > 9:
+        messages = [messages[0], *messages[-8:]]
+    if messages and len(messages[0]["content"]) > 32000:
+        initial = messages[0]["content"]
+        messages[0]["content"] = initial[:24000] + "\n[Earlier repository context compacted]\n" + initial[-8000:]
+    for index, message in enumerate(messages[1:], start=1):
+        limit = 8000 if index >= len(messages) - 2 else 3000
+        if len(message["content"]) > limit:
+            message["content"] = message["content"][:limit] + "\n[Older conversation detail compacted]"
     return messages
 
 
@@ -1819,8 +1881,53 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
 
     messages = _fallback_messages(contents)
     failures: list[str] = []
-    routes = _fallback_supervisor_routes()
+    control_loop = stage == "supervisor control loop"
+    routes = _fallback_supervisor_routes(include_lazy=control_loop)
+    if not routes:
+        reason = "budget_exhausted_no_backup_route" if control_loop else "no_healthy_supervisor_route"
+        ORCHESTRATION_AUDIT.append({
+            "event": "supervisor_route_pool_exhausted",
+            "stage": stage,
+            "reason": reason,
+        })
+        raise RuntimeError(f"{reason}: no healthy cross-provider backup route is available.")
+    blocked_providers: set[str] = set()
+    budget_exhausted_routes: list[str] = []
+    estimated_tokens = estimate_request_tokens(messages, max_output_tokens=7000) if control_loop else 0
     for index, (route_id, route) in enumerate(routes):
+        provider_key = route.provider.casefold()
+        if control_loop and provider_key in blocked_providers:
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_route_skipped",
+                "route_id": route_id,
+                "provider": route.provider,
+                "stage": stage,
+                "reason": "provider_already_failed_this_control_loop",
+            })
+            continue
+        if control_loop and QUOTA_LEDGER is not None:
+            if not QUOTA_LEDGER.can_start_request(route_id, estimated_tokens=estimated_tokens):
+                budget_exhausted_routes.append(route_id)
+                blocked_providers.add(provider_key)
+                SUPERVISOR_FAILED_PROVIDERS.add(provider_key)
+                ORCHESTRATION_AUDIT.append({
+                    "event": "supervisor_route_skipped",
+                    "route_id": route_id,
+                    "provider": route.provider,
+                    "stage": stage,
+                    "reason": "budget_exhausted_before_request",
+                    "estimated_tokens": estimated_tokens,
+                    "remaining_tokens": QUOTA_LEDGER.routes[route_id].remaining_tokens,
+                })
+                continue
+        if control_loop and route_id not in PREFLIGHTED_ROUTE_IDS:
+            ORCHESTRATION_AUDIT.append({
+                "event": "supervisor_lazy_fallback_selected",
+                "route_id": route_id,
+                "provider": route.provider,
+                "model": route.model,
+                "stage": stage,
+            })
         try:
             client = OpenAI(
                 api_key=provider_secret_value(route.secret_name),
@@ -1909,6 +2016,13 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                 "stage": stage,
                 "error": reason[:1000],
             })
+            if control_loop and (
+                is_provider_timeout_error(exc)
+                or is_provider_auth_or_billing_error(exc)
+                or is_daily_quota_error(exc)
+            ):
+                blocked_providers.add(provider_key)
+                SUPERVISOR_FAILED_PROVIDERS.add(provider_key)
             if index + 1 < len(routes):
                 remaining = routes[index + 1:]
                 same_model_alternates = [
@@ -1931,6 +2045,17 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                     "to_model": next_route.model,
                 })
                 print(f"SUPERVISOR ROUTE ROTATION | {route_id} failed; trying {next_id}.")
+    if control_loop and budget_exhausted_routes and not any(
+        route_id not in budget_exhausted_routes for route_id, _route in routes
+    ):
+        reason = "budget_exhausted_no_backup_route"
+        ORCHESTRATION_AUDIT.append({
+            "event": "supervisor_route_pool_exhausted",
+            "stage": stage,
+            "reason": reason,
+            "routes": budget_exhausted_routes,
+        })
+        raise RuntimeError(f"{reason}: all eligible routes are at or beyond their token budgets.")
     raise RuntimeError(f"All healthy supervisor routes failed during {stage}: " + " | ".join(failures))
 
 
@@ -1955,7 +2080,14 @@ def generate_gemini_with_retries(
         return _generate_with_openai_fallback(contents, config, stage, acceptance_context)
     last_error: Exception | None = None
     short_429_retries = 0
+    gemini_route_id = _route_id_for_provider("Gemini", model)
     for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
+        if stage == "supervisor control loop" and QUOTA_LEDGER is not None:
+            estimated_tokens = estimate_request_tokens(_fallback_messages(contents), max_output_tokens=7000)
+            if not QUOTA_LEDGER.can_start_request(gemini_route_id, estimated_tokens=estimated_tokens):
+                SUPERVISOR_FAILED_PROVIDERS.add("gemini")
+                last_error = RuntimeError("budget_exhausted_before_request")
+                break
         try:
             record_provider_use("Gemini")
             response = client.models.generate_content(
@@ -1991,6 +2123,10 @@ def generate_gemini_with_retries(
                     raise
                 break
             if is_daily_quota_error(exc):
+                SUPERVISOR_FAILED_PROVIDERS.add("gemini")
+                break
+            if stage == "supervisor control loop" and is_provider_timeout_error(exc):
+                SUPERVISOR_FAILED_PROVIDERS.add("gemini")
                 break
             code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
             is_429 = str(code) == "429" or "429" in str(exc) or "RESOURCE_EXHAUSTED" in str(exc).upper()
@@ -2195,8 +2331,16 @@ def run_gemini_supervisor(
     from google.genai import types
 
     declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
-    route_catalog = available_executable_model_routes()
-    initialize_quota_ledger(route_catalog)
+    preflight_route_catalog = available_executable_model_routes()
+    configured_routes = available_model_routes(discover=False)
+    route_catalog = {
+        route_id: route for route_id, route in configured_routes.items()
+        if route.supports_tools and provider_secret_value(route.secret_name)
+    }
+    initialize_quota_ledger(
+        route_catalog,
+        preflight_route_ids=set(preflight_route_catalog),
+    )
     global RESUMED_SUBTASK_IDS, RUN_TASK_FINGERPRINT, RUN_BASE_SHA, RUN_TARGET_REPO
     RUN_TARGET_REPO = os.environ.get("GITHUB_REPOSITORY", "").strip()
     RUN_TASK_FINGERPRINT = normalized_task_fingerprint(task)
@@ -2215,10 +2359,9 @@ def run_gemini_supervisor(
     print(resume_message)
     for resumed in resumed_rows:
         _record_subtask(resumed)
-    if not route_catalog:
+    if not preflight_route_catalog:
         raise RuntimeError(
-            "No specialist model routes are currently executable. Configure at least one "
-            "available *_API_KEY credential for a built-in or custom model route."
+            "No credentialed tool-calling model route passed preflight. Configure a healthy route before supervisor execution."
         )
     validate_gemini_tool_declarations(declarations)
     tool = types.Tool(
