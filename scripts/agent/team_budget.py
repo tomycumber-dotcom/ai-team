@@ -122,6 +122,12 @@ class ProviderQuotaLedger:
             state.quarantined = True
             state.quarantine_reason = f"Circuit breaker tripped after {state.transient_failures} failures ({error_code or 'unknown'})"
 
+    def record_tokens(self, route_id: str, tokens_used: int) -> None:
+        """Add reported token usage without counting a second request attempt."""
+        state = self.routes.get(route_id)
+        if state is not None:
+            state.tokens_used += max(0, int(tokens_used))
+
     def rank_for_layer(
         self,
         layer: LayerName,
