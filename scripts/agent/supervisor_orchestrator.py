@@ -1268,7 +1268,7 @@ def parse_resume_status_json(raw: str) -> tuple[list[SubtaskOutcome], set[str], 
                 provider=str(row.get("provider", "previous run")),
                 state="COMPLETED",
                 files_changed=[str(x) for x in row.get("files_changed", []) if isinstance(x, str)],
-                summary=(str(row.get("summary", "")) + " (COMPLETED — resumed from prior run)").strip(),
+                summary=(str(row.get("summary", "")) + " COMPLETED (resumed from prior run)").strip(),
                 blocker_or_error="",
                 fallback_history=[str(x) for x in row.get("fallback_history", []) if isinstance(x, str)],
                 tokens_used=max(0, int(row.get("tokens_used", 0) or 0)),
@@ -2100,7 +2100,6 @@ def run_gemini_supervisor(
     resumed_rows, RESUMED_SUBTASK_IDS, resume_message = parse_resume_status_json(os.environ.get("RESUME_STATUS_JSON", ""))
     print(resume_message)
     for resumed in resumed_rows:
-        resumed.summary = (resumed.summary + " — COMPLETED (resumed)").strip()
         _record_subtask(resumed)
     if not route_catalog:
         raise RuntimeError(
