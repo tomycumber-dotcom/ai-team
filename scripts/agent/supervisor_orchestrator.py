@@ -983,6 +983,8 @@ def run_delegated_specialist(
         role=role,
         capabilities=capabilities,
         ttl_seconds=max(1, min(ttl, 3600)),
+        work_type=work_type,
+        route_id=candidate_ids[0],
     )
     try:
         report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
