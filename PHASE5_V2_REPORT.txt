@@ -25,6 +25,7 @@ Modified:
 
 Added:
 - scripts/agent/test_phase5_v2.py
+- PHASE5_V2_REPORT.txt (this temporary report; report-only commit after implementation validation)
 
 Deleted:
 - PHASE4_FINAL_READINESS_REPORT.txt
