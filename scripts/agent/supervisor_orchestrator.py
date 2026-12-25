@@ -63,7 +63,7 @@ def _record_route_result(route_id: str, *, success: bool, error=None, tokens_use
     daily = bool(error is not None and is_daily_quota_error(error))
     code = "429_DAILY" if daily else None
     if error is not None:
-        match = re.search(r"(?<!\\d)(429|503|502|504|408)(?!\\d)", message)
+        match = re.search(r"(?<!\d)(429|503|502|504|408)(?!\d)", message)
         if match:
             code = code or match.group(1)
     QUOTA_LEDGER.record_call(
@@ -383,11 +383,17 @@ def build_plan_with_gemini(task: str) -> str:
         http_options=types.HttpOptions(timeout=120000),
     )
     record_provider_use("Gemini")
-    response = client.models.generate_content(
-        model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
-        contents=plan_prompt(task),
-        config={"response_mime_type": "application/json", "response_schema": PLAN_SCHEMA},
-    )
+    model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+    route_id = _route_id_for_provider("Gemini", model)
+    try:
+        response = client.models.generate_content(
+            model=model, contents=plan_prompt(task),
+            config={"response_mime_type": "application/json", "response_schema": PLAN_SCHEMA},
+        )
+        _record_route_result(route_id, success=True, tokens_used=int(getattr(getattr(response, "usage_metadata", None), "total_token_count", 0) or 0))
+    except Exception as exc:
+        _record_route_result(route_id, success=False, error=exc)
+        raise
     return validate_plan(_strip_json_fence(response.text or ""), "Configured primary supervisor")
 
 
@@ -415,6 +421,7 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
                 response_format={"type": "json_object"},
                 max_tokens=5000,
             )
+            _record_route_result(route_id, success=True, tokens_used=int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0))
             raw = _strip_json_fence(response.choices[0].message.content or "")
             validated = validate_plan(raw, f"Fallback supervisor {route_id}")
             ORCHESTRATION_AUDIT.append({
@@ -427,6 +434,7 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
             print(f"SUPERVISOR PLANNING ROUTE SUCCEEDED | {route_id} | {route.provider}/{route.model}")
             return validated
         except Exception as exc:
+            _record_route_result(route_id, success=False, error=exc)
             reason = f"{type(exc).__name__}: {redact_sensitive_text(exc)}"
             failures.append(f"{route_id} ({route.provider}/{route.model}): {reason[:500]}")
             ORCHESTRATION_AUDIT.append({
@@ -486,6 +494,7 @@ def build_plan(task: str, context_brief: str = "") -> str:
             print("Central planning succeeded with the configured Gemini route.")
             return plan
         except Exception as exc:
+            _record_route_result(_route_id_for_provider("Gemini", model), success=False, error=exc)
             last_error = exc
             if not is_transient_provider_error(exc) or is_daily_quota_error(exc):
                 break
@@ -819,7 +828,10 @@ def run_delegated_specialist(
     work_type = work_type.lower()
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", work_type):
         raise ValueError("work_type must be a short alphanumeric category; custom categories are allowed.")
-    available_routes = available_executable_model_routes()
+    available_routes = available_executable_model_routes(discover=False)
+    if QUOTA_LEDGER is not None and route in QUOTA_LEDGER.routes:
+        QUOTA_LEDGER.last_provider = QUOTA_LEDGER.routes[route].provider
+        QUOTA_LEDGER.last_model = QUOTA_LEDGER.routes[route].model
     fallback_ids = arguments.get("fallback_routes", [])
     if not isinstance(fallback_ids, list) or not all(isinstance(item, str) for item in fallback_ids):
         raise ValueError("fallback_routes must be a list of route IDs.")
@@ -947,10 +959,12 @@ def run_delegated_specialist(
                 errors = f"{type(exc).__name__}: {exc}"
                 attempt = None
             if attempt is not None and attempt.returncode == 0:
+                _record_route_result(candidate_id, success=True)
                 result = attempt
                 selected_route = attempt_route
                 route = candidate_id
                 break
+            _record_route_result(candidate_id, success=False, error=RuntimeError(errors or output or "specialist process failed"))
             route_failures.append(
                 f"{candidate_id}: exit={attempt.returncode if attempt is not None else -1}; {redact_sensitive_text((errors or output)[-1200:])}"
             )
@@ -1030,6 +1044,19 @@ def run_delegated_specialist(
             })
         DELEGATION_COUNT += 1
         DELEGATED_WORK_TYPES.append(work_type)
+        _record_subtask(SubtaskOutcome(
+            subtask_id=agent_id,
+            title=role,
+            layer="worker_team",
+            assigned_route=route,
+            provider=selected_route.provider,
+            state="COMPLETED" if quality_accepted else "PARTIAL",
+            files_changed=repository_changed_files(),
+            file_shas={path: after_agent_sha for path in repository_changed_files()},
+            summary=quality_reason,
+            blocker_or_error="" if quality_accepted else quality_reason,
+            fallback_history=list(route_failures),
+        ))
         ORCHESTRATION_AUDIT.append({
             "event": "delegation_result_received",
             "status": "PENDING_SUPERVISOR_ACCEPTANCE",
@@ -1060,6 +1087,16 @@ def run_delegated_specialist(
             "stdout": output[-6000:],
         }
     except Exception as exc:
+        _record_subtask(SubtaskOutcome(
+            subtask_id=agent_id or "unknown",
+            title=role or work_type or "delegated subtask",
+            layer="worker_team",
+            assigned_route=route or "unassigned",
+            provider=(selected_route.provider if "selected_route" in locals() else "unknown"),
+            state="FAILED",
+            blocker_or_error=f"{type(exc).__name__}: {redact_sensitive_text(exc)}",
+            fallback_history=list(locals().get("route_failures", [])),
+        ))
         ORCHESTRATION_AUDIT.append({
             "event": "delegation_failed",
             "agent_id": agent_id,
@@ -1419,6 +1456,7 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
 
             record_provider_use(route.provider)
             response = client.chat.completions.create(**kwargs)
+            _record_route_result(route_id, success=True, tokens_used=int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0))
             message = response.choices[0].message
             text = message.content or ""
             calls = message.tool_calls or []
@@ -1453,6 +1491,7 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                 text=text,
             )
         except Exception as exc:
+            _record_route_result(route_id, success=False, error=exc)
             reason = f"{type(exc).__name__}: {redact_sensitive_text(exc)}"
             failures.append(f"{route_id} ({route.provider}/{route.model}): {reason[:500]}")
             ORCHESTRATION_AUDIT.append({
@@ -1498,10 +1537,9 @@ def generate_gemini_with_retries(
         try:
             record_provider_use("Gemini")
             response = client.models.generate_content(
-                model=model,
-                contents=contents,
-                config=config,
+                model=model, contents=contents, config=config,
             )
+            _record_route_result(_route_id_for_provider("Gemini", model), success=True, tokens_used=int(getattr(getattr(response, "usage_metadata", None), "total_token_count", 0) or 0))
             if stage == "final acceptance review":
                 json.loads(_strip_json_fence(response.text or ""))
             elif stage == "supervisor control loop":
@@ -1955,7 +1993,7 @@ def build_success_report(
     )
 
 
-def main() -> int:
+def _main_impl() -> int:
     task = required_env("TASK_TEXT")
     try:
         validate_task_length(task)
@@ -2009,13 +2047,35 @@ def main() -> int:
             print(f"CREDENTIAL CLEANUP WARNING — {warning}", file=sys.stderr)
 
 
+def main() -> int:
+    global RUN_TERMINAL_STATE, RUN_TERMINAL_ERROR
+    repository = os.environ.get("GITHUB_REPOSITORY", "unknown")
+    task = os.environ.get("TASK_TEXT", "Unavailable")
+    try:
+        result = _main_impl()
+        RUN_TERMINAL_STATE = (
+            "PARTIAL" if any(item.state != "COMPLETED" for item in TASK_OUTCOMES)
+            else "COMPLETED"
+        )
+        return result
+    except Exception as exc:
+        RUN_TERMINAL_STATE = (
+            "PARTIAL" if any(item.state in {"COMPLETED", "PARTIAL"} for item in TASK_OUTCOMES)
+            else "BLOCKED" if isinstance(exc, PermissionError)
+            else "FAILED"
+        )
+        RUN_TERMINAL_ERROR = f"{type(exc).__name__}: {redact_sensitive_text(exc)}"
+        raise
+    finally:
+        try:
+            _write_terminal_status(repository, task)
+        except Exception as report_error:
+            print(f"Terminal status report failed: {type(report_error).__name__}: {report_error}", file=sys.stderr)
+
+
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except Exception as exc:
-        try:
-            write_failure_report(exc)
-        except Exception as report_error:
-            print(f"Could not write failure report: {type(report_error).__name__}: {report_error}", file=sys.stderr)
         print(f"AI TEAM SUPERVISOR FAILED: {type(exc).__name__}: {redact_sensitive_text(exc)}", file=sys.stderr)
         raise SystemExit(1)
