@@ -64,7 +64,7 @@ class GitHubAppEnvironmentTests(unittest.TestCase):
             installation_id="987654",
         )
         with patch.object(broker, "_app_jwt", return_value="header.payload.signature"):
-            with self.assertRaisesRegex(Exception, "App JWT authentication is not valid"):
+            with self.assertRaisesRegex(Exception, "App JWTs cannot authenticate"):
                 broker.repository_id("owner/repo", broker._app_jwt())
 
     def test_installation_token_request_is_scoped_to_exactly_one_repository_name(self):
