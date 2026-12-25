@@ -1369,9 +1369,19 @@ def run_fast_path(task: str, control_plane: SupervisorControlPlane) -> str:
         "ttl_seconds": 900,
     })
     changed = repository_changed_files()
-    if changed and set(changed) != {target}:
-        raise RuntimeError("Fast-path scope check failed: changes escaped the single target file.")
-    return "FAST-PATH COMPLETED — " + str(result.get("report", result.get("status", "result received")))
+    if not changed or set(changed) != {target}:
+        raise RuntimeError("Fast-path scope check failed: expected a change to exactly the declared target file.")
+    check = subprocess.run(
+        ["git", "diff", "--check"],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    if check.returncode != 0:
+        raise RuntimeError("Fast-path focused verification failed: git diff --check reported whitespace errors.")
+    return (
+        "FAST-PATH COMPLETED — "
+        + str(result.get("report", result.get("status", "result received")))
+        + f"\\nFocused verification: only {target} changed; git diff --check passed."
+    )
 
 
 
@@ -1468,6 +1478,7 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
             )
         except (OSError, ValueError, TypeError) as exc:
             print(f"Repository map cache save skipped: {type(exc).__name__}: {exc}")
+    guidance_files: dict[str, str] = {}
     for guidance_path in ("AGENTS.md", ".ai/SUPERVISOR_RULES.md", "README.md", "docs/agent-setup.md"):
         try:
             result = github.execute(
