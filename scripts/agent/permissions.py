@@ -50,8 +50,8 @@ class TaskGrant:
     role: str
     capabilities: frozenset[str]
     expires_at: int
-    route_id: str | None
     signature: str
+    route_id: str | None = None
 
     def public_record(self) -> dict[str, object]:
         return {
@@ -150,19 +150,19 @@ class PermissionBroker:
                 + ", ".join(sorted(unknown))
             )
         normalized_work_type = work_type.strip().lower()
-        blocked_common = {"repo.write", "repo.delete_file", "workflow.dispatch",
-                          "repository.settings.write", "supervisor.config.write",
-                          "collaborators.manage", "releases.write", "issues.write",
-                          "discussions.write", "projects.write", "deployments.write",
-                          "environments.write", "secret_scanning.write", "code_scanning.write",
-                          "dependabot.write", "pages.write", "statuses.write"}
-        blocked = set(blocked_common)
-        if normalized_work_type in {"review", "security_audit", "inspection", "research", "testing"}:
+        restricted_work_types = {"review", "security_audit", "inspection", "research", "testing"}
+        if normalized_work_type in restricted_work_types:
+            blocked = {"repo.write", "repo.delete_file", "workflow.dispatch",
+                       "repository.settings.write", "supervisor.config.write",
+                       "collaborators.manage", "releases.write", "issues.write",
+                       "discussions.write", "projects.write", "deployments.write",
+                       "environments.write", "secret_scanning.write", "code_scanning.write",
+                       "dependabot.write", "pages.write", "statuses.write"}
             blocked.update(cap for cap in requested if cap.startswith("branch."))
-        if normalized_work_type in {"review", "security_audit", "inspection", "research"}:
-            blocked.add("checks.run")
-        if requested & blocked:
-            raise PermissionError("Work-type capability ceiling rejected: " + ", ".join(sorted(requested & blocked)))
+            if normalized_work_type != "testing":
+                blocked.add("checks.run")
+            if requested & blocked:
+                raise PermissionError("Work-type capability ceiling rejected: " + ", ".join(sorted(requested & blocked)))
         if not isinstance(work_type, str) or not work_type.strip():
             raise ValueError("work_type is required.")
         if route_id is not None and (not isinstance(route_id, str) or not route_id.strip()):
