@@ -1346,7 +1346,7 @@ def is_fast_path_eligible(task_text: str, target_files=()) -> bool:
     if any(marker in text for marker in FAST_PATH_BLOCKERS):
         return False
     files = normalize_file_scope(list(target_files)) if target_files else set(
-        re.findall(r"(?<![A-Za-z0-9_.-])(?:README\\.md|docs/[A-Za-z0-9_./-]+\\.(?:md|rst|txt))", text)
+        re.findall(r"(?<![A-Za-z0-9_.-])(?:README\.md|docs/[A-Za-z0-9_./-]+\.(?:md|rst|txt))", text)
     )
     if len(files) != 1:
         return False
@@ -1367,7 +1367,7 @@ def run_fast_path(task: str, control_plane: SupervisorControlPlane) -> str:
     route_state = next((x for x in ranked if x.quality_tier in {1, 2}), None)
     if route_state is None:
         raise RuntimeError("No healthy tier-1/tier-2 tool-calling route is available for the fast path.")
-    match = re.search(r"(?i)(?:README\\.md|docs/[A-Za-z0-9_./-]+\\.(?:md|rst|txt))", task)
+    match = re.search(r"(?i)(?:README\.md|docs/[A-Za-z0-9_./-]+\.(?:md|rst|txt))", task)
     target = match.group(0) if match else ""
     result = run_delegated_specialist(control_plane, task, {
         "agent_id": "fast-path", "role": "Tiny documentation update",
