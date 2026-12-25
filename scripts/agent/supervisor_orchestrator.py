@@ -18,7 +18,7 @@ from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS, safe_repo_pat
 from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length, rank_model_routes, route_supports_work_type
 from acceptance_gate import FINAL_ACCEPTANCE_SCHEMA, validate_final_acceptance
 from permissions import SUPERVISOR_CAPABILITIES
-from team_budget import (ProviderQuotaLedger, RouteQuotaState, SubtaskOutcome, TaskStatusReport, load_provider_health_cache, save_provider_health_cache, expire_quarantines, save_repo_map_cache, load_repo_map_cache)
+from team_budget import (ProviderQuotaLedger, RouteQuotaState, SubtaskOutcome, TaskStatusReport, load_provider_health_cache, save_provider_health_cache, expire_quarantines, save_repo_map_cache, load_repo_map_cache, repo_map_cache_path)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -1493,10 +1493,12 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
             commit_sha = current_head_sha()
         except Exception:
             commit_sha = "unknown"
-    cached_map = load_repo_map_cache(
-        cache_dir / "repo_map_cache.json", target_repo=target_repo, commit_sha=commit_sha,
-        base_branch=base_branch
+    cache_path = repo_map_cache_path(
+        cache_dir, target_repo=target_repo, base_branch=base_branch, commit_sha=commit_sha
     ) if commit_sha != "unknown" else None
+    cached_map = load_repo_map_cache(
+        cache_path, target_repo=target_repo, commit_sha=commit_sha, base_branch=base_branch
+    ) if cache_path is not None else None
     if cached_map is not None:
         tree = cached_map
     else:
@@ -1515,7 +1517,9 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
         })
         try:
             save_repo_map_cache(
-                cache_dir / "repo_map_cache.json",
+                cache_path or repo_map_cache_path(
+                    cache_dir, target_repo=target_repo, base_branch=base_branch, commit_sha=commit_sha
+                ),
                 target_repo=target_repo,
                 commit_sha=commit_sha,
                 base_branch=base_branch,
