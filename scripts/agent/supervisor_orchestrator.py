@@ -18,7 +18,7 @@ from github_tools import GitHubOperationBroker, TOOL_DECLARATIONS, safe_repo_pat
 from config import ROUTES, available_executable_model_routes, provider_secret_value, validate_task_length, rank_model_routes, route_supports_work_type
 from acceptance_gate import FINAL_ACCEPTANCE_SCHEMA, validate_final_acceptance
 from permissions import SUPERVISOR_CAPABILITIES
-from team_budget import (ProviderQuotaLedger, RouteQuotaState, SubtaskOutcome, TaskStatusReport, load_provider_health_cache, save_provider_health_cache, expire_quarantines)
+from team_budget import (ProviderQuotaLedger, RouteQuotaState, SubtaskOutcome, TaskStatusReport, load_provider_health_cache, save_provider_health_cache, expire_quarantines, save_repo_map_cache, load_repo_map_cache)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -121,6 +121,13 @@ def _record_subtask(outcome: SubtaskOutcome) -> None:
 def _write_terminal_status(repository: str = "", task: str = "") -> None:
     """Write durable Markdown/JSON status and Actions summary on every terminal path."""
     ledger = QUOTA_LEDGER or initialize_quota_ledger({})
+    try:
+        save_provider_health_cache(
+            Path(os.environ.get("AI_TEAM_CACHE_DIR", "/tmp/ai-team-cache")) / "provider_health_cache.json",
+            ledger,
+        )
+    except (OSError, ValueError, TypeError) as cache_error:
+        print(f"Provider health cache save skipped: {type(cache_error).__name__}: {cache_error}", file=sys.stderr)
     report = TaskStatusReport(
         target_repo=repository or os.environ.get("GITHUB_REPOSITORY", "unknown"),
         branch=os.environ.get("SUPERVISOR_BRANCH", "unknown"),
@@ -1420,10 +1427,42 @@ def create_or_reuse_task_branch(github: GitHubOperationBroker, branch: str) -> d
 
 
 def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, object]:
-    """Load only essential repository context; optional settings APIs must not block Gemini."""
+    """Load essential repository context, reusing only an exact repo+commit map cache."""
     overview = github.execute("repository_overview", {})
-    tree = github.execute("list_repository_files", {"ref": "main"})
-    guidance_files: dict[str, str] = {}
+    cache_dir = Path(os.environ.get("AI_TEAM_CACHE_DIR", "/tmp/ai-team-cache"))
+    target_repo = os.environ.get("GITHUB_REPOSITORY", "unknown")
+    try:
+        commit_sha = current_head_sha()
+    except Exception:
+        commit_sha = "unknown"
+    cached_map = load_repo_map_cache(
+        cache_dir / "repo_map_cache.json", target_repo=target_repo, commit_sha=commit_sha
+    ) if commit_sha != "unknown" else None
+    if cached_map is not None:
+        tree = cached_map
+    else:
+        tree = github.execute("list_repository_files", {"ref": "main"})
+        entries = tree.get("files", tree) if isinstance(tree, dict) else tree
+        file_paths = []
+        if isinstance(entries, list):
+            for entry in entries:
+                value = entry.get("path") if isinstance(entry, dict) else entry
+                if isinstance(value, str):
+                    file_paths.append(value)
+        directories = sorted({
+            "/".join(path.split("/")[:index])
+            for path in file_paths
+            for index in range(1, len(path.split("/")))
+        })
+        try:
+            save_repo_map_cache(
+                cache_dir / "repo_map_cache.json",
+                target_repo=target_repo,
+                commit_sha=commit_sha,
+                summary={"directories": directories, "files": sorted(set(file_paths))},
+            )
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"Repository map cache save skipped: {type(exc).__name__}: {exc}")
     for guidance_path in ("AGENTS.md", ".ai/SUPERVISOR_RULES.md", "README.md", "docs/agent-setup.md"):
         try:
             result = github.execute(
