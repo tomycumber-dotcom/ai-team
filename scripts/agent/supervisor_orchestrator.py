@@ -930,10 +930,20 @@ def run_delegated_specialist(
 
     # A stale model-selected route is a routing signal, not a permission failure.
     # Keep all healthy tool routes eligible; signed TaskGrant/tool gates remain authoritative.
-    candidate_ids = _rank_specialist_routes(
-        work_type, route, fallback_ids, available_routes,
-        avoid_provider=(available_routes[route].provider if route in available_routes else LAST_PROVIDER_USED),
-    )
+    if arguments.get("_parallel_dispatch") is True:
+        parallel_state = QUOTA_LEDGER.routes.get(route) if QUOTA_LEDGER is not None else None
+        if (
+            route not in available_routes or parallel_state is None
+            or not parallel_state.is_available()
+            or not route_supports_work_type(available_routes[route], work_type)
+        ):
+            raise PermissionError("The preselected parallel route is no longer healthy or task-compatible; retry sequentially.")
+        candidate_ids = [route]
+    else:
+        candidate_ids = _rank_specialist_routes(
+            work_type, route, fallback_ids, available_routes,
+            avoid_provider=(available_routes[route].provider if route in available_routes else LAST_PROVIDER_USED),
+        )
     if not candidate_ids:
         raise PermissionError(
             f"No currently executable tool-calling route can accept the delegated {work_type} task."
@@ -2377,7 +2387,9 @@ Return only the required structured decision. Every plan criterion must be liste
         if len(parallel_args) >= 2 and can_parallelize_subtasks(parallel_args):
             def _parallel_worker(arguments):
                 try:
-                    return run_delegated_specialist(control_plane, task, arguments)
+                    worker_arguments = dict(arguments)
+                    worker_arguments["_parallel_dispatch"] = True
+                    return run_delegated_specialist(control_plane, task, worker_arguments)
                 except Exception as worker_error:
                     return {"error": f"{type(worker_error).__name__}: {redact_sensitive_text(worker_error)}"}
             parallel_values = dispatch_independent_subtasks(
