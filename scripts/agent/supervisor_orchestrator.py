@@ -1273,8 +1273,11 @@ def parse_resume_status_json(raw: str) -> tuple[list[SubtaskOutcome], set[str], 
 def normalize_file_scope(files: object) -> set[str]:
     if not isinstance(files, list) or not files or not all(isinstance(x, str) and x.strip() for x in files):
         return set()
-    normalized = {x.strip().replace("\\", "/").lstrip("./") for x in files}
-    if any(not x or x.startswith("/") or ".." in x.split("/") for x in normalized):
+    normalized = {x.strip().replace("\\", "/") for x in files}
+    if any(
+        not x or x.startswith("/") or any(part in {".", ".."} for part in x.split("/"))
+        for x in normalized
+    ):
         return set()
     return normalized
 
@@ -1431,10 +1434,12 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
     overview = github.execute("repository_overview", {})
     cache_dir = Path(os.environ.get("AI_TEAM_CACHE_DIR", "/tmp/ai-team-cache"))
     target_repo = os.environ.get("GITHUB_REPOSITORY", "unknown")
-    try:
-        commit_sha = current_head_sha()
-    except Exception:
-        commit_sha = "unknown"
+    commit_sha = os.environ.get("TARGET_REPO_COMMIT_SHA", "").strip()
+    if not commit_sha:
+        try:
+            commit_sha = current_head_sha()
+        except Exception:
+            commit_sha = "unknown"
     cached_map = load_repo_map_cache(
         cache_dir / "repo_map_cache.json", target_repo=target_repo, commit_sha=commit_sha
     ) if commit_sha != "unknown" else None
@@ -2321,7 +2326,33 @@ Return only the required structured decision. Every plan criterion must be liste
             ))
             continue
         function_responses: list[tuple[str, object]] = []
-        for function_call in calls:
+        parallel_results: dict[int, object] = {}
+        delegate_items = [
+            (index, dict(call.args or {}))
+            for index, call in enumerate(calls)
+            if call.name == "delegate_specialist"
+        ]
+        parallel_args = [item for _index, item in delegate_items]
+        if len(parallel_args) >= 2 and can_parallelize_subtasks(parallel_args):
+            def _parallel_worker(arguments):
+                try:
+                    return run_delegated_specialist(control_plane, task, arguments)
+                except Exception as worker_error:
+                    return {"error": f"{type(worker_error).__name__}: {redact_sensitive_text(worker_error)}"}
+            parallel_values = dispatch_independent_subtasks(
+                parallel_args, _parallel_worker, max_workers=3
+            )
+            parallel_results = {
+                delegate_items[index][0]: value
+                for index, value in enumerate(parallel_values)
+            }
+            ORCHESTRATION_AUDIT.append({
+                "event": "parallel_worker_dispatch",
+                "count": len(parallel_results),
+                "max_workers": min(3, len(parallel_results)),
+                "scope_mode": "explicit disjoint read-only scopes",
+            })
+        for call_index, function_call in enumerate(calls):
             tool_calls += 1
             if tool_calls > max_tool_calls:
                 break
@@ -2329,7 +2360,11 @@ Return only the required structured decision. Every plan criterion must be liste
             arguments = dict(function_call.args or {})
             try:
                 if name == "delegate_specialist":
-                    result: object = run_delegated_specialist(control_plane, task, arguments)
+                    result: object = (
+                        parallel_results[call_index]
+                        if call_index in parallel_results
+                        else run_delegated_specialist(control_plane, task, arguments)
+                    )
                 else:
                     result = github.execute(name, arguments)
                     if name in {"write_repository_file", "delete_repository_file"}:
