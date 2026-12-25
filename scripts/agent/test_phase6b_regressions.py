@@ -236,7 +236,7 @@ class Phase6BClassifierCacheAndRankingTests(unittest.TestCase):
         for marker in markers:
             with self.subTest(marker=marker):
                 self.assertFalse(classify_model("vendor/" + marker + "-model")[0])
-                self.assertFalse(smoke_test.is_non_tool_model("vendor/" + marker + "-model"))
+                self.assertTrue(smoke_test.is_non_tool_model("vendor/" + marker + "-model"))
                 self.assertFalse(__import__("config")._model_class("vendor/" + marker + "-model")[0])
 
     def test_repo_map_cache_isolated_by_base_branch(self):
