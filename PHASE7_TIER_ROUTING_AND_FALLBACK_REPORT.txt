@@ -66,14 +66,14 @@ FILES CHANGED
 GIT DIFF --STAT (main...fix/tier-routing-json-fallback-zwsp)
 PHASE7_TIER_ROUTING_AND_FALLBACK_REPORT.txt |  80 insertions (+80/-0)
 scripts/agent/config.py                    |   3 changes (+2/-1)
-scripts/agent/supervisor_orchestrator.py    | 162 changes (+145/-17)
-scripts/agent/test_phase7_tier_routing.py   | 145 insertions (+145/-0)
-4 files changed, 372 insertions(+), 18 deletions(-)
+scripts/agent/supervisor_orchestrator.py    | 164 changes (+147/-17)
+scripts/agent/test_phase7_tier_routing.py   | 161 insertions (+161/-0)
+4 files changed, 390 insertions(+), 18 deletions(-)
 
 VALIDATION
-- AI Team Validation: PASS — run 51836856914.
-  Compileall passed; all 246 offline unit tests passed.
-- Sensitive File Guard: PASS — run 51836856842.
+- AI Team Validation: PASS — run 51837083548.
+  Compileall passed; all 247 offline unit tests passed.
+- Sensitive File Guard: PASS — run 51837083438.
   All changed paths passed the sensitive-file guard.
 - Zero live model/API calls: CONFIRMED. Added provider clients are mocked; validation
   runs compileall and offline unit tests only, with no live model/API execution.
