@@ -121,14 +121,15 @@ def _record_subtask(outcome: SubtaskOutcome) -> None:
 
 def _write_terminal_status(repository: str = "", task: str = "") -> None:
     """Write durable Markdown/JSON status and Actions summary on every terminal path."""
-    ledger = QUOTA_LEDGER or initialize_quota_ledger({})
-    try:
-        save_provider_health_cache(
-            Path(os.environ.get("AI_TEAM_CACHE_DIR", "/tmp/ai-team-cache")) / "provider_health_cache.json",
-            ledger,
-        )
-    except (OSError, ValueError, TypeError) as cache_error:
-        print(f"Provider health cache save skipped: {type(cache_error).__name__}: {cache_error}", file=sys.stderr)
+    ledger = QUOTA_LEDGER or ProviderQuotaLedger([])
+    if QUOTA_LEDGER is not None:
+        try:
+            save_provider_health_cache(
+                Path(os.environ.get("AI_TEAM_CACHE_DIR", "/tmp/ai-team-cache")) / "provider_health_cache.json",
+                ledger,
+            )
+        except (OSError, ValueError, TypeError) as cache_error:
+            print(f"Provider health cache save skipped: {type(cache_error).__name__}: {cache_error}", file=sys.stderr)
     report = TaskStatusReport(
         target_repo=repository or os.environ.get("GITHUB_REPOSITORY", "unknown"),
         branch=os.environ.get("SUPERVISOR_BRANCH", "unknown"),
