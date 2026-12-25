@@ -1112,6 +1112,9 @@ class SupervisorAuthorityTests(unittest.TestCase):
             create=Mock(return_value=success_response)
         )))
         with (
+            patch.object(orchestrator, "QUOTA_LEDGER", None),
+            patch.object(orchestrator, "QUOTA_ROUTE_CATALOG", {}),
+            patch.object(orchestrator, "SUPERVISOR_FAILED_PROVIDERS", set()),
             patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[
                 ("provider-a", route_a), ("provider-a-alt", route_a_alt), ("provider-b", route_b),
             ]),
