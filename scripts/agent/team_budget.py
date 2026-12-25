@@ -6,7 +6,11 @@ Zero external dependencies (Python 3.10+ standard library only).
 from __future__ import annotations
 
 import json
+import os
+import tempfile
+import threading
 import time
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -34,6 +38,12 @@ class RouteQuotaState:
     quarantined: bool = False
     quarantine_reason: str = ""
     quality_tier: int = 2  # 1 = light/fast, 2 = balanced, 3 = strongest/flagship
+    quarantine_expires_at: str = ""
+    attempts: int = 0
+    successes: int = 0
+    json_errors: int = 0
+    avg_latency_ms: float = 0.0
+    avg_tokens: float = 0.0
 
     @property
     def token_ratio(self) -> float:
@@ -87,6 +97,7 @@ class ProviderQuotaLedger:
         self.last_route_id: str | None = None
         self.last_model: str | None = None
         self.provider_calls: dict[str, int] = {}
+        self.lock = threading.RLock()
 
     def record_call(
         self,
@@ -98,40 +109,55 @@ class ProviderQuotaLedger:
         daily_quota_hit: bool = False,
         transient_failure: bool = True,
         cooldown_seconds: float = 45.0,
+        latency_ms: float | None = None,
+        json_error: bool = False,
+        daily_reset_at: str | None = None,
     ) -> None:
-        state = self.routes.get(route_id)
-        if state is None:
-            return
-        state.requests_used += 1
-        state.tokens_used += max(0, int(tokens_used))
-        self.last_provider = state.provider
-        self.last_route_id = state.route_id
-        self.last_model = state.model
-        self.provider_calls[state.provider] = self.provider_calls.get(state.provider, 0) + 1
+        with self.lock:
+            state = self.routes.get(route_id)
+            if state is None:
+                return
+            state.requests_used += 1
+            state.tokens_used += max(0, int(tokens_used))
+            state.attempts += 1
+            state.avg_tokens = _rolling_average(state.avg_tokens, state.attempts, max(0, int(tokens_used)))
+            if latency_ms is not None and latency_ms >= 0:
+                state.avg_latency_ms = _rolling_average(state.avg_latency_ms, state.attempts, float(latency_ms))
+            if json_error:
+                state.json_errors += 1
+            self.last_provider = state.provider
+            self.last_route_id = state.route_id
+            self.last_model = state.model
+            self.provider_calls[state.provider] = self.provider_calls.get(state.provider, 0) + 1
 
-        if success:
-            state.transient_failures = 0
-            return
+            if success:
+                state.successes += 1
+                state.transient_failures = 0
+                return
 
-        if daily_quota_hit or error_code == "429_DAILY":
-            state.quarantined = True
-            state.quarantine_reason = "Daily quota exhausted"
-            return
-        if not transient_failure:
-            return
+            if daily_quota_hit or error_code == "429_DAILY":
+                state.quarantined = True
+                state.quarantine_reason = "Daily quota exhausted"
+                state.quarantine_expires_at = _normalize_utc_timestamp(
+                    daily_reset_at or (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+                )
+                return
+            if not transient_failure:
+                return
 
-        state.transient_failures += 1
-        backoff = cooldown_seconds * (2 ** min(state.transient_failures - 1, 3))
-        state.cooldown_until = time.time() + backoff
-        if state.transient_failures >= 3:
-            state.quarantined = True
-            state.quarantine_reason = f"Circuit breaker tripped after {state.transient_failures} failures ({error_code or 'unknown'})"
+            state.transient_failures += 1
+            backoff = cooldown_seconds * (2 ** min(state.transient_failures - 1, 3))
+            state.cooldown_until = time.time() + backoff
+            if state.transient_failures >= 3:
+                state.quarantined = True
+                state.quarantine_reason = f"Circuit breaker tripped after {state.transient_failures} failures ({error_code or 'unknown'})"
 
     def record_tokens(self, route_id: str, tokens_used: int) -> None:
         """Add reported token usage without counting a second request attempt."""
-        state = self.routes.get(route_id)
-        if state is not None:
-            state.tokens_used += max(0, int(tokens_used))
+        with self.lock:
+            state = self.routes.get(route_id)
+            if state is not None:
+                state.tokens_used += max(0, int(tokens_used))
 
     def rank_for_layer(
         self,
@@ -162,6 +188,10 @@ class ProviderQuotaLedger:
             same_as_last = 1 if (self.last_provider and r.provider.casefold() == self.last_provider.casefold()) else 0
             same_model_other_provider = 0 if (avoid_provider and r.provider.casefold() != avoid_provider.casefold() and self.last_model and r.model.casefold() == self.last_model.casefold()) else 1
             prov_usage = self.provider_calls.get(r.provider, 0)
+            # Bounded telemetry adjustment; hard availability/capability gates run first.
+            reliability = r.successes / max(1, r.attempts)
+            json_error_rate = r.json_errors / max(1, r.attempts)
+            adaptive_bonus = max(-0.15, min(0.15, (reliability - 0.5) * 0.20 - json_error_rate * 0.10))
 
             if layer == "supervisor":
                 # Strongest planner/reasoner with healthy quota; prefer fresh provider
@@ -169,6 +199,7 @@ class ProviderQuotaLedger:
                     over_soft,
                     avoid_hit,
                     same_model_other_provider,
+                    -adaptive_bonus,
                     -r.quality_tier,
                     -wt_match,
                     -cap_hits,
@@ -184,6 +215,7 @@ class ProviderQuotaLedger:
                     over_soft,
                     avoid_hit,
                     same_model_other_provider,
+                    -adaptive_bonus,
                     -wt_match,
                     r.quality_tier,  # prefer lighter tier (1 before 3)
                     -r.remaining_tokens,
@@ -196,6 +228,7 @@ class ProviderQuotaLedger:
                 over_soft,
                 avoid_hit,
                 same_model_other_provider,
+                -adaptive_bonus,
                 -wt_match,
                 -cap_hits,
                 -r.quality_tier,
@@ -333,3 +366,143 @@ class TaskStatusReport:
         }
         json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         return md_path, json_path
+
+
+def _rolling_average(previous: float, count: int, value: float) -> float:
+    """Stable incremental average with no unbounded sample history."""
+    return previous + (value - previous) / max(1, count)
+
+
+def _normalize_utc_timestamp(value: str) -> str:
+    """Validate and normalize an ISO timestamp to UTC."""
+    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("UTC expiry timestamps must include a timezone.")
+    return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def expire_quarantines(ledger: ProviderQuotaLedger, *, now: datetime | None = None) -> list[str]:
+    """Clear only expired daily-quota quarantines; circuit-breaker quarantines remain."""
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    expired: list[str] = []
+    with ledger.lock:
+        for route in ledger.routes.values():
+            if route.quarantined and route.quarantine_reason == "Daily quota exhausted" and route.quarantine_expires_at:
+                expiry = datetime.fromisoformat(route.quarantine_expires_at.replace("Z", "+00:00"))
+                if expiry.astimezone(timezone.utc) <= current:
+                    route.quarantined = False
+                    route.quarantine_reason = ""
+                    route.quarantine_expires_at = ""
+                    route.transient_failures = 0
+                    expired.append(route.route_id)
+    return expired
+
+
+def save_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger) -> Path:
+    """Persist non-secret route health and telemetry; never serialize credentials or prompts."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    with ledger.lock:
+        for route in ledger.routes.values():
+            rows.append({
+                "route_id": route.route_id,
+                "provider": route.provider,
+                "model": route.model,
+                "quarantined": bool(route.quarantined),
+                "quarantine_reason": route.quarantine_reason if route.quarantine_reason == "Daily quota exhausted" else "",
+                "quarantine_expires_at": route.quarantine_expires_at,
+                "attempts": route.attempts,
+                "successes": route.successes,
+                "json_errors": route.json_errors,
+                "avg_latency_ms": route.avg_latency_ms,
+                "avg_tokens": route.avg_tokens,
+            })
+    _atomic_json_write(target, {"version": 1, "routes": rows})
+    return target
+
+
+def load_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger, *, now: datetime | None = None) -> list[str]:
+    """Restore matching route telemetry and unexpired daily-429 quarantines only."""
+    source = Path(path)
+    if not source.is_file():
+        return []
+    payload = json.loads(source.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or payload.get("version") != 1 or not isinstance(payload.get("routes"), list):
+        raise ValueError("Invalid provider health cache schema.")
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    restored: list[str] = []
+    with ledger.lock:
+        for row in payload["routes"]:
+            if not isinstance(row, dict):
+                continue
+            route = ledger.routes.get(str(row.get("route_id", "")))
+            if route is None or route.provider != row.get("provider") or route.model != row.get("model"):
+                continue
+            route.attempts = max(0, int(row.get("attempts", 0)))
+            route.successes = max(0, min(route.attempts, int(row.get("successes", 0))))
+            route.json_errors = max(0, min(route.attempts, int(row.get("json_errors", 0))))
+            route.avg_latency_ms = max(0.0, float(row.get("avg_latency_ms", 0.0)))
+            route.avg_tokens = max(0.0, float(row.get("avg_tokens", 0.0)))
+            expiry_text = str(row.get("quarantine_expires_at", "") or "")
+            if row.get("quarantined") and row.get("quarantine_reason") == "Daily quota exhausted" and expiry_text:
+                expiry = datetime.fromisoformat(_normalize_utc_timestamp(expiry_text).replace("Z", "+00:00"))
+                if expiry.astimezone(timezone.utc) > current:
+                    route.quarantined = True
+                    route.quarantine_reason = "Daily quota exhausted"
+                    route.quarantine_expires_at = expiry.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+                    restored.append(route.route_id)
+    return restored
+
+
+def save_repo_map_cache(path: str | Path, *, target_repo: str, commit_sha: str, summary: dict[str, Any]) -> Path:
+    """Persist compact repository metadata keyed by repository and immutable commit SHA."""
+    if not target_repo or not commit_sha or not isinstance(summary, dict):
+        raise ValueError("target_repo, commit_sha, and a summary object are required.")
+    safe_summary = {
+        "directories": [str(x)[:240] for x in summary.get("directories", [])[:200]],
+        "files": [str(x)[:240] for x in summary.get("files", [])[:1000]],
+    }
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_json_write(target, {
+        "version": 1, "target_repo": target_repo, "commit_sha": commit_sha,
+        "summary": safe_summary,
+    })
+    return target
+
+
+def load_repo_map_cache(path: str | Path, *, target_repo: str, commit_sha: str) -> dict[str, Any] | None:
+    """Load a repo map only for the exact repository and commit SHA."""
+    source = Path(path)
+    if not source.is_file():
+        return None
+    payload = json.loads(source.read_text(encoding="utf-8"))
+    if (
+        not isinstance(payload, dict) or payload.get("version") != 1
+        or payload.get("target_repo") != target_repo or payload.get("commit_sha") != commit_sha
+        or not isinstance(payload.get("summary"), dict)
+    ):
+        return None
+    summary = payload["summary"]
+    return {
+        "directories": list(summary.get("directories", []))[:200],
+        "files": list(summary.get("files", []))[:1000],
+    }
+
+
+def _atomic_json_write(path: Path, payload: dict[str, Any]) -> None:
+    """Write cache JSON atomically to avoid partial files after cancellation."""
+    fd, temp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, path)
+    finally:
+        try:
+            os.unlink(temp_name)
+        except FileNotFoundError:
+            pass
+
