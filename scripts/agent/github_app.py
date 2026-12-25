@@ -126,11 +126,14 @@ class GitHubAppTokenBroker:
         except ImportError as exc:
             raise GitHubAppError("PyJWT[crypto] is required for GitHub App authentication.") from exc
         now = int(time.time())
-        return jwt.encode(
-            {"iat": now - 30, "exp": now + 8 * 60, "iss": self.app_id},
-            self.private_key,
-            algorithm="RS256",
-        )
+        try:
+            return jwt.encode(
+                {"iat": now - 30, "exp": now + 8 * 60, "iss": self.app_id},
+                self.private_key,
+                algorithm="RS256",
+            )
+        except Exception as exc:
+            raise GitHubAppError("Unable to authenticate the GitHub App: verify SUPERVISOR_APP_ID and the SUPERVISOR_APP_PRIVATE_KEY format and key validity. Secret values are not displayed.") from exc
 
     def _request(self, method: str, path: str, token: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         # GitHub App JWTs authenticate only App-level endpoints. Repository endpoints
