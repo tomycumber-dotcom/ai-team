@@ -89,10 +89,7 @@ class PreflightRetryTests(unittest.TestCase):
                 patch("smoke_test.configured_model_routes", return_value={"xkiro": route}),
                 patch("smoke_test.available_model_routes", return_value={"xkiro": route}),
                 patch("smoke_test.provider_secret_value", return_value="test-secret"),
-                patch("smoke_test.probe_with_retries", side_effect=[
-                    (False, "GEMINI_API_KEY is not configured."),
-                    (True, "tool_call=PASS"),
-                ]),
+                patch("smoke_test.probe_with_retries", return_value=(True, "tool_call=PASS")),
             ):
                 self.assertEqual(main(), 0)
             values = dict(line.split("=", 1) for line in github_env.read_text(encoding="utf-8").splitlines())
@@ -127,7 +124,7 @@ class PreflightRetryTests(unittest.TestCase):
             ):
                 self.assertEqual(main(), 0)
             values = dict(line.split("=", 1) for line in github_env.read_text(encoding="utf-8").splitlines())
-        self.assertEqual(probe.call_count, 3)  # Gemini, first OpenRouter model, xKiro; second OpenRouter model was skipped.
+        self.assertEqual(probe.call_count, 3)  # First OpenRouter model, xKiro, and Groq; second OpenRouter model was skipped.
         self.assertEqual(json.loads(values["SUPERVISOR_FALLBACK_ROUTE_IDS"]), ["xkiro"])
 
     def test_non_tool_audio_embedding_and_guard_routes_are_skipped_before_probe(self):
@@ -150,13 +147,10 @@ class PreflightRetryTests(unittest.TestCase):
                 patch("smoke_test.configured_model_routes", return_value=routes),
                 patch("smoke_test.available_model_routes", return_value=routes),
                 patch("smoke_test.provider_secret_value", return_value="test-secret"),
-                patch("smoke_test.probe_with_retries", side_effect=[
-                    (False, "Gemini key missing"),
-                    (True, "tool_call=PASS"),
-                ]) as probe,
+                patch("smoke_test.probe_with_retries", return_value=(True, "tool_call=PASS")) as probe,
             ):
                 self.assertEqual(main("full"), 0)
-        self.assertEqual(probe.call_count, 2)  # Gemini and the one eligible specialist only.
+        self.assertEqual(probe.call_count, 1)  # Only the eligible specialist is probed.
         self.assertEqual(probe.call_args_list[1].args[1].model, "coder")
 
     def test_daily_429_quarantines_only_the_failing_provider(self):
@@ -180,7 +174,6 @@ class PreflightRetryTests(unittest.TestCase):
                 patch("smoke_test.available_model_routes", return_value=routes),
                 patch("smoke_test.provider_secret_value", return_value="test-secret"),
                 patch("smoke_test.probe_with_retries", side_effect=[
-                    (False, "Gemini key missing"),
                     (False, "429 daily quota exceeded"),
                     (True, "tool_call=PASS"),
                     (True, "tool_call=PASS"),
@@ -189,7 +182,7 @@ class PreflightRetryTests(unittest.TestCase):
                 self.assertEqual(main("full"), 0)
                 values = dict(line.split("=", 1) for line in github_env.read_text(encoding="utf-8").splitlines())
         specialist_models = [
-            call.args[1].model for call in probe.call_args_list[1:]
+            call.args[1].model for call in probe.call_args_list
         ]
         self.assertEqual(specialist_models, ["shared-model", "shared-model", "groq-model"])
         self.assertEqual(
