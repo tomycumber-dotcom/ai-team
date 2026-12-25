@@ -143,6 +143,7 @@ def _route_from_record(route_id: str, record: dict[str, Any]) -> ModelRoute:
         supports_tools=supports_tools and classified_tools,
         quality_tier=int(record.get("quality_tier", _quality_tier(record["model"]))),
         token_budget=int(record.get("token_budget", 60_000)),
+        request_budget=int(record.get("request_budget", 20)),
     )
 
 

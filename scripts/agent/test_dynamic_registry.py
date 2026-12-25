@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from config import (
     ModelRoute,
+    _model_class,
+    _split_model_list,
     available_executable_model_routes,
     available_model_routes,
     configured_model_routes,
