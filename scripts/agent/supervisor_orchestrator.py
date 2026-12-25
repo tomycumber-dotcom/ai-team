@@ -818,7 +818,7 @@ def build_plan(task: str, context_brief: str = "") -> str:
     """Use the ledger-selected supervisor route; Gemini native API is used only when it wins."""
     if QUOTA_LEDGER is None:
         initialize_quota_ledger()
-    ranked = QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else []
+    ranked = _rank_routes_for_task("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else []
     ranked = [state for state in ranked if state.route_id in _preflighted_route_ids()]
     winner = ranked[0] if ranked else None
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -1691,7 +1691,7 @@ def run_fast_path(task: str, control_plane: SupervisorControlPlane) -> str:
     """Execute a tiny single-document task through one healthy tool-calling specialist."""
     if QUOTA_LEDGER is None:
         raise RuntimeError("Fast path requires an initialized quota ledger.")
-    ranked = QUOTA_LEDGER.rank_for_layer(
+    ranked = _rank_routes_for_task(
         "worker_team", work_type="implementation", required_capabilities={"tool_calling", "coding"}
     )
     ranked = [state for state in ranked if state.route_id in _preflighted_route_ids()]
@@ -1872,7 +1872,7 @@ def _fallback_supervisor_routes(*, include_lazy: bool = False):
                 or state.cooldown_until > time.time()
             ):
                 SUPERVISOR_FAILED_PROVIDERS.add(state.provider.casefold())
-        ranked = QUOTA_LEDGER.rank_for_layer(
+        ranked = _rank_routes_for_task(
             "supervisor", work_type="planning", required_capabilities={"tool_calling"}
         )
         available = [
@@ -2005,7 +2005,7 @@ def _rank_specialist_routes(work_type: str, requested_route: str, fallback_ids: 
             ranked.remove(requested_route)
             ranked.insert(0, requested_route)
     if QUOTA_LEDGER is not None:
-        ledger_ranked = QUOTA_LEDGER.rank_for_layer(
+        ledger_ranked = _rank_routes_for_task(
             "worker_team", work_type=work_type, avoid_provider=avoid_provider or LAST_PROVIDER_USED
         )
         ledger_order = [state.route_id for state in ledger_ranked]
@@ -2321,7 +2321,7 @@ def generate_gemini_with_retries(
 ) -> Any:
     """Retry the configured primary route before transferring to the healthy supervisor pool."""
     if client is not None and QUOTA_LEDGER is not None:
-        ranked = QUOTA_LEDGER.rank_for_layer(
+        ranked = _rank_routes_for_task(
             "supervisor", work_type="planning", required_capabilities={"tool_calling"}
         )
         ranked = [state for state in ranked if state.route_id in _preflighted_route_ids()]
@@ -2445,7 +2445,7 @@ def _compress_repository_context(context: dict[str, object]) -> str:
     """Layer 2: use the lightest healthy inspection route to compress repository context."""
     if QUOTA_LEDGER is None:
         return json.dumps(context, ensure_ascii=False, default=str)[:12000]
-    ranked = QUOTA_LEDGER.rank_for_layer(
+    ranked = _rank_routes_for_task(
         "support_team", work_type="inspection", required_capabilities={"tool_calling"}
     )
     ranked = [state for state in ranked if state.route_id in _preflighted_route_ids()]
@@ -2515,7 +2515,7 @@ def _support_patch_verification(
     """Layer 2: independently inspect accepted patch context before Layer 1 integrates it."""
     if not changed_files or QUOTA_LEDGER is None:
         return "Layer 2 patch verification skipped: no changed files or quota ledger."
-    ranked = QUOTA_LEDGER.rank_for_layer(
+    ranked = _rank_routes_for_task(
         "support_team", work_type="inspection",
         required_capabilities={"tool_calling"}, avoid_provider=avoid_provider,
     )
@@ -2649,7 +2649,7 @@ def run_gemini_supervisor(
     )
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
-    supervisor_ranked = QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else []
+    supervisor_ranked = _rank_routes_for_task("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else []
     supervisor_ranked = [state for state in supervisor_ranked if state.route_id in _preflighted_route_ids()]
     supervisor_winner = supervisor_ranked[0] if supervisor_ranked else None
     gemini_usable = bool(supervisor_winner and supervisor_winner.provider.casefold() == "gemini" and gemini_key) and gemini_preflight not in {"false", "0", "no"}
@@ -2674,7 +2674,7 @@ def run_gemini_supervisor(
     support_brief = _compress_repository_context(initial_context)
     plan = build_plan(task, context_brief=support_brief)
     selected_supervisor = next(
-        (state for state in (QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else [])
+        (state for state in (_rank_routes_for_task("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else [])
          if state.route_id in _preflighted_route_ids()),
         None,
     )
