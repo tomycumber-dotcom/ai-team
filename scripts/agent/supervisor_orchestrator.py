@@ -1591,6 +1591,13 @@ def generate_gemini_with_retries(
     acceptance_context: dict[str, Any] | None = None,
 ) -> Any:
     """Retry the configured primary route before transferring to the healthy supervisor pool."""
+    if client is not None and QUOTA_LEDGER is not None:
+        ranked = QUOTA_LEDGER.rank_for_layer(
+            "supervisor", work_type="planning", required_capabilities={"tool_calling"}
+        )
+        winner = ranked[0] if ranked else None
+        if not winner or winner.provider.casefold() != "gemini" or winner.model != model:
+            client = None
     if client is None:
         return _generate_with_openai_fallback(contents, config, stage, acceptance_context)
     last_error: Exception | None = None
