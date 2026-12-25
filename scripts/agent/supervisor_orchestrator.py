@@ -89,7 +89,7 @@ def _route_id_for_provider(provider: str, model: str = "") -> str:
     return ""
 
 
-def _record_route_result(route_id: str, *, success: bool, error=None, tokens_used: int = 0) -> None:
+def _record_route_result(route_id: str, *, success: bool, error=None, tokens_used: int = 0, latency_ms: float | None = None) -> None:
     if QUOTA_LEDGER is None:
         return
     message = str(error or "")
@@ -104,6 +104,7 @@ def _record_route_result(route_id: str, *, success: bool, error=None, tokens_use
         error_code=code, daily_quota_hit=daily,
         transient_failure=bool(error is not None and is_transient_provider_error(error)),
         cooldown_seconds=45.0,
+        latency_ms=latency_ms,
         json_error=bool(error is not None and ("json" in message.casefold() or "decode" in message.casefold())),
     )
 
@@ -914,8 +915,9 @@ def run_delegated_specialist(
         raise ValueError("work_type must be a short alphanumeric category; custom categories are allowed.")
     available_routes = dict(QUOTA_ROUTE_CATALOG) if QUOTA_ROUTE_CATALOG else available_executable_model_routes()
     if QUOTA_LEDGER is not None and route in QUOTA_LEDGER.routes:
-        QUOTA_LEDGER.last_provider = QUOTA_LEDGER.routes[route].provider
-        QUOTA_LEDGER.last_model = QUOTA_LEDGER.routes[route].model
+        with QUOTA_LEDGER.lock:
+            QUOTA_LEDGER.last_provider = QUOTA_LEDGER.routes[route].provider
+            QUOTA_LEDGER.last_model = QUOTA_LEDGER.routes[route].model
     fallback_ids = arguments.get("fallback_routes", [])
     if not isinstance(fallback_ids, list) or not all(isinstance(item, str) for item in fallback_ids):
         raise ValueError("fallback_routes must be a list of route IDs.")
@@ -1030,6 +1032,7 @@ def run_delegated_specialist(
                 "context_window": attempt_route.context_window,
                 "supports_tools": attempt_route.supports_tools,
             })
+            attempt_started = time.monotonic()
             try:
                 attempt = subprocess.run(
                     [sys.executable, str(runner)],
@@ -1046,12 +1049,14 @@ def run_delegated_specialist(
                 output = ""
                 errors = f"{type(exc).__name__}: {exc}"
                 attempt = None
+            attempt_latency_ms = (time.monotonic() - attempt_started) * 1000.0
             if attempt is not None and attempt.returncode == 0:
                 result = attempt
                 selected_route = attempt_route
                 route = candidate_id
+                _record_route_result(candidate_id, success=True, latency_ms=attempt_latency_ms)
                 break
-            _record_route_result(candidate_id, success=False, error=RuntimeError(errors or output or "specialist process failed"))
+            _record_route_result(candidate_id, success=False, error=RuntimeError(errors or output or "specialist process failed"), latency_ms=attempt_latency_ms)
             route_failures.append(
                 f"{candidate_id}: exit={attempt.returncode if attempt is not None else -1}; {redact_sensitive_text((errors or output)[-1200:])}"
             )
@@ -2157,6 +2162,12 @@ Human task:
 
 Initial task plan and mandatory acceptance criteria:
 {plan}
+
+Resume handoff:
+{json.dumps(sorted(RESUMED_SUBTASK_IDS), ensure_ascii=False)}
+The completed IDs above are already recorded as COMPLETED (resumed). Do not delegate them again. Continue only with subtasks that are still PARTIAL, BLOCKED, FAILED, or PENDING. If the resume input was empty or malformed, this list is empty and execute the task normally.
+
+For every delegate_specialist call, provide explicit target_files and depends_on arrays. Independent read-only subtasks with disjoint file scopes and distinct providers may be dispatched concurrently (maximum three workers). Any overlap, dependency, repeated provider, or write-capability task must remain sequential until path-scoped write grants are enforced.
 
 Operating contract:
 1. Start by inspecting repository_overview and list_repository_files on main. Read AGENTS.md, README.md, relevant source, tests, and repository policy before making changes.
