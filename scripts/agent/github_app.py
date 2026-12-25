@@ -135,11 +135,21 @@ class GitHubAppTokenBroker:
         except Exception as exc:
             raise GitHubAppError("Unable to authenticate the GitHub App: verify SUPERVISOR_APP_ID and the SUPERVISOR_APP_PRIVATE_KEY format and key validity. Secret values are not displayed.") from exc
 
+    @staticmethod
+    def _require_installation_token(token: str, *, operation: str) -> str:
+        """Reject App JWTs before any repository-scoped API operation."""
+        if not isinstance(token, str) or not token.strip() or token.count(".") == 2:
+            raise GitHubAppError(
+                f"{operation} requires a repository-scoped installation token; "
+                "App JWTs are valid only for GitHub App endpoints."
+            )
+        return token
+
     def _request(self, method: str, path: str, token: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        # GitHub App JWTs authenticate only App-level endpoints. Repository endpoints
-        # require an installation token (or another repository-scoped credential).
-        if path.startswith("/repos/") and str(token).count(".") == 2:
-            raise GitHubAppError("App JWT authentication is not valid for /repos/{owner}/{repo}; obtain a repository-scoped installation token first.")
+        # Never permit an App JWT on a repository endpoint. Installation tokens are
+        # opaque credentials; App JWTs are reserved for /app/* token-minting endpoints.
+        if path.startswith("/repos/"):
+            self._require_installation_token(token, operation=f"{method.upper()} {path}")
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         request = urllib.request.Request(
             self.api_base + path,
@@ -232,6 +242,9 @@ class GitHubAppTokenBroker:
         token = result.get("token")
         if not token:
             raise GitHubAppError("GitHub did not return an installation token.")
+        # Fail closed if the API response is malformed or unexpectedly contains
+        # an App JWT rather than an installation token.
+        self._require_installation_token(token, operation="Installation-token issuance")
         effective = result.get("permissions") or {}
         if repository_ids is not None or repository_names is not None:
             returned = result.get("repositories") or []
@@ -262,64 +275,32 @@ class GitHubAppTokenBroker:
 
     def repository_id(self, repository: str, installation_token: str) -> int:
         """Resolve a repository ID using an already repository-scoped installation token."""
-        if not installation_token or installation_token.count(".") == 2:
-            raise GitHubAppError("repository_id requires an installation token; App JWTs cannot authenticate repository endpoints.")
+        installation_token = self._require_installation_token(
+            installation_token, operation="repository_id"
+        )
         result = self._request("GET", f"/repos/{repository}", installation_token)
         if str(result.get("full_name", "")).casefold() != repository.casefold() or not isinstance(result.get("id"), int):
             raise GitHubAppError("GitHub repository metadata did not verify the requested target.")
         return int(result["id"])
 
-    def mint_supervisor_token(self, repository_ids: list[int] | None = None, repository_names: list[str] | None = None) -> dict[str, Any]:
-        """Mint the installation's complete owner-approved permission scope.
+    def mint_supervisor_token(
+        self, repository_ids: list[int] | None = None,
+        repository_names: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Mint the supervisor token through the same validated scoped-token path as specialists.
 
-        The installation manifest is authoritative. The supervisor must not be
-        limited by a second, narrower permission list maintained in source code.
+        The App JWT is used only by the /app/installations/* endpoints inside
+        mint_installation_token; the returned credential is repository-scoped
+        before it can be used by verify_repository_access or GitHub tools.
         """
-        if (repository_ids is None) == (repository_names is None):
-            raise ValueError("Exactly one repository restriction (repository_ids or repository_names) is required.")
-        if repository_ids is not None and len(repository_ids) != 1:
-            raise ValueError("Supervisor tokens must be restricted to exactly one repository ID.")
-        if repository_names is not None and (len(repository_names) != 1 or not repository_names[0].strip() or "/" in repository_names[0]):
-            raise ValueError("Supervisor tokens must be restricted to exactly one repository name (without owner/).")
         installed = self.installed_permissions()
         if not installed:
             raise GitHubAppError("GitHub App installation returned an empty permission manifest.")
-        result = self._request(
-            "POST",
-            f"/app/installations/{self.installation_id}/access_tokens",
-            self._app_jwt(),
-            ({**({"repository_ids": repository_ids} if repository_ids is not None else {}), **({"repositories": repository_names} if repository_names is not None else {})}),
+        return self.mint_installation_token(
+            installed,
+            repository_ids=repository_ids,
+            repository_names=repository_names,
         )
-        token = result.get("token")
-        if not token:
-            raise GitHubAppError("GitHub did not return a supervisor installation token.")
-        if repository_ids is not None or repository_names is not None:
-            returned = result.get("repositories") or []
-            returned_ids = {int(item.get("id")) for item in returned if isinstance(item, dict) and item.get("id") is not None}
-            returned_names = {str(item.get("name", "")).casefold() for item in returned if isinstance(item, dict)}
-            scope_matches = (repository_ids is not None and returned_ids == set(repository_ids)) or (repository_names is not None and returned_names == {repository_names[0].casefold()})
-            if not scope_matches or len(returned) != 1:
-                try:
-                    self.revoke_installation_token(token)
-                except Exception:
-                    self._pending_revocations.add(token)
-                raise GitHubAppError("GitHub did not confirm the exact requested supervisor repository restriction.")
-        effective = {str(name): str(level) for name, level in (result.get("permissions") or {}).items()}
-        try:
-            self._verify_effective_permissions(effective, installed)
-        except GitHubAppError:
-            try:
-                self.revoke_installation_token(token)
-            except Exception:
-                self._pending_revocations.add(token)
-            raise
-        return {
-            "token": token,
-            "expires_at": result.get("expires_at"),
-            "permissions": effective,
-            "repository_ids": repository_ids,
-            "repositories": repository_names,
-        }
 
     def mint_for_capabilities(
         self, capabilities: set[str] | frozenset[str], repository_ids: list[int] | None = None,
