@@ -26,6 +26,11 @@ on:
           - minimal
           - full
         default: minimal
+      resume_status_json:
+        description: "Optional prior task_status.json content; completed subtasks will be resumed"
+        required: false
+        type: string
+        default: ""
   workflow_call:
     inputs:
       target_repo:
@@ -42,6 +47,10 @@ on:
         required: false
         type: string
         default: minimal
+      resume_status_json:
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -93,6 +102,21 @@ jobs:
           path: target-repo
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Prepare cache directory
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/ai-team-cache"
+          echo "AI_TEAM_CACHE_DIR=${RUNNER_TEMP}/ai-team-cache" >> "$GITHUB_ENV"
+
+      - name: Restore non-secret AI Team caches
+        id: ai-team-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ai-team-cache
+          key: ${{ runner.os }}-ai-team-v2-${{ hashFiles('.ai-team-engine/scripts/agent/team_budget.py') }}-${{ env.TARGET_REPO }}-${{ steps.target-checkout.outputs.commit }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-ai-team-v2-${{ hashFiles('.ai-team-engine/scripts/agent/team_budget.py') }}-${{ env.TARGET_REPO }}-
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -151,6 +175,8 @@ jobs:
         working-directory: target-repo
         env:
           TASK_TEXT: ${{ inputs.prompt }}
+          RESUME_STATUS_JSON: ${{ inputs.resume_status_json || '' }}
+          AI_TEAM_CACHE_DIR: ${{ runner.temp }}/ai-team-cache
           GITHUB_REPOSITORY: ${{ env.TARGET_REPO }}
           SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
           MODEL_ROUTE_HEALTH_JSON: ${{ env.MODEL_ROUTE_HEALTH_JSON }}
@@ -187,6 +213,13 @@ jobs:
           AGENT_REPORT_PATH: ${{ runner.temp }}/TASK_STATUS_REPORT.md
           TASK_STATUS_JSON_PATH: ${{ runner.temp }}/task_status.json
         run: python ../.ai-team-engine/scripts/agent/supervisor_orchestrator.py
+
+      - name: Save non-secret AI Team caches
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ai-team-cache
+          key: ${{ runner.os }}-ai-team-v2-${{ hashFiles('.ai-team-engine/scripts/agent/team_budget.py') }}-${{ env.TARGET_REPO }}-${{ steps.target-checkout.outputs.commit }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Ensure status files exist for artifact upload
         if: always()
