@@ -424,6 +424,41 @@ def compact_history_tool_results(
         if changed:
             history[index] = types.Content(role=content.role, parts=replacement_parts)
 
+    for index in range(max(1, cutoff), len(history)):
+        content = history[index]
+        parts = getattr(content, "parts", None) or []
+        replacement_parts = []
+        changed = False
+        text_limit = 4000 if index >= len(history) - 2 else 1500
+        for part in parts:
+            text_value = getattr(part, "text", None)
+            if text_value and len(text_value) > text_limit:
+                replacement_parts.append(types.Part.from_text(
+                    text=text_value[:text_limit] + "\n[Recent conversation detail compacted]"
+                ))
+                changed = True
+                compacted += 1
+                continue
+            function_response = getattr(part, "function_response", None)
+            response = getattr(function_response, "response", None) if function_response else None
+            if function_response is not None and response is not None:
+                serialized = json.dumps(response, ensure_ascii=False, default=str, sort_keys=True)
+                if len(serialized) > max_response_chars:
+                    replacement_parts.append(types.Part.from_function_response(
+                        name=function_response.name,
+                        response={
+                            "_truncated": True,
+                            "_original_chars": len(serialized),
+                            "_summary": serialized[:max_response_chars],
+                        },
+                    ))
+                    changed = True
+                    compacted += 1
+                    continue
+            replacement_parts.append(part)
+        if changed:
+            history[index] = types.Content(role=content.role, parts=replacement_parts)
+
     if history:
         first_parts = getattr(history[0], "parts", None) or []
         bounded_first = []
@@ -432,7 +467,7 @@ def compact_history_tool_results(
             text_value = getattr(part, "text", None)
             if text_value and len(text_value) > 32000:
                 bounded_first.append(types.Part.from_text(
-                    text=text_value[:24000] + "\n[Initial repository context compacted]\n" + text_value[-8000:]
+                    text=text_value[:18000] + "\n[Initial repository context compacted]\n" + text_value[-6000:]
                 ))
                 first_changed = True
                 compacted += 1
@@ -467,7 +502,7 @@ def compact_history_tool_results(
         summary_text = "\n".join(summary_lines)
         if summary_text:
             summary_text = "COMPACTED PRIOR EXECUTION HISTORY (retain as reference; latest actions follow):\n" + summary_text
-            summary_text = summary_text[:6000]
+            summary_text = summary_text[:3000]
             summary_content = types.Content(
                 role="user",
                 parts=[types.Part.from_text(text=summary_text)],
@@ -1948,9 +1983,9 @@ def _fallback_messages(contents):
         messages = [*prefix, *messages[-(10 - len(prefix)):]]
     if messages and len(messages[0]["content"]) > 32000:
         initial = messages[0]["content"]
-        messages[0]["content"] = initial[:24000] + "\n[Earlier repository context compacted]\n" + initial[-8000:]
+        messages[0]["content"] = initial[:18000] + "\n[Earlier repository context compacted]\n" + initial[-6000:]
     for index, message in enumerate(messages[1:], start=1):
-        limit = 8000 if index >= len(messages) - 2 else 3000
+        limit = 4000 if index >= len(messages) - 2 else 1500
         if len(message["content"]) > limit:
             message["content"] = message["content"][:limit] + "\n[Older conversation detail compacted]"
     return messages
