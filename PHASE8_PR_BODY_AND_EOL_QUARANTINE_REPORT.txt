@@ -46,8 +46,8 @@ No other paths are intended to be changed. In particular, github_app.py, config.
 
 4. GIT DIFF STAT
 
-Pending final report-file-inclusive comparison against main; will be recorded here after the
-final CI run.
+5 files changed, 361 insertions(+), 7 deletions(-).
+Compared against main at base commit 46368ed7852c9047481712b1c217da26c5c4c1d7.
 
 5. TESTS AND CI
 
@@ -58,11 +58,18 @@ Mocked/offline regression tests cover:
 - persistence and restoration of permanent quarantine across cache reload, while a healthy
   sibling model remains eligible.
 
-AI Team Validation: a 250-test PASS was observed on an earlier PR head (run 51840621207).
-Final-head validation is being rerun after the last model-scope regression assertion.
-Sensitive File Guard: PASS was observed on the earlier PR head (run 51840621247).
-Final-head guard confirmation is being refreshed. Do not treat the earlier runs as final-head
-evidence until the refreshed checks complete.
+AI Team Validation: PASS — 250 tests, run 51840621207
+(https://github.com/tomycumber-dotcom/ai-team/actions/runs/51840621207), on tested commit
+1a528847c7371025d727634ffcf69e72bcb570ca.
+Sensitive File Guard: PASS — run 51840621247
+(https://github.com/tomycumber-dotcom/ai-team/actions/runs/51840621247), on the same tested commit.
+
+Final-head checks on commit 4af54ed400b16727b318a09cff012d343f6d8941 did not complete normally:
+AI Team Validation run 51840911526 and Sensitive File Guard run 51840911491 both reported
+failure with no job steps or logs exposed by GitHub Actions. Re-running both jobs produced the
+same no-step result. Therefore the 250-test and guard PASS results above are verified for the
+earlier tested commit, but final-head CI is NOT confirmed green. No failure inside the test
+suite or guard script could be identified from the available run records.
 
 6. SAFETY AND BRANCH POLICY
 
