@@ -187,11 +187,11 @@ class PreflightRetryTests(unittest.TestCase):
                 ]) as probe,
             ):
                 self.assertEqual(main("full"), 0)
+                values = dict(line.split("=", 1) for line in github_env.read_text(encoding="utf-8").splitlines())
         specialist_models = [
             call.args[1].model for call in probe.call_args_list[1:]
         ]
         self.assertEqual(specialist_models, ["shared-model", "shared-model", "groq-model"])
-        values = dict(line.split("=", 1) for line in github_env.read_text(encoding="utf-8").splitlines())
         self.assertEqual(
             json.loads(values["SUPERVISOR_FALLBACK_ROUTE_IDS"]),
             ["groq", "xkiro-shared"],
