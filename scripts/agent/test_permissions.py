@@ -201,7 +201,7 @@ class GitHubAppScopeTests(unittest.TestCase):
         ):
             result = broker.mint_supervisor_token()
         self.assertEqual(result["token"], "root")
-        self.assertEqual(request.call_args.args, ("POST", "/app/installations/456/access_tokens", "app-jwt"))
+        self.assertEqual(request.call_args.args, ("POST", "/app/installations/456/access_tokens", "app-jwt", None))
 
     def test_supervisor_token_accepts_the_owner_installed_permission_scope(self) -> None:
         broker = GitHubAppTokenBroker(
@@ -221,7 +221,7 @@ class GitHubAppScopeTests(unittest.TestCase):
             result = broker.mint_supervisor_token()
         self.assertEqual(result["token"], "root")
         self.assertEqual(result["permissions"], installed)
-        self.assertEqual(request.call_args.args, ("POST", "/app/installations/456/access_tokens", "app-jwt"))
+        self.assertEqual(request.call_args.args, ("POST", "/app/installations/456/access_tokens", "app-jwt", None))
 
 
 if __name__ == "__main__":
