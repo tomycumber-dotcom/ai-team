@@ -1,0 +1,130 @@
+PHASE 3 VALIDATION REPORT
+Repository: tomycumber-dotcom/ai-team
+Branch: refactor/ai-team-7-providers-3-layer
+Pull Request: https://github.com/tomycumber-dotcom/ai-team/pull/46
+
+1. VALIDATED HEAD AND PULL REQUEST
+
+Latest code HEAD validated by both required CI workflows:
+a3cb1344498c8728f627060b9f4bdb88b54540b1
+
+Pull Request #46:
+https://github.com/tomycumber-dotcom/ai-team/pull/46
+
+PR state at report preparation: OPEN, DRAFT, NOT MERGED.
+Base branch: main.
+Head branch: refactor/ai-team-7-providers-3-layer.
+
+The report-file commit itself is a documentation-only commit created after
+the validation runs. The SHA above identifies the exact code state tested
+by both successful required workflows.
+
+2. EXACT PHASE 3 FILES MODIFIED
+
+Only these three files were modified in Phase 3, compared with the
+Phase 2 handoff commit 38069aed1e541b47d37c7a8adeab9fcfe8665b3f:
+
+A. .github/workflows/supervisor-validation.yml
+   - Enabled pip caching in actions/setup-python.
+   - Set scripts/agent/requirements.txt as the cache dependency path.
+   - Added the requested pip install command before compilation and
+     offline unit-test discovery:
+     python -m pip install --disable-pip-version-check -r scripts/agent/requirements.txt
+
+B. scripts/agent/test_run_agent.py
+   - Updated stale test expectations from the removed
+     gemini-helium-central-supervisor.yml workflow path to the current
+     ai-team-orchestrator.yml path.
+   - Updated the repository-prefix normalization test from the old
+     Lingua-learning directory name to the current ai-team directory.
+
+C. scripts/agent/test_supervisor_orchestrator.py
+   - Isolated global quota-ledger and route-catalog state before each test.
+   - Reset test outcome and orchestration state so route selection in one
+     test cannot contaminate another test.
+   - No assertions were weakened or skipped.
+
+No other files were modified in Phase 3.
+
+3. REQUIRED CI RESULTS
+
+A. AI Team Validation
+
+Workflow: AI Team Validation
+Run number: 556
+Run ID: 51698934960
+Tested HEAD: a3cb1344498c8728f627060b9f4bdb88b54540b1
+Result: SUCCESS
+
+Verified steps:
+- Dependency installation: SUCCESS
+- python -m compileall -q scripts/agent: SUCCESS
+- python -m unittest discover -s scripts/agent -p "test_*.py" -v: SUCCESS
+
+Exact unit-test summary from the run log:
+- Total tests run: 193
+- Failures: 0
+- Errors: 0
+- Skipped: 0
+
+The test runner ended with: Ran 193 tests; OK.
+
+B. AI Team — Sensitive File Guard
+
+Workflow: AI Team — Sensitive File Guard
+Run number: 422
+Run ID: 51698934898
+Tested HEAD: a3cb1344498c8728f627060b9f4bdb88b54540b1
+Result: SUCCESS
+
+Verified job:
+- protect-sensitive-files: SUCCESS
+- Changed-path validation step: SUCCESS
+
+This workflow does not run a unit-test suite:
+- Unit tests run: 0 (not applicable; path-guard workflow)
+- Failures: 0
+- Errors: 0
+- Skipped: 0
+
+4. PROVIDER-SECRET AND LIVE-CALL SAFETY
+
+The final .github/workflows/supervisor-validation.yml was inspected.
+
+Verified facts:
+- It contains no provider API-key values.
+- It contains no references to provider secrets or provider API-key
+  environment variables.
+- It does not pass provider credentials to any step.
+- Its added network-dependent operation is pip installation of the
+  declared Python requirements.
+- Installing OpenAI/Google SDK packages does not itself invoke their
+  model APIs.
+- The workflow runs compileall and offline unittest discovery only.
+
+The offline tests use mocked provider clients and mocked preflight probes
+for model/provider interaction paths. No live model request, provider
+API request, OpenRouter discovery request, smoke_test execution, or live
+three-layer orchestration execution was invoked as part of Phase 3.
+
+The automatic push-associated run recorded for the orchestrator workflow
+path had zero jobs; no orchestrator steps executed.
+
+No GitHub Secrets or Variables were read, printed, guessed, or modified.
+
+5. REVIEW READINESS AND REQUIRED CLEANUP
+
+Technical validation status: READY FOR HUMAN REVIEW.
+
+Both required workflows succeeded on the same validated HEAD:
+a3cb1344498c8728f627060b9f4bdb88b54540b1
+
+PR #46 remains OPEN and DRAFT. It was not merged, and main was not
+modified by Phase 3.
+
+After the repository owner has reviewed this report, delete
+PHASE3_VALIDATION_REPORT.txt from this branch before merging PR #46.
+Do not merge until the owner explicitly approves the final review and
+cleanup.
+
+END OF REPORT
