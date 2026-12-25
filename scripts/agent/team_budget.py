@@ -491,7 +491,7 @@ def load_repo_map_cache(path: str | Path, *, target_repo: str, commit_sha: str, 
         return None
     payload = json.loads(source.read_text(encoding="utf-8"))
     if (
-        not isinstance(payload, dict) or payload.get("version") != 1
+        not isinstance(payload, dict) or payload.get("version") != 2
         or payload.get("target_repo") != target_repo or payload.get("commit_sha") != commit_sha
         or payload.get("base_branch") != base_branch
         or not isinstance(payload.get("summary"), dict)
