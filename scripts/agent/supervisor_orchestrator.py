@@ -1007,7 +1007,6 @@ def run_delegated_specialist(
                 errors = f"{type(exc).__name__}: {exc}"
                 attempt = None
             if attempt is not None and attempt.returncode == 0:
-                _record_route_result(candidate_id, success=True)
                 result = attempt
                 selected_route = attempt_route
                 route = candidate_id
@@ -1066,12 +1065,24 @@ def run_delegated_specialist(
         if errors:
             print(errors, file=sys.stderr)
         report = read_specialist_report(report_path)
-        reported_tokens = [
-            int(value) for value in re.findall(r"=\s*(\d+)\s+total tokens", report, flags=re.IGNORECASE)
-        ]
-        delegated_tokens = sum(reported_tokens)
-        if delegated_tokens:
-            _record_route_tokens(route, delegated_tokens)
+        usage_rows = re.findall(
+            r"(?mi)^-\\s+([^/\\n]+?)\\s*/\\s+(.+?):.*?=\\s*(\\d+)\\s+total tokens\\s*$",
+            report,
+        )
+        if usage_rows:
+            for used_provider, used_model, token_text in usage_rows:
+                used_route_id = _route_id_for_provider(used_provider.strip(), used_model.strip()) or route
+                _record_route_result(used_route_id, success=True, tokens_used=int(token_text))
+                ORCHESTRATION_AUDIT.append({
+                    "event": "delegated_model_call_usage",
+                    "route_id": used_route_id,
+                    "provider": used_provider.strip(),
+                    "model": used_model.strip(),
+                    "tokens_used": int(token_text),
+                    "agent_id": agent_id,
+                })
+        else:
+            _record_route_result(route, success=True)
         synchronize_task_branch(control_plane, agent_id)
         after_agent_sha = current_head_sha()
         if after_agent_sha != before_agent_sha:
