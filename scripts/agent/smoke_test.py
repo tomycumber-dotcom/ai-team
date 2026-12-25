@@ -1,4 +1,4 @@
-"""Credential-safe live preflight for Gemini Helium and dynamic specialist routes."""
+"""Quota-aware, explicitly selected live preflight for tool-capable model routes."""
 from __future__ import annotations
 
 import json
@@ -24,6 +24,24 @@ TRANSIENT_FAILURE_MARKERS = (
     "TOO MANY REQUESTS", "RATE_LIMIT", "RATE-LIMITED",
     "TIMED OUT", "TIMEOUT", "CONNECTION RESET", "TEMPORARILY UNAVAILABLE",
 )
+NON_TOOL_MODEL_MARKERS = (
+    "audio", "tts", "whisper", "orpheus", "voice", "transcribe",
+    "embedding", "rerank", "guard", "safeguard", "pii", "decider",
+)
+
+
+def is_non_tool_model(model: str) -> bool:
+    """Reject specialist model classes that cannot satisfy the tool-call contract."""
+    name = str(model or "").casefold()
+    return any(marker in name for marker in NON_TOOL_MODEL_MARKERS)
+
+
+def route_is_preflight_eligible(route: Any) -> bool:
+    """Check both declared capability and model class before any provider request."""
+    return bool(getattr(route, "supports_tools", False)) and not is_non_tool_model(
+        getattr(route, "model", "")
+    )
+
 
 
 def is_daily_quota_exhaustion(detail: str) -> bool:
@@ -85,7 +103,7 @@ def probe_specialist(route: Any, secret: str) -> tuple[bool, str]:
                 },
             }],
             tool_choice={"type": "function", "function": {"name": "confirm_tool"}},
-            max_tokens=64,
+            max_tokens=16,
         )
         calls = response.choices[0].message.tool_calls or []
         if not any(call.function.name == "confirm_tool" for call in calls):
@@ -122,7 +140,7 @@ def probe_gemini_helium() -> tuple[bool, str]:
             config=types.GenerateContentConfig(
                 tools=[types.Tool(function_declarations=[declaration])],
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-                max_output_tokens=64,
+                max_output_tokens=16,
                 temperature=0,
             ),
         )
@@ -156,8 +174,21 @@ def _rank_supervisor_routes(route_ids: list[str], routes: dict[str, Any]) -> lis
     return sorted(set(eligible), key=priority)
 
 
-def main() -> int:
-    gemini_ok, gemini_detail = probe_with_retries(probe_gemini_helium)
+def main(preflight_mode: str | None = None) -> int:
+    """Run only the explicitly selected preflight scope; skip mode is fully offline."""
+    mode = (preflight_mode or os.environ.get("PREFLIGHT_MODE", "full")).strip().lower()
+    if mode not in {"skip", "minimal", "full"}:
+        print("Invalid PREFLIGHT_MODE; expected skip, minimal, or full.", file=sys.stderr)
+        return 2
+    if mode == "skip":
+        print("PREFLIGHT SKIPPED | offline mode selected; zero provider requests made.")
+        return 0
+
+    gemini_model = os.environ.get("GEMINI_MODEL", "gemini-helium")
+    if is_non_tool_model(gemini_model):
+        gemini_ok, gemini_detail = False, f"SKIP | non-tool model class: {gemini_model}"
+    else:
+        gemini_ok, gemini_detail = probe_with_retries(probe_gemini_helium)
     print(("PASS" if gemini_ok else "UNAVAILABLE") + " | OPTIONAL_CENTRAL_ROUTE | gemini-helium | " + gemini_detail)
 
     configured = configured_model_routes()
@@ -169,38 +200,55 @@ def main() -> int:
         )
     ):
         print("CONFIG INFO | No provider model-list variables are set; built-in routes remain available.")
-    all_routes = available_model_routes(discover=True)
-    discovered_ids = [route_id for route_id in all_routes if route_id not in configured]
-    # Probe every explicitly configured route. Limit only the opportunistic OpenRouter catalogue
-    # so a large free-model directory cannot create an unbounded preflight or token bill.
-    selected_ids = list(configured)
-    discovered_limit = max(0, min(int(os.environ.get("MODEL_PREFLIGHT_DISCOVERED_LIMIT", "8")), 20))
-    selected_ids.extend(discovered_ids[:discovered_limit])
 
-    aliases: dict[tuple[str, str, str, str], list[str]] = defaultdict(list)
+    # Minimal mode avoids catalogue discovery and probes only one ranked specialist route.
+    all_routes = available_model_routes(discover=(mode == "full"))
+    discovered_ids = [route_id for route_id in all_routes if route_id not in configured]
+    selected_ids = list(configured)
+    if mode == "full":
+        discovered_limit = max(0, min(int(os.environ.get("MODEL_PREFLIGHT_DISCOVERED_LIMIT", "8")), 20))
+        selected_ids.extend(discovered_ids[:discovered_limit])
+
+    eligible_ids: list[str] = []
     for route_id in selected_ids:
-        route = all_routes[route_id]
-        if not route.supports_tools:
-            print(f"SKIP | {route_id} | {route.provider}/{route.model} | configured supports_tools=false")
+        route = all_routes.get(route_id)
+        if route is None:
             continue
-        secret = provider_secret_value(route.secret_name)
-        if not secret:
+        if not route_is_preflight_eligible(route):
+            print(f"SKIP | {route_id} | {route.provider}/{route.model} | non-tool model class or supports_tools=false")
+            continue
+        if not provider_secret_value(route.secret_name):
             print(f"SKIP | {route_id} | {route.provider}/{route.model} | credential {route.secret_name} is unavailable")
             continue
-        identity = (route.provider, route.model, route.base_url, route.secret_name)
+        eligible_ids.append(route_id)
+
+    if mode == "minimal":
+        eligible_ids = _rank_supervisor_routes(eligible_ids, all_routes)[:1]
+
+    aliases: dict[tuple[str, str, str, str], list[str]] = defaultdict(list)
+    for route_id in eligible_ids:
+        route = all_routes[route_id]
+        identity = (
+            route.provider.casefold(), route.model, route.base_url, route.secret_name
+        )
         aliases[identity].append(route_id)
 
     healthy: list[str] = []
     failures = 0
-    exhausted_openrouter_keys: set[str] = set()
+    exhausted_providers: set[str] = set()
+    if not gemini_ok and is_daily_quota_exhaustion(gemini_detail):
+        exhausted_providers.add("gemini")
+
     for identity, route_ids in aliases.items():
         route = all_routes[route_ids[0]]
-        if route.provider.lower() == "openrouter" and route.secret_name in exhausted_openrouter_keys:
-            detail = "Skipped after FREE-MODELS-PER-DAY exhaustion for the shared OpenRouter credential."
+        provider_key = route.provider.casefold()
+        if provider_key in exhausted_providers:
+            detail = "Skipped after daily 429 quota exhaustion for this provider during the current run."
             for route_id in route_ids:
                 print(f"SKIP | {route_id} | {route.provider}/{route.model} | {detail}")
             failures += len(route_ids)
             continue
+
         secret = provider_secret_value(route.secret_name)
         ok, detail = probe_with_retries(probe_specialist, route, secret)
         for route_id in route_ids:
@@ -209,23 +257,22 @@ def main() -> int:
                 healthy.append(route_id)
         if not ok:
             failures += len(route_ids)
-            if route.provider.lower() == "openrouter" and is_daily_quota_exhaustion(detail):
-                exhausted_openrouter_keys.add(route.secret_name)
+            if is_daily_quota_exhaustion(detail):
+                exhausted_providers.add(provider_key)
 
-    # Persist only route IDs, never credential values. The orchestrator will expose only
-    # routes that passed this exact live tool-call preflight during this workflow run.
+    # Persist route IDs only; credentials are never written to workflow outputs.
     github_env = os.environ.get("GITHUB_ENV", "").strip()
     healthy_ids = sorted(set(healthy))
     fallback_route_ids = _rank_supervisor_routes(healthy_ids, all_routes)
     if github_env:
         with open(github_env, "a", encoding="utf-8") as handle:
-            handle.write("MODEL_ROUTE_HEALTH_JSON=" + json.dumps(healthy_ids) + "\n")
-            handle.write("GEMINI_HELIUM_PREFLIGHT_OK=" + ("true" if gemini_ok else "false") + "\n")
-            handle.write("SUPERVISOR_FALLBACK_ROUTE_IDS=" + json.dumps(fallback_route_ids) + "\n")
+            handle.write("MODEL_ROUTE_HEALTH_JSON=" + json.dumps(healthy_ids) + "\\n")
+            handle.write("GEMINI_HELIUM_PREFLIGHT_OK=" + ("true" if gemini_ok else "false") + "\\n")
+            handle.write("SUPERVISOR_FALLBACK_ROUTE_IDS=" + json.dumps(fallback_route_ids) + "\\n")
             if fallback_route_ids:
-                handle.write("SUPERVISOR_FALLBACK_ROUTE_ID=" + fallback_route_ids[0] + "\n")
+                handle.write("SUPERVISOR_FALLBACK_ROUTE_ID=" + fallback_route_ids[0] + "\\n")
 
-    print(f"\nPREFLIGHT SUMMARY | Gemini Helium={'PASS' if gemini_ok else 'UNAVAILABLE'} | healthy_tool_routes={len(healthy_ids)} | supervisor_routes={json.dumps(fallback_route_ids)} | unavailable_routes={failures}")
+    print(f"\\nPREFLIGHT SUMMARY | mode={mode} | Gemini Helium={'PASS' if gemini_ok else 'UNAVAILABLE'} | healthy_tool_routes={len(healthy_ids)} | supervisor_routes={json.dumps(fallback_route_ids)} | unavailable_routes={failures}")
     if not fallback_route_ids:
         print("No credentialed route passed live tool-call verification; no supervisor route is available.", file=sys.stderr)
         return 1
@@ -233,7 +280,6 @@ def main() -> int:
         print(f"SUPERVISOR FALLBACK POOL SELECTED | {json.dumps(fallback_route_ids)} | Gemini Helium is optional")
     print("Live model preflight passed. All healthy tool-capable routes remain eligible for dynamic selection.")
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())
