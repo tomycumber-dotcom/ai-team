@@ -157,20 +157,34 @@ class Phase5PersistentCacheTests(unittest.TestCase):
 
 class Phase5ResumeTests(unittest.TestCase):
     def test_completed_subtasks_are_resumed_and_incomplete_ones_are_not(self):
-        raw = json.dumps({"subtasks": [
+        binding = {
+            "target_repo": "owner/repo",
+            "task_fingerprint": orchestrator.normalized_task_fingerprint("same task"),
+            "base_sha": "f" * 40,
+        }
+        raw = json.dumps({**binding, "subtasks": [
             {"subtask_id": "done-1", "title": "Finished", "state": "COMPLETED", "files_changed": ["a.py"]},
             {"subtask_id": "pending-1", "title": "Pending", "state": "PENDING"},
             {"subtask_id": "blocked-1", "title": "Blocked", "state": "BLOCKED"},
         ]})
-        rows, ids, message = orchestrator.parse_resume_status_json(raw)
+        rows, ids, message = orchestrator.parse_resume_status_json(raw, **{
+            "target_repo": binding["target_repo"],
+            "task_fingerprint": binding["task_fingerprint"],
+            "base_sha": binding["base_sha"],
+        })
         self.assertEqual(ids, {"done-1"})
         self.assertEqual(len(rows), 1)
         self.assertIn("COMPLETED (resumed)", rows[0].summary)
         self.assertIn("1 completed", message)
 
     def test_empty_and_malformed_resume_inputs_fail_safe_to_full_execution(self):
+        binding = {
+            "target_repo": "owner/repo",
+            "task_fingerprint": orchestrator.normalized_task_fingerprint("same task"),
+            "base_sha": "f" * 40,
+        }
         for raw in ("", "{bad json"):
-            rows, ids, message = orchestrator.parse_resume_status_json(raw)
+            rows, ids, message = orchestrator.parse_resume_status_json(raw, **binding)
             self.assertEqual(rows, [])
             self.assertEqual(ids, set())
             self.assertTrue(message)
