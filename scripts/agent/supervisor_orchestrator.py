@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import hashlib
 import os
 import re
 import subprocess
@@ -38,6 +39,9 @@ QUOTA_ROUTE_CATALOG: dict[str, Any] = {}
 TASK_OUTCOMES: list[SubtaskOutcome] = []
 RUN_TERMINAL_STATE = "PENDING"
 RUN_TERMINAL_ERROR = ""
+RUN_TASK_FINGERPRINT = ""
+RUN_BASE_SHA = ""
+RUN_TARGET_REPO = ""
 STATE_LOCK = threading.RLock()
 BRANCH_SYNC_LOCK = threading.RLock()
 RESUMED_SUBTASK_IDS: set[str] = set()
@@ -183,6 +187,8 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
     payload = {
         "overall_status": RUN_TERMINAL_STATE if RUN_TERMINAL_STATE != "PENDING" else report.overall_state(),
         "target_repo": report.target_repo, "branch": report.branch,
+        "task_fingerprint": RUN_TASK_FINGERPRINT,
+        "base_sha": RUN_BASE_SHA,
         "supervisor_route": report.supervisor_route, "draft_pr_url": report.draft_pr_url,
         "subtasks": [item.__dict__ for item in report.subtasks],
         "quota_snapshot": ledger.supervisor_brief(),
@@ -1261,13 +1267,36 @@ def run_delegated_specialist(
 
 
 
-def parse_resume_status_json(raw: str) -> tuple[list[SubtaskOutcome], set[str], str]:
-    """Load completed prior subtasks; malformed or empty input safely disables resume."""
+def normalized_task_fingerprint(task: str) -> str:
+    """Fingerprint the normalized prompt without storing prompt text in resume metadata."""
+    normalized = " ".join(str(task or "").split())
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def parse_resume_status_json(
+    raw: str, *, target_repo: str = "", task_fingerprint: str = "", base_sha: str = ""
+) -> tuple[list[SubtaskOutcome], set[str], str]:
+    """Load completed subtasks only when repository, normalized task, and base SHA match."""
     if not str(raw or "").strip():
         return [], set(), "Resume input is empty; running the full task normally."
     try:
         payload = json.loads(raw)
-        rows = payload.get("subtasks") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict):
+            raise ValueError("resume JSON must be an object")
+        expected = {
+            "target_repo": target_repo,
+            "task_fingerprint": task_fingerprint,
+            "base_sha": base_sha,
+        }
+        if not all(isinstance(value, str) and value.strip() for value in expected.values()):
+            return [], set(), "WARNING: resume binding context is incomplete; ignoring resume and running full execution."
+        mismatches = [key for key, value in expected.items() if payload.get(key) != value]
+        if mismatches:
+            return [], set(), (
+                "WARNING: stale or mismatched resume_status_json rejected ("
+                + ", ".join(mismatches) + " mismatch); running full execution."
+            )
+        rows = payload.get("subtasks")
         if not isinstance(rows, list):
             raise ValueError("resume JSON must contain a subtasks array")
         resumed: list[SubtaskOutcome] = []
@@ -2136,8 +2165,21 @@ def run_gemini_supervisor(
     declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
     route_catalog = available_executable_model_routes()
     initialize_quota_ledger(route_catalog)
-    global RESUMED_SUBTASK_IDS
-    resumed_rows, RESUMED_SUBTASK_IDS, resume_message = parse_resume_status_json(os.environ.get("RESUME_STATUS_JSON", ""))
+    global RESUMED_SUBTASK_IDS, RUN_TASK_FINGERPRINT, RUN_BASE_SHA, RUN_TARGET_REPO
+    RUN_TARGET_REPO = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    RUN_TASK_FINGERPRINT = normalized_task_fingerprint(task)
+    RUN_BASE_SHA = os.environ.get("TARGET_REPO_COMMIT_SHA", "").strip()
+    if not RUN_BASE_SHA:
+        try:
+            RUN_BASE_SHA = current_head_sha()
+        except Exception:
+            RUN_BASE_SHA = ""
+    resumed_rows, RESUMED_SUBTASK_IDS, resume_message = parse_resume_status_json(
+        os.environ.get("RESUME_STATUS_JSON", ""),
+        target_repo=RUN_TARGET_REPO,
+        task_fingerprint=RUN_TASK_FINGERPRINT,
+        base_sha=RUN_BASE_SHA,
+    )
     print(resume_message)
     for resumed in resumed_rows:
         _record_subtask(resumed)
