@@ -37,6 +37,18 @@ RUN_TERMINAL_STATE = "PENDING"
 RUN_TERMINAL_ERROR = ""
 
 
+def _selected_gemini_model() -> str:
+    """Return the model ID from the selected Gemini route; never impose a fixed Gemini model."""
+    if QUOTA_LEDGER is not None:
+        ranked = QUOTA_LEDGER.rank_for_layer(
+            "supervisor", work_type="planning", required_capabilities={"tool_calling"}
+        )
+        for state in ranked:
+            if state.provider.casefold() == "gemini":
+                return state.model
+    return os.environ.get("GEMINI_MODEL", "").strip()
+
+
 def initialize_quota_ledger(routes=None) -> ProviderQuotaLedger:
     """Create independent quota state for every executable provider/model route."""
     global QUOTA_LEDGER, QUOTA_ROUTE_CATALOG
@@ -404,7 +416,7 @@ def build_plan_with_gemini(task: str) -> str:
         http_options=types.HttpOptions(timeout=120000),
     )
     record_provider_use("Gemini")
-    model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+    model = _selected_gemini_model()
     route_id = _route_id_for_provider("Gemini", model)
     try:
         response = client.models.generate_content(
@@ -535,7 +547,7 @@ def build_plan(task: str, context_brief: str = "") -> str:
         "event": "supervisor_primary_route_failed",
         "stage": "planning",
         "provider": "Gemini",
-        "model": os.environ.get("GEMINI_MODEL", "gemini-helium"),
+        "model": _selected_gemini_model(),
         "error": f"{type(last_error).__name__}: {redact_sensitive_text(last_error)}" if last_error else "unknown",
     })
     return _generate_plan_with_openai_fallback(task)
@@ -1652,7 +1664,7 @@ def generate_gemini_with_retries(
             })
         return _generate_with_openai_fallback(contents, config, stage)
     raise RuntimeError(
-        f"Gemini Helium {stage} failed with a non-transient error: "
+        f"Selected Gemini route {stage} failed with a non-transient error: "
         f"{type(last_error).__name__}: {redact_sensitive_text(last_error)}"
     ) from last_error
 
@@ -2088,7 +2100,7 @@ def _main_impl() -> int:
         )
         print("MODEL-AGNOSTIC SUPERVISOR CONTROL LOOP STARTED — repository tools and dynamic specialist delegation are enabled.")
         report = run_gemini_supervisor(task, control_plane, github)
-        synchronize_task_branch(control_plane, "gemini-helium-final")
+        synchronize_task_branch(control_plane, "supervisor-final")
         # Close delegated and supervisor credentials before writing a successful report.
         # Any failed revocation turns the run into a failure, never a false green result.
         close_control_plane_or_raise(control_plane)
