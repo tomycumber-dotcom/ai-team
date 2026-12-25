@@ -468,11 +468,15 @@ def build_plan_with_gemini(task: str) -> str:
             model=model, contents=plan_prompt(task),
             config={"response_mime_type": "application/json", "response_schema": PLAN_SCHEMA},
         )
-        _record_route_result(route_id, success=True, tokens_used=int(getattr(getattr(response, "usage_metadata", None), "total_token_count", 0) or 0))
+        validated = validate_plan(_strip_json_fence(response.text or ""), "Configured primary supervisor")
     except Exception as exc:
         _record_route_result(route_id, success=False, error=exc)
         raise
-    return validate_plan(_strip_json_fence(response.text or ""), "Configured primary supervisor")
+    _record_route_result(
+        route_id, success=True,
+        tokens_used=int(getattr(getattr(response, "usage_metadata", None), "total_token_count", 0) or 0),
+    )
+    return validated
 
 
 def _generate_plan_with_openai_fallback(task: str) -> str:
@@ -582,7 +586,7 @@ def build_plan(task: str, context_brief: str = "") -> str:
             print("Central planning succeeded with the configured Gemini route.")
             return plan
         except Exception as exc:
-            _record_route_result(gemini_route_id, success=False, error=exc)
+            # build_plan_with_gemini owns the one ledger record for each Gemini attempt.
             last_error = exc
             if not is_transient_provider_error(exc) or is_daily_quota_error(exc):
                 break
@@ -1935,13 +1939,16 @@ def generate_gemini_with_retries(
             response = client.models.generate_content(
                 model=model, contents=contents, config=config,
             )
-            _record_route_result(_route_id_for_provider("Gemini", model), success=True, tokens_used=int(getattr(getattr(response, "usage_metadata", None), "total_token_count", 0) or 0))
             if stage == "final acceptance review":
                 json.loads(_strip_json_fence(response.text or ""))
             elif stage == "supervisor control loop":
                 candidate = response.candidates[0].content if response.candidates else None
                 if candidate is None:
                     raise RuntimeError("Primary supervisor returned no candidate content.")
+            _record_route_result(
+                _route_id_for_provider("Gemini", model), success=True,
+                tokens_used=int(getattr(getattr(response, "usage_metadata", None), "total_token_count", 0) or 0),
+            )
             ORCHESTRATION_AUDIT.append({
                 "event": "supervisor_route_succeeded",
                 "stage": stage,
@@ -1952,6 +1959,9 @@ def generate_gemini_with_retries(
             return response
         except Exception as exc:
             last_error = exc
+            # Every failed Gemini control-loop request, including 503 and daily 429,
+            # is recorded exactly once before retry/rotation decisions.
+            _record_route_result(_route_id_for_provider("Gemini", model), success=False, error=exc)
             if not is_transient_provider_error(exc):
                 try:
                     _fallback_supervisor_routes()
