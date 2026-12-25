@@ -4,9 +4,11 @@ from __future__ import annotations
 import json
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from github_app import CAPABILITY_TO_APP_PERMISSION, LOCAL_ONLY_CAPABILITIES, GitHubAppError, GitHubAppTokenBroker
+from github_tools import GitHubOperationBroker
 
 
 class GitHubAppEnvironmentTests(unittest.TestCase):
@@ -235,6 +237,90 @@ class GitHubAppEnvironmentTests(unittest.TestCase):
         with patch("github_app.urllib.request.urlopen") as urlopen:
             with self.assertRaisesRegex(GitHubAppError, "App JWTs cannot authenticate"):
                 broker.repository_id("owner/repo", "header.payload.signature")
+            urlopen.assert_not_called()
+
+    def test_supervisor_list_repository_files_accepts_git_issued_dotted_installation_token(self):
+        broker = GitHubAppTokenBroker(
+            app_id="123456",
+            private_key="-----BEGIN PRIVATE KEY-----\\nexample\\n-----END PRIVATE KEY-----",
+            installation_id="987654",
+        )
+        app_jwt = "header.payload.signature"
+        # The mocked GitHub token deliberately has two dots: shape alone must
+        # not override the fact that it was returned by the installation API.
+        installation_token = "ghs_installation.part.two"
+        seen = []
+
+        class FakeResponse:
+            def __init__(self, payload):
+                self.payload = json.dumps(payload).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return self.payload
+
+        def fake_urlopen(request, timeout):
+            path = request.full_url.removeprefix(broker.api_base)
+            authorization = request.get_header("Authorization")
+            seen.append((request.get_method(), path, authorization))
+            if path.startswith("/app/"):
+                if authorization != f"Bearer {app_jwt}":
+                    raise AssertionError("Only the App JWT may authenticate /app endpoints")
+                if path == "/app/installations/987654":
+                    return FakeResponse({"permissions": {"contents": "write", "metadata": "read"}})
+                if path == "/app/installations/987654/access_tokens":
+                    return FakeResponse({
+                        "token": installation_token,
+                        "permissions": {"contents": "write", "metadata": "read"},
+                        "repositories": [{"id": 42, "name": "repo", "full_name": "owner/repo"}],
+                    })
+            if path.startswith("/repos/"):
+                if authorization != f"Bearer {installation_token}":
+                    raise AssertionError("Only the repository-scoped Installation Token may authenticate /repos endpoints")
+                if path == "/repos/owner/repo/git/ref/heads/main":
+                    return FakeResponse({"object": {"sha": "commit-sha"}})
+                if path == "/repos/owner/repo/git/commits/commit-sha":
+                    return FakeResponse({"tree": {"sha": "tree-sha"}})
+                if path == "/repos/owner/repo/git/trees/tree-sha?recursive=1":
+                    return FakeResponse({"tree": [], "truncated": False})
+            raise AssertionError(f"Unexpected mocked GitHub request: {request.get_method()} {path}")
+
+        with (
+            patch.object(broker, "_app_jwt", return_value=app_jwt),
+            patch("github_app.urllib.request.urlopen", side_effect=fake_urlopen),
+        ):
+            issued = broker.mint_supervisor_token(repository_names=["repo"])
+            control_plane = SimpleNamespace(
+                repository="owner/repo",
+                supervisor_token=issued["token"],
+                github=broker,
+            )
+            github = GitHubOperationBroker(control_plane=control_plane)
+            result = github.execute("list_repository_files", {"ref": "main"})
+
+        self.assertEqual(result["files"], [])
+        ref_request = next(item for item in seen if item[1] == "/repos/owner/repo/git/ref/heads/main")
+        self.assertEqual(ref_request[2], f"Bearer {installation_token}")
+        self.assertTrue(all(
+            auth == f"Bearer {app_jwt}" for _, path, auth in seen if path.startswith("/app/")
+        ))
+        self.assertTrue(all(
+            auth == f"Bearer {installation_token}" for _, path, auth in seen if path.startswith("/repos/")
+        ))
+
+        # Both directions are enforced at the HTTP boundary before transport.
+        with patch("github_app.urllib.request.urlopen") as urlopen:
+            with self.assertRaisesRegex(GitHubAppError, "App JWTs cannot authenticate"):
+                broker.request_with_token(app_jwt, "GET", "/repos/owner/repo/git/ref/heads/main")
+            urlopen.assert_not_called()
+        with patch("github_app.urllib.request.urlopen") as urlopen:
+            with self.assertRaisesRegex(GitHubAppError, "GitHub App JWT"):
+                broker.request_with_token(installation_token, "GET", "/app/installations/987654")
             urlopen.assert_not_called()
 
 if __name__ == "__main__":
