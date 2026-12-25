@@ -145,7 +145,10 @@ class ProviderQuotaLedger:
         req = {c.lower() for c in (required_capabilities or set())}
         wt = work_type.strip().lower()
         now = time.time()
-        candidates = [r for r in self.routes.values() if r.is_available(now)]
+        candidates = [
+            r for r in self.routes.values()
+            if r.is_available(now) and req.issubset({c.lower() for c in r.capabilities})
+        ]
         if not candidates:
             return []
 
