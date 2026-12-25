@@ -493,10 +493,37 @@ def is_provider_timeout_error(error: Exception) -> bool:
     )
 
 
-def estimate_request_tokens(messages: list[dict[str, str]], *, max_output_tokens: int = 7000) -> int:
-    """Conservative preflight estimate: input characters at 3 chars/token plus the full output allowance."""
+def estimate_request_tokens(
+    messages: list[dict[str, str]],
+    *,
+    max_output_tokens: int = 7000,
+    extra_context_chars: int = 0,
+) -> int:
+    """Conservative preflight estimate: input and tool-schema characters at 3 chars/token plus output allowance."""
     serialized = json.dumps(messages, ensure_ascii=False, default=str)
-    return max(0, (len(serialized) + 2) // 3) + max(0, int(max_output_tokens))
+    input_chars = len(serialized) + max(0, int(extra_context_chars))
+    return max(0, (input_chars + 2) // 3) + max(0, int(max_output_tokens))
+
+
+def estimate_history_tokens(history: Any, *, max_output_tokens: int = 7000) -> int:
+    """Estimate the actual GenAI history payload before a native Gemini control-loop request."""
+    items = history if isinstance(history, (list, tuple)) else [history]
+    characters = 0
+    for item in items:
+        for part in getattr(item, "parts", None) or []:
+            text_value = getattr(part, "text", None)
+            if text_value:
+                characters += len(text_value)
+            function_call = getattr(part, "function_call", None)
+            if function_call:
+                characters += len(str(function_call.name))
+                characters += len(json.dumps(dict(function_call.args or {}), ensure_ascii=False))
+            function_response = getattr(part, "function_response", None)
+            if function_response:
+                characters += len(str(function_response.name))
+                characters += len(json.dumps(function_response.response, ensure_ascii=False, default=str))
+    tool_schema = json.dumps([*TOOL_DECLARATIONS, DELEGATE_DECLARATION], ensure_ascii=False)
+    return max(0, (characters + len(tool_schema) + 2) // 3) + max(0, int(max_output_tokens))
 
 
 def plan_prompt(task: str) -> str:
@@ -1962,7 +1989,11 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
         raise RuntimeError(f"{reason}: no healthy cross-provider backup route is available.")
     blocked_providers: set[str] = set()
     budget_exhausted_routes: list[str] = []
-    estimated_tokens = estimate_request_tokens(messages, max_output_tokens=7000) if control_loop else 0
+    estimated_tokens = estimate_request_tokens(
+        messages,
+        max_output_tokens=7000,
+        extra_context_chars=len(json.dumps([*TOOL_DECLARATIONS, DELEGATE_DECLARATION], ensure_ascii=False)),
+    ) if control_loop else 0
     for index, (route_id, route) in enumerate(routes):
         provider_key = route.provider.casefold()
         if control_loop and provider_key in blocked_providers:
@@ -2153,7 +2184,7 @@ def generate_gemini_with_retries(
     gemini_route_id = _route_id_for_provider("Gemini", model)
     for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
         if stage == "supervisor control loop" and QUOTA_LEDGER is not None:
-            estimated_tokens = estimate_request_tokens(_fallback_messages(contents), max_output_tokens=7000)
+            estimated_tokens = estimate_history_tokens(contents, max_output_tokens=7000)
             if not QUOTA_LEDGER.can_start_request(gemini_route_id, estimated_tokens=estimated_tokens):
                 SUPERVISOR_FAILED_PROVIDERS.add("gemini")
                 last_error = RuntimeError("budget_exhausted_before_request")
