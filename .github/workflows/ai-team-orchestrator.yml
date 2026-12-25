@@ -105,9 +105,11 @@ jobs:
 
       - name: Prepare cache directory
         shell: bash
+        working-directory: target-repo
         run: |
           mkdir -p "${RUNNER_TEMP}/ai-team-cache"
           echo "AI_TEAM_CACHE_DIR=${RUNNER_TEMP}/ai-team-cache" >> "$GITHUB_ENV"
+          echo "TARGET_REPO_COMMIT_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - name: Restore non-secret AI Team caches
         id: ai-team-cache
@@ -177,6 +179,7 @@ jobs:
           TASK_TEXT: ${{ inputs.prompt }}
           RESUME_STATUS_JSON: ${{ inputs.resume_status_json || '' }}
           AI_TEAM_CACHE_DIR: ${{ runner.temp }}/ai-team-cache
+          TARGET_REPO_COMMIT_SHA: ${{ env.TARGET_REPO_COMMIT_SHA }}
           GITHUB_REPOSITORY: ${{ env.TARGET_REPO }}
           SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
           MODEL_ROUTE_HEALTH_JSON: ${{ env.MODEL_ROUTE_HEALTH_JSON }}
