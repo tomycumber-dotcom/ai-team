@@ -457,7 +457,7 @@ def load_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger, *,
     return restored
 
 
-def save_repo_map_cache(path: str | Path, *, target_repo: str, commit_sha: str, summary: dict[str, Any]) -> Path:
+def save_repo_map_cache(path: str | Path, *, target_repo: str, commit_sha: str, summary: dict[str, Any], base_branch: str = "main") -> Path:
     """Persist compact repository metadata keyed by repository and immutable commit SHA."""
     if not target_repo or not commit_sha or not isinstance(summary, dict):
         raise ValueError("target_repo, commit_sha, and a summary object are required.")
@@ -469,12 +469,12 @@ def save_repo_map_cache(path: str | Path, *, target_repo: str, commit_sha: str, 
     target.parent.mkdir(parents=True, exist_ok=True)
     _atomic_json_write(target, {
         "version": 1, "target_repo": target_repo, "commit_sha": commit_sha,
-        "summary": safe_summary,
+        "base_branch": base_branch, "summary": safe_summary,
     })
     return target
 
 
-def load_repo_map_cache(path: str | Path, *, target_repo: str, commit_sha: str) -> dict[str, Any] | None:
+def load_repo_map_cache(path: str | Path, *, target_repo: str, commit_sha: str, base_branch: str = "main") -> dict[str, Any] | None:
     """Load a repo map only for the exact repository and commit SHA."""
     source = Path(path)
     if not source.is_file():
@@ -483,6 +483,7 @@ def load_repo_map_cache(path: str | Path, *, target_repo: str, commit_sha: str) 
     if (
         not isinstance(payload, dict) or payload.get("version") != 1
         or payload.get("target_repo") != target_repo or payload.get("commit_sha") != commit_sha
+        or payload.get("base_branch", "main") != base_branch
         or not isinstance(payload.get("summary"), dict)
     ):
         return None
