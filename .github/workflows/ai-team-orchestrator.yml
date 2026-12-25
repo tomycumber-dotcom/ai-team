@@ -85,7 +85,11 @@ jobs:
           sys.path.insert(0, ".ai-team-engine/scripts/agent")
           from github_app import GitHubAppTokenBroker
           broker = GitHubAppTokenBroker.from_environment()
-          issued = broker.mint_for_capabilities({"repo.read", "repo.write", "pull_request.create"})
+          target_repository_id = broker.repository_id(os.environ["TARGET_REPO"])
+          issued = broker.mint_for_capabilities(
+              {"repo.read", "repo.write", "pull_request.create"},
+              repository_ids=[target_repository_id],
+          )
           token = issued["token"]
           print(f"::add-mask::{token}")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
