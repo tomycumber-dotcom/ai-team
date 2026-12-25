@@ -238,8 +238,16 @@ class Phase6BClassifierCacheAndRankingTests(unittest.TestCase):
                 self.assertFalse(classify_model("vendor/" + marker + "-model")[0])
                 self.assertTrue(smoke_test.is_non_tool_model("vendor/" + marker + "-model"))
                 self.assertFalse(__import__("config")._model_class("vendor/" + marker + "-model")[0])
+        config_module = __import__("config")
+        audio_route = config_module._route_from_record("audio-route", {
+            "provider": "Example", "base_url": "https://example.invalid/v1",
+            "model": "vendor/audio-model", "secret_name": "EXAMPLE_API_KEY",
+            "capabilities": ["tool_calling"], "task_types": ["planning"],
+        })
+        self.assertFalse(audio_route.supports_tools)
+        self.assertFalse(smoke_test.route_is_preflight_eligible(audio_route))
 
-    def test_repo_map_cache_isolated_by_base_branch(self):
+    def test_repo_map_cache_isolated_by_base_branch):
         with tempfile.TemporaryDirectory() as directory:
             main_path = repo_map_cache_path(directory, target_repo="owner/repo", base_branch="main", commit_sha="e" * 40)
             release_path = repo_map_cache_path(directory, target_repo="owner/repo", base_branch="release", commit_sha="e" * 40)
