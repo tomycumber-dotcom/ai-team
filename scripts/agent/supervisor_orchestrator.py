@@ -503,9 +503,12 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
                 response_format={"type": "json_object"},
                 max_tokens=5000,
             )
-            _record_route_result(route_id, success=True, tokens_used=int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0))
             raw = _strip_json_fence(response.choices[0].message.content or "")
             validated = validate_plan(raw, f"Fallback supervisor {route_id}")
+            _record_route_result(
+                route_id, success=True,
+                tokens_used=int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0),
+            )
             ORCHESTRATION_AUDIT.append({
                 "event": "supervisor_route_succeeded",
                 "stage": "planning",
@@ -1841,7 +1844,6 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
 
             record_provider_use(route.provider)
             response = client.chat.completions.create(**kwargs)
-            _record_route_result(route_id, success=True, tokens_used=int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0))
             message = response.choices[0].message
             text = message.content or ""
             calls = message.tool_calls or []
@@ -1863,6 +1865,10 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                 arguments = json.loads(call.function.arguments or "{}")
                 parts.append(types.Part.from_function_call(name=call.function.name, args=arguments))
             content = types.Content(role="model", parts=parts)
+            _record_route_result(
+                route_id, success=True,
+                tokens_used=int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0),
+            )
             ORCHESTRATION_AUDIT.append({
                 "event": "supervisor_fallback_used",
                 "route_id": route_id,
