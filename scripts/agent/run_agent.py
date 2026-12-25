@@ -351,7 +351,7 @@ def verify_repository_read_contract() -> None:
     required = (
         "AGENTS.md",
         "README.md",
-        ".github/workflows/gemini-helium-central-supervisor.yml",
+        ".github/workflows/ai-team-orchestrator.yml",
         "scripts/agent/config.py",
     )
     discovered = set(list_project_files()["files"])
@@ -935,7 +935,7 @@ def main() -> int:
         if len(supervisor_plan) > 20000:
             raise RuntimeError("Supervisor plan exceeds the 20,000-character limit.")
         plan = supervisor_plan
-        print("1/5 — Gemini Helium central supervisor: validated plan received.")
+        print("1/5 — AI Team central supervisor: validated plan received.")
         print(plan)
     else:
         print("1/5 — Gemini planner: planning the task.")
