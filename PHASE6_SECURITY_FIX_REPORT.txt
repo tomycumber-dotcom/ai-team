@@ -38,11 +38,14 @@ Second validation run after the first test corrections:
 Latest CI after correcting that final observed assertion:
 - Workflow: AI Team Validation
 - Run ID: 51710614437 (run #626)
-- Status at report creation: QUEUED; no test result is available yet.
+- Result: SUCCESS.
+- Job: validate — all steps completed successfully, including compilation and offline unit tests.
+- Offline test suite: 209 tests; OK (zero failures and zero errors).
+- Test log summary: "Ran 209 tests in 0.214s" followed by "OK".
 - Workflow: AI Team — Sensitive File Guard
 - Run ID: 51710614457 (run #469)
 - Result: SUCCESS.
-- Do not treat the queued validation run as a pass. Update this report with the final job conclusion and exact test counts after the run completes.
+- Important: run #626 validated source/test head 073ad5caafea995d9139fc52896a03190345a916, before this report-only commit. A fresh validation run is queued for the report-updated PR head and must also pass before claiming the final PR head is green.
 
 3. CHANGES MADE IN THIS PHASE 6 BRANCH
 - Scoped GitHub App installation tokens to the exact numeric target repository ID and fail closed if GitHub does not confirm the exact returned repository restriction.
