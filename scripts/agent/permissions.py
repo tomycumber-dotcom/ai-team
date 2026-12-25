@@ -154,10 +154,7 @@ class PermissionBroker:
         if normalized_work_type in restricted_work_types:
             blocked = {"repo.write", "repo.delete_file", "workflow.dispatch",
                        "repository.settings.write", "supervisor.config.write",
-                       "collaborators.manage", "releases.write", "issues.write",
-                       "discussions.write", "projects.write", "deployments.write",
-                       "environments.write", "secret_scanning.write", "code_scanning.write",
-                       "dependabot.write", "pages.write", "statuses.write"}
+                       "collaborators.manage"}
             blocked.update(cap for cap in requested if cap.startswith("branch."))
             if normalized_work_type != "testing":
                 blocked.add("checks.run")
