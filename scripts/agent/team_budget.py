@@ -431,7 +431,7 @@ def load_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger, *,
     if not source.is_file():
         return []
     payload = json.loads(source.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict) or payload.get("version") != 2 or not isinstance(payload.get("routes"), list):
+    if not isinstance(payload, dict) or payload.get("version") != 1 or not isinstance(payload.get("routes"), list):
         raise ValueError("Invalid provider health cache schema.")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     restored: list[str] = []
