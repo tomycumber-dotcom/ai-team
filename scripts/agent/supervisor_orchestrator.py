@@ -1357,9 +1357,12 @@ def is_fast_path_eligible(task_text: str, target_files=()) -> bool:
     text = str(task_text or "").casefold()
     if any(marker in text for marker in FAST_PATH_BLOCKERS):
         return False
-    files = normalize_file_scope(list(target_files)) if target_files else set(
+    mentioned_files = set(
         re.findall(r"(?<![A-Za-z0-9_.-])(?:README\.md|docs/[A-Za-z0-9_./-]+\.(?:md|rst|txt))", text)
     )
+    files = normalize_file_scope(list(target_files)) if target_files else mentioned_files
+    if mentioned_files and files != mentioned_files:
+        return False
     if len(files) != 1:
         return False
     path = next(iter(files)).casefold()
@@ -1401,7 +1404,7 @@ def run_fast_path(task: str, control_plane: SupervisorControlPlane) -> str:
     return (
         "FAST-PATH COMPLETED — "
         + str(result.get("report", result.get("status", "result received")))
-        + f"\\nFocused verification: only {target} changed; git diff --check passed."
+        + f"\nFocused verification: only {target} changed; git diff --check passed."
     )
 
 
