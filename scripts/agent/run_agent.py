@@ -40,7 +40,7 @@ GENERATED_DIRS = {
 SENSITIVE_NAMES = {
     ".dev.vars", "wrangler.toml", "credentials.json", "secrets.json",
     ".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519",
-    "authorized_keys", "known_hosts", "lingua-db",
+    "authorized_keys", "known_hosts",
 }
 SENSITIVE_SUFFIXES = (
     ".pem", ".p12", ".pfx", ".key", ".keystore",
@@ -215,6 +215,9 @@ def load_task_grant() -> None:
         raise RuntimeError("The supervisor task grant signature is invalid.")
     if int(time.time()) >= ACTIVE_GRANT.expires_at:
         raise RuntimeError("The supervisor task grant has expired.")
+    active_route = os.environ.get("AGENT_ROUTE", "").strip()
+    if ACTIVE_GRANT.route_id is not None and ACTIVE_GRANT.route_id != active_route:
+        raise RuntimeError("The signed task grant route_id does not match the active worker route.")
     PERMISSION_AUDIT.append({"event": "worker_grant_accepted", **ACTIVE_GRANT.public_record()})
     delegated_token = os.environ.get("DELEGATED_GITHUB_TOKEN", "").strip()
     repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
@@ -262,7 +265,6 @@ def _relative_safe_path(raw: str) -> tuple[Path, str]:
     if any(
         part.startswith(".env")
         or part in SENSITIVE_NAMES
-        or "lingua-db" in part
         or "secret" in part
         or "credential" in part
         or part.endswith(SENSITIVE_SUFFIXES)
@@ -959,7 +961,9 @@ def main() -> int:
     specialist_mode = os.environ.get("DELEGATED_SPECIALIST_MODE", "").strip().lower() == "true"
     specialist_role = os.environ.get("AGENT_ROLE", "coder").strip()
     if specialist_mode:
-        READ_ONLY_TASK = not has_capability("repo.write")
+        read_only_capabilities = frozenset({"repo.discover", "repo.read", "checks.read", "pull_request.read", "issues.read", "discussions.read", "workflow.read", "repository.settings.read", "collaborators.read", "releases.read", "deployments.read", "environments.read", "pages.read", "statuses.read", "projects.read", "secret_scanning.read", "code_scanning.read", "dependabot.read", "actions.secrets.read"})
+        granted = ACTIVE_GRANT.capabilities if ACTIVE_GRANT else frozenset()
+        READ_ONLY_TASK = bool(granted) and granted.issubset(read_only_capabilities)
 
     if specialist_mode:
         print(
