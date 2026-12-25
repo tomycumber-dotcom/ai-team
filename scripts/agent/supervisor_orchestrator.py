@@ -471,7 +471,7 @@ def compact_history_tool_results(
         first_changed = False
         for part in first_parts:
             text_value = getattr(part, "text", None)
-            if text_value and len(text_value) > 32000:
+            if text_value and len(text_value) > 24000:
                 bounded_first.append(types.Part.from_text(
                     text=text_value[:18000] + "\n[Initial repository context compacted]\n" + text_value[-6000:]
                 ))
@@ -1987,7 +1987,7 @@ def _fallback_messages(contents):
     if len(messages) > 10:
         prefix = messages[:2] if len(messages) > 1 and "COMPACTED PRIOR EXECUTION HISTORY" in messages[1]["content"] else messages[:1]
         messages = [*prefix, *messages[-(10 - len(prefix)):]]
-    if messages and len(messages[0]["content"]) > 32000:
+    if messages and len(messages[0]["content"]) > 24000:
         initial = messages[0]["content"]
         messages[0]["content"] = initial[:18000] + "\n[Earlier repository context compacted]\n" + initial[-6000:]
     for index, message in enumerate(messages[1:], start=1):
@@ -2258,6 +2258,9 @@ def generate_gemini_with_retries(
             # Every failed Gemini control-loop request, including 503 and daily 429,
             # is recorded exactly once before retry/rotation decisions.
             _record_route_result(_route_id_for_provider("Gemini", model), success=False, error=exc)
+            if is_provider_auth_or_billing_error(exc):
+                SUPERVISOR_FAILED_PROVIDERS.add("gemini")
+                break
             if not is_transient_provider_error(exc):
                 try:
                     _fallback_supervisor_routes()
