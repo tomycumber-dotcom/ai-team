@@ -39,7 +39,7 @@ GENERATED_DIRS = {
 }
 SENSITIVE_NAMES = {
     ".dev.vars", "wrangler.toml", "credentials.json", "secrets.json",
-    ".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519",
+    ".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
     "authorized_keys", "known_hosts",
 }
 SENSITIVE_SUFFIXES = (
