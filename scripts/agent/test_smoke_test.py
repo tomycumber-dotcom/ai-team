@@ -151,7 +151,7 @@ class PreflightRetryTests(unittest.TestCase):
             ):
                 self.assertEqual(main("full"), 0)
         self.assertEqual(probe.call_count, 1)  # Only the eligible specialist is probed.
-        self.assertEqual(probe.call_args_list[1].args[1].model, "coder")
+        self.assertEqual(probe.call_args_list[0].args[1].model, "coder")
 
     def test_daily_429_quarantines_only_the_failing_provider(self):
         def route(provider, model, secret_name):
