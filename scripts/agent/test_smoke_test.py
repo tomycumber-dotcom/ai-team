@@ -1,7 +1,9 @@
 """Regression tests for transient failures in the live model preflight."""
 import json
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stdout, redirect_stderr
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -96,6 +98,82 @@ class PreflightRetryTests(unittest.TestCase):
         self.assertEqual(json.loads(values["SUPERVISOR_FALLBACK_ROUTE_IDS"]), ["xkiro"])
         self.assertEqual(values["SUPERVISOR_FALLBACK_ROUTE_ID"], "xkiro")
         self.assertEqual(values["GEMINI_HELIUM_PREFLIGHT_OK"], "false")
+
+    def test_minimal_mode_fails_over_after_402_and_stops_at_first_healthy_provider(self):
+        def route(provider, model, secret_name, planning=False):
+            capabilities = ("planning", "reasoning", "tool_calling") if planning else ("reasoning", "tool_calling")
+            task_types = ("planning",) if planning else ("implementation",)
+            return SimpleNamespace(
+                provider=provider, model=model, base_url="https://api.invalid/v1",
+                secret_name=secret_name, supports_tools=True, capabilities=capabilities,
+                task_types=task_types, context_window=32000,
+            )
+        routes = {
+            "explabs": route("Explabs", "claude-haiku-5.5", "EXPLABS_API_KEY", planning=True),
+            "groq": route("Groq", "llama-tool", "GROQ_API_KEY"),
+            "nvidia": route("NVIDIA", "nemotron-tool", "NVIDIA_API_KEY"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            github_env = Path(directory) / "github-env"
+            output = io.StringIO()
+            with (
+                patch.dict("os.environ", {"GITHUB_ENV": str(github_env)}, clear=True),
+                patch("smoke_test.configured_model_routes", return_value=routes),
+                patch("smoke_test.available_model_routes", return_value=routes),
+                patch("smoke_test.provider_secret_value", return_value="mock-secret"),
+                patch("smoke_test.probe_with_retries", side_effect=[
+                    (False, "AuthenticationError: HTTP 402 card_required"),
+                    (True, "tool_call=PASS"),
+                ]) as probe,
+                redirect_stdout(output),
+            ):
+                self.assertEqual(main("minimal"), 0)
+            values = dict(line.split("=", 1) for line in github_env.read_text(encoding="utf-8").splitlines())
+        self.assertEqual([call.args[1].model for call in probe.call_args_list], ["claude-haiku-5.5", "llama-tool"])
+        self.assertEqual(probe.call_count, 2)
+        self.assertEqual(json.loads(values["SUPERVISOR_FALLBACK_ROUTE_IDS"]), ["groq"])
+        self.assertIn("UNAVAILABLE | explabs", output.getvalue())
+        self.assertIn("healthy_tool_routes=1", output.getvalue())
+        self.assertNotIn("nvidia", output.getvalue())
+
+    def test_minimal_mode_fails_only_after_every_provider_was_checked(self):
+        def route(provider, model, secret_name, planning=False):
+            capabilities = ("planning", "reasoning", "tool_calling") if planning else ("reasoning", "tool_calling")
+            task_types = ("planning",) if planning else ("implementation",)
+            return SimpleNamespace(
+                provider=provider, model=model, base_url="https://api.invalid/v1",
+                secret_name=secret_name, supports_tools=True, capabilities=capabilities,
+                task_types=task_types, context_window=32000,
+            )
+        routes = {
+            "explabs": route("Explabs", "claude-haiku-5.5", "EXPLABS_API_KEY", planning=True),
+            "groq": route("Groq", "llama-tool", "GROQ_API_KEY"),
+            "nvidia": route("NVIDIA", "nemotron-tool", "NVIDIA_API_KEY"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            github_env = Path(directory) / "github-env"
+            output = io.StringIO()
+            error = io.StringIO()
+            with (
+                patch.dict("os.environ", {"GITHUB_ENV": str(github_env)}, clear=True),
+                patch("smoke_test.configured_model_routes", return_value=routes),
+                patch("smoke_test.available_model_routes", return_value=routes),
+                patch("smoke_test.provider_secret_value", return_value="mock-secret"),
+                patch("smoke_test.probe_with_retries", side_effect=[
+                    (False, "HTTP 402 card_required"),
+                    (False, "HTTP 403 forbidden"),
+                    (False, "HTTP 503 service unavailable"),
+                ]) as probe,
+                redirect_stdout(output),
+                redirect_stderr(error),
+            ):
+                self.assertEqual(main("minimal"), 1)
+        self.assertEqual(probe.call_count, 3)
+        for route_id in routes:
+            self.assertIn(f"UNAVAILABLE | {route_id}", output.getvalue())
+        self.assertIn("healthy_tool_routes=0", output.getvalue())
+        self.assertIn("unavailable_routes=3", output.getvalue())
+        self.assertIn("No credentialed route passed", error.getvalue())
 
     def test_openrouter_daily_quota_skips_remaining_models_for_same_key(self):
         def route(provider, model, secret_name):

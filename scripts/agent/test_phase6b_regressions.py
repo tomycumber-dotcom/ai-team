@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import sys
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -123,6 +124,64 @@ class Phase6BSensitivePathTests(unittest.TestCase):
         ):
             with self.subTest(pattern=pattern):
                 self.assertIn(pattern, guard)
+
+
+class SupervisorProviderFailoverTests(unittest.TestCase):
+    def test_supervisor_skips_provider_after_402_and_stops_after_next_provider_succeeds(self):
+        valid_plan = json.dumps({
+            "objective": "offline test",
+            "task_type": "implementation",
+            "implementation_plan": ["step"],
+            "acceptance_criteria": ["criterion"],
+            "likely_files": ["file.py"],
+            "delegation": [],
+            "risks_and_gates": ["none"],
+        })
+        attempts = []
+
+        class FakeOpenAI:
+            def __init__(self, api_key, base_url, **kwargs):
+                self.base_url = base_url
+                attempts.append(base_url)
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+            def create(self, **kwargs):
+                if "explabs" in self.base_url:
+                    raise RuntimeError("HTTP 402 card_required")
+                return SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content=valid_plan))],
+                    usage=SimpleNamespace(total_tokens=12),
+                )
+
+        def route(provider, model, secret):
+            return SimpleNamespace(
+                provider=provider, model=model, secret_name=secret,
+                base_url=f"https://{provider.casefold()}.invalid/v1",
+            )
+
+        routes = [
+            ("explabs-primary", route("Explabs", "model-a", "EXPLABS_API_KEY")),
+            ("explabs-secondary", route("Explabs", "model-b", "EXPLABS_API_KEY")),
+            ("groq-primary", route("Groq", "model-c", "GROQ_API_KEY")),
+            ("nvidia-primary", route("NVIDIA", "model-d", "NVIDIA_API_KEY")),
+        ]
+        with (
+            patch.dict(sys.modules, {"openai": SimpleNamespace(OpenAI=FakeOpenAI)}),
+            patch.object(supervisor, "_fallback_supervisor_routes", return_value=routes),
+            patch.object(supervisor, "provider_secret_value", return_value="mock-secret"),
+            patch.object(supervisor, "record_provider_use"),
+            patch.object(supervisor, "_record_route_result") as record,
+            patch.object(supervisor, "ORCHESTRATION_AUDIT", []),
+        ):
+            result = supervisor._generate_plan_with_openai_fallback("offline test task")
+
+        self.assertEqual(json.loads(result)["objective"], "offline test")
+        self.assertEqual(attempts, [
+            "https://explabs.invalid/v1",
+            "https://groq.invalid/v1",
+        ])
+        self.assertEqual(record.call_count, 2)
+        self.assertTrue(supervisor.is_provider_auth_or_billing_error(RuntimeError("402 card_required")))
 
 
 class Phase6BQuotaAccountingTests(unittest.TestCase):
