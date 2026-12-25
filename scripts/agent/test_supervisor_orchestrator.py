@@ -8,6 +8,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from dataclasses import replace
 from unittest.mock import Mock, patch
 
@@ -1188,7 +1189,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
             ],
         ]
         messages = orchestrator._fallback_messages(history)
-        self.assertEqual(len(messages), 9)
+        self.assertEqual(len(messages), 10)
         self.assertIn("Initial task and policy context", messages[0]["content"])
         self.assertIn("Round 11", messages[-1]["content"])
         self.assertNotIn("Round 1 detail", messages[1]["content"])
