@@ -154,13 +154,14 @@ class Phase6BQuotaAccountingTests(unittest.TestCase):
                     capabilities=("tool_calling",), task_types=("planning",),
                 )
                 ledger = ProviderQuotaLedger([state])
-                supervisor.QUOTA_ROUTE_CATALOG = {
-                    route_id: SimpleNamespace(provider="Gemini", model="gemini-control")
-                }
                 client = SimpleNamespace(
                     models=SimpleNamespace(generate_content=unittest.mock.Mock(side_effect=RuntimeError(detail)))
                 )
+                supervisor.reset_provider_usage()
                 with patch.object(supervisor, "QUOTA_LEDGER", ledger), \
+                     patch.object(supervisor, "QUOTA_ROUTE_CATALOG", {
+                         route_id: SimpleNamespace(provider="Gemini", model="gemini-control")
+                     }), \
                      patch.object(supervisor, "GEMINI_RETRY_DELAYS", ()), \
                      patch.object(supervisor, "MAX_GEMINI_429_RETRIES", 0), \
                      patch.object(supervisor, "is_transient_provider_error", return_value=True), \
@@ -174,6 +175,7 @@ class Phase6BQuotaAccountingTests(unittest.TestCase):
                 recorded = ledger.routes[route_id]
                 self.assertEqual(recorded.requests_used, 1)
                 self.assertEqual(recorded.attempts, 1)
+                supervisor.reset_provider_usage()
                 if daily:
                     self.assertTrue(recorded.quarantined)
                     self.assertEqual(recorded.quarantine_reason, "Daily quota exhausted")
@@ -192,6 +194,7 @@ class Phase6BQuotaAccountingTests(unittest.TestCase):
             create=unittest.mock.Mock(return_value=response)
         )))
         run_agent.USAGE.clear()
+        self.addCleanup(run_agent.USAGE.clear)
         with patch.dict(run_agent.ROUTES, {"coder": first}, clear=False), \
              patch.dict(run_agent.FALLBACKS, {"coder": (second,)}, clear=False), \
              patch.object(run_agent, "model_client", side_effect=[RuntimeError("offline failure"), client]):
