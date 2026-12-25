@@ -96,6 +96,7 @@ class ProviderQuotaLedger:
         success: bool = True,
         error_code: str | None = None,
         daily_quota_hit: bool = False,
+        transient_failure: bool = True,
         cooldown_seconds: float = 45.0,
     ) -> None:
         state = self.routes.get(route_id)
@@ -115,6 +116,8 @@ class ProviderQuotaLedger:
         if daily_quota_hit or error_code == "429_DAILY":
             state.quarantined = True
             state.quarantine_reason = "Daily quota exhausted"
+            return
+        if not transient_failure:
             return
 
         state.transient_failures += 1
