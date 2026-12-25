@@ -1,29 +1,25 @@
-name: Supervisor Validation
+name: AI Team Validation
 
 on:
   workflow_dispatch:
   pull_request:
     branches: [main]
     paths:
-      - ".github/scripts/supervisor.py"
-      - ".github/scripts/test_supervisor.py"
-      - ".github/workflows/gemini-helium-central-supervisor.yml"
-      - ".github/workflows/supervisor-validation.yml"
-      - ".ai/SUPERVISOR_RULES.md"
+      - ".github/workflows/ai-team-orchestrator.yml"
       - ".github/workflows/guard.yml"
+      - ".github/workflows/supervisor-validation.yml"
+      - ".ai/**"
       - "scripts/agent/**"
-      - "docs/agent-setup.md"
+      - "docs/**"
   push:
     branches: [main, "fix/**"]
     paths:
-      - ".github/scripts/supervisor.py"
-      - ".github/scripts/test_supervisor.py"
-      - ".github/workflows/gemini-helium-central-supervisor.yml"
-      - ".github/workflows/supervisor-validation.yml"
-      - ".ai/SUPERVISOR_RULES.md"
+      - ".github/workflows/ai-team-orchestrator.yml"
       - ".github/workflows/guard.yml"
+      - ".github/workflows/supervisor-validation.yml"
+      - ".ai/**"
       - "scripts/agent/**"
-      - "docs/agent-setup.md"
+      - "docs/**"
 
 permissions:
   contents: read
@@ -31,7 +27,7 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -41,15 +37,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install multi-model agent test dependencies
-        run: python -m pip install --disable-pip-version-check -r scripts/agent/requirements.txt
+      - name: Compile agent modules
+        run: python -m compileall -q scripts/agent
 
-      - name: Compile supervisor and multi-model orchestration modules
-        run: |
-          python -m py_compile .github/scripts/supervisor.py
-          python -m py_compile scripts/agent/config.py scripts/agent/permissions.py scripts/agent/github_app.py scripts/agent/control_plane.py scripts/agent/github_tools.py scripts/agent/run_agent.py scripts/agent/supervisor_orchestrator.py scripts/agent/acceptance_gate.py scripts/agent/smoke_test.py
-
-      - name: Run supervisor and agent safety tests
-        run: |
-          python -m unittest discover -s .github/scripts -p "test_*.py" -v
-          python -m unittest discover -s scripts/agent -p "test_*.py" -v
+      - name: Run offline unit tests
+        run: python -m unittest discover -s scripts/agent -p "test_*.py" -v

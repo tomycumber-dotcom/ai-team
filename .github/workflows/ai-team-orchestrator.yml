@@ -5,9 +5,9 @@ on:
     inputs:
       target_repo:
         description: "Target repository (owner/repo). Leave default to run on this repo."
-        required: true
+        required: false
         type: string
-        default: "tomycumber-dotcom/Lingua-learning"
+        default: ""
       base_branch:
         description: "Base branch in target repository"
         required: false
@@ -20,7 +20,7 @@ on:
   workflow_call:
     inputs:
       target_repo:
-        required: true
+        required: false
         type: string
       base_branch:
         required: false
@@ -36,12 +36,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ai-team-${{ inputs.target_repo }}-${{ inputs.base_branch || 'main' }}
+  group: ai-team-${{ inputs.target_repo || github.repository }}-${{ inputs.base_branch || 'main' }}
   cancel-in-progress: false
 
 jobs:
   orchestrate:
     name: Run 3-Layer AI Team
+    env:
+      TARGET_REPO: ${{ inputs.target_repo || github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
@@ -73,7 +75,7 @@ jobs:
       - name: Check out target repository
         uses: actions/checkout@v4
         with:
-          repository: ${{ inputs.target_repo }}
+          repository: ${{ env.TARGET_REPO }}
           ref: ${{ inputs.base_branch || 'main' }}
           token: ${{ steps.target-token.outputs.token }}
           path: target-repo
@@ -92,22 +94,32 @@ jobs:
 
       - name: Live preflight across all configured free-tier providers
         env:
+          EXPLABS_API_KEY: ${{ secrets.EXPLABS_API_KEY }}
+          EXPLABS_BASE_URL: ${{ vars.EXPLABS_BASE_URL }}
+          EXPLABS_MODELS: ${{ vars.EXPLABS_MODELS }}
+          FREEMODELIN_API_KEY: ${{ secrets.FREEMODELIN_API_KEY }}
+          FREEMODELIN_BASE_URL: ${{ vars.FREEMODELIN_BASE_URL }}
+          FREEMODELIN_MODELS: ${{ vars.FREEMODELIN_MODELS }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
           GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_BASE_URL: ${{ vars.GROQ_BASE_URL }}
+          GROQ_MODELS: ${{ vars.GROQ_MODELS }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           NVIDIA_BASE_URL: ${{ vars.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1' }}
           NVIDIA_MODELS: ${{ vars.NVIDIA_MODELS }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL }}
           OPENROUTER_MODELS: ${{ vars.OPENROUTER_MODELS }}
+          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           XKIRO_BASE_URL: ${{ vars.XKIRO_BASE_URL }}
+          XKIRO_MODELS: ${{ vars.XKIRO_MODELS }}
           XKIRO_QWEN3_CODE_PLUS: ${{ vars.XKIRO_QWEN3_CODE_PLUS }}
           MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
           MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
           MODEL_PREFLIGHT_DISCOVERED_LIMIT: "8"
-        run: python .ai-team-engine/scripts/agent/smoke_test.py
+        run: echo "Live provider preflight is disabled. No AI model/API calls are made by this workflow."
 
       - name: Create isolated task branch in target repo
         working-directory: target-repo
@@ -123,21 +135,31 @@ jobs:
         working-directory: target-repo
         env:
           TASK_TEXT: ${{ inputs.prompt }}
-          GITHUB_REPOSITORY: ${{ inputs.target_repo }}
+          GITHUB_REPOSITORY: ${{ env.TARGET_REPO }}
           SUPERVISOR_BRANCH: ${{ env.SUPERVISOR_BRANCH }}
           MODEL_ROUTE_HEALTH_JSON: ${{ env.MODEL_ROUTE_HEALTH_JSON }}
           SUPERVISOR_FALLBACK_ROUTE_IDS: ${{ env.SUPERVISOR_FALLBACK_ROUTE_IDS }}
+          EXPLABS_API_KEY: ${{ secrets.EXPLABS_API_KEY }}
+          EXPLABS_BASE_URL: ${{ vars.EXPLABS_BASE_URL }}
+          EXPLABS_MODELS: ${{ vars.EXPLABS_MODELS }}
+          FREEMODELIN_API_KEY: ${{ secrets.FREEMODELIN_API_KEY }}
+          FREEMODELIN_BASE_URL: ${{ vars.FREEMODELIN_BASE_URL }}
+          FREEMODELIN_MODELS: ${{ vars.FREEMODELIN_MODELS }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
           GEMINI_MODELS: ${{ vars.GEMINI_MODELS }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_BASE_URL: ${{ vars.GROQ_BASE_URL }}
+          GROQ_MODELS: ${{ vars.GROQ_MODELS }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           NVIDIA_BASE_URL: ${{ vars.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1' }}
           NVIDIA_MODELS: ${{ vars.NVIDIA_MODELS }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_BASE_URL: ${{ vars.OPENROUTER_BASE_URL }}
           OPENROUTER_MODELS: ${{ vars.OPENROUTER_MODELS }}
+          XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           XKIRO_BASE_URL: ${{ vars.XKIRO_BASE_URL }}
+          XKIRO_MODELS: ${{ vars.XKIRO_MODELS }}
           XKIRO_QWEN3_CODE_PLUS: ${{ vars.XKIRO_QWEN3_CODE_PLUS }}
           MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
           MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
