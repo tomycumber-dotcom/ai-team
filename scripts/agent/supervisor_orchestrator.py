@@ -68,6 +68,14 @@ def initialize_quota_ledger(routes=None) -> ProviderQuotaLedger:
     return QUOTA_LEDGER
 
 
+def _route_id_for_provider(provider: str, model: str = "") -> str:
+    """Resolve an exact provider/model pair without collapsing cross-provider duplicates."""
+    for route_id, route in QUOTA_ROUTE_CATALOG.items():
+        if route.provider.casefold() == provider.casefold() and (not model or route.model == model):
+            return route_id
+    return ""
+
+
 def _record_route_result(route_id: str, *, success: bool, error=None, tokens_used: int = 0) -> None:
     if QUOTA_LEDGER is None:
         return
