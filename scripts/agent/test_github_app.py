@@ -1,11 +1,12 @@
 """Tests for GitHub App environment-based credential loading."""
 from __future__ import annotations
 
+import json
 import os
 import unittest
 from unittest.mock import patch
 
-from github_app import CAPABILITY_TO_APP_PERMISSION, LOCAL_ONLY_CAPABILITIES, GitHubAppTokenBroker
+from github_app import CAPABILITY_TO_APP_PERMISSION, LOCAL_ONLY_CAPABILITIES, GitHubAppError, GitHubAppTokenBroker
 
 
 class GitHubAppEnvironmentTests(unittest.TestCase):
@@ -120,6 +121,119 @@ class GitHubAppEnvironmentTests(unittest.TestCase):
         with patch.object(broker, "_request", return_value={}):
             self.assertEqual(broker.retry_pending_revocations(), [])
         self.assertNotIn("temporary-token", broker._pending_revocations)
+
+
+    def test_github_app_endpoints_accept_app_jwt_for_installation_token_minting(self):
+        broker = GitHubAppTokenBroker(
+            app_id="123456",
+            private_key="-----BEGIN PRIVATE KEY-----\\nexample\\n-----END PRIVATE KEY-----",
+            installation_id="987654",
+        )
+        app_jwt = "header.payload.signature"
+        installation_token = "ghs_repository_scoped_token"
+        seen = []
+
+        class FakeResponse:
+            def __init__(self, payload):
+                self.payload = json.dumps(payload).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return self.payload
+
+        def fake_urlopen(request, timeout):
+            path = request.full_url.removeprefix(broker.api_base)
+            authorization = request.get_header("Authorization")
+            seen.append((request.get_method(), path, authorization, request.data))
+            if path == "/app/installations/987654":
+                return FakeResponse({"permissions": {"contents": "write", "metadata": "read"}})
+            if path == "/app/installations/987654/access_tokens":
+                return FakeResponse({
+                    "token": installation_token,
+                    "permissions": {"contents": "write", "metadata": "read"},
+                    "repositories": [{"id": 42, "name": "repo", "full_name": "owner/repo"}],
+                })
+            if path.startswith("/repos/") and authorization == f"Bearer {app_jwt}":
+                raise AssertionError("GitHub App JWT must never be sent to a /repos endpoint")
+            raise AssertionError(f"Unexpected mocked GitHub request: {path}")
+
+        with (
+            patch.object(broker, "_app_jwt", return_value=app_jwt),
+            patch("github_app.urllib.request.urlopen", side_effect=fake_urlopen),
+        ):
+            issued = broker.mint_installation_token(
+                {"contents": "write", "metadata": "read"},
+                repository_names=["repo"],
+            )
+
+        self.assertEqual(issued["token"], installation_token)
+        self.assertEqual([item[1] for item in seen], [
+            "/app/installations/987654",
+            "/app/installations/987654/access_tokens",
+        ])
+        self.assertTrue(all(item[2] == f"Bearer {app_jwt}" for item in seen))
+        self.assertEqual(json.loads(seen[1][3].decode("utf-8"))["repositories"], ["repo"])
+
+        # The same App JWT is rejected before an HTTP request can reach /repos.
+        with patch.object(broker, "_app_jwt", return_value=app_jwt), \\
+             patch("github_app.urllib.request.urlopen") as urlopen:
+            with self.assertRaisesRegex(GitHubAppError, "App JWTs cannot authenticate"):
+                broker.request_with_token(app_jwt, "GET", "/repos/owner/repo")
+            urlopen.assert_not_called()
+
+    def test_repository_metadata_reads_require_installation_token_only(self):
+        broker = GitHubAppTokenBroker(
+            app_id="123456",
+            private_key="-----BEGIN PRIVATE KEY-----\\nexample\\n-----END PRIVATE KEY-----",
+            installation_id="987654",
+        )
+        installation_token = "ghs_repository_scoped_token"
+        seen = []
+
+        class FakeResponse:
+            def __init__(self, payload):
+                self.payload = json.dumps(payload).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return self.payload
+
+        def fake_urlopen(request, timeout):
+            path = request.full_url.removeprefix(broker.api_base)
+            authorization = request.get_header("Authorization")
+            seen.append((request.get_method(), path, authorization))
+            if authorization.startswith("Bearer header.payload."):
+                raise AssertionError("App JWT must never authenticate /repos requests")
+            return FakeResponse({
+                "id": 42,
+                "full_name": "owner/repo",
+                "default_branch": "main",
+                "visibility": "private",
+            })
+
+        with patch("github_app.urllib.request.urlopen", side_effect=fake_urlopen):
+            self.assertEqual(broker.repository_id("owner/repo", installation_token), 42)
+            access = broker.verify_repository_access(installation_token, "owner/repo")
+
+        self.assertTrue(access["access_verified"])
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(all(path.startswith("/repos/") for _, path, _ in seen))
+        self.assertTrue(all(auth == f"Bearer {installation_token}" for _, _, auth in seen))
+
+        with patch("github_app.urllib.request.urlopen") as urlopen:
+            with self.assertRaisesRegex(GitHubAppError, "App JWTs cannot authenticate"):
+                broker.repository_id("owner/repo", "header.payload.signature")
+            urlopen.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()
