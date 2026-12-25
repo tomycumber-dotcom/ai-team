@@ -44,6 +44,82 @@ RUN_TERMINAL_ERROR = ""
 RUN_TASK_FINGERPRINT = ""
 RUN_BASE_SHA = ""
 RUN_TARGET_REPO = ""
+CURRENT_TASK_COMPLEXITY = "simple"
+
+
+def classify_task_complexity(task: str, likely_files=None) -> tuple[str, str]:
+    """Classify task complexity deterministically; this function never calls a model."""
+    text = str(task or "").casefold()
+    paths = set(re.findall(r"(?:[\w.-]+/)+[\w.-]+\.[a-z0-9]{1,8}", text))
+    if isinstance(likely_files, (list, tuple, set)):
+        paths.update(str(item) for item in likely_files if isinstance(item, str) and "/" in item)
+    complex_terms = (
+        "architecture", "architectural", "security", "migration", "migrate",
+        "refactor", "restructure", "multi-file", "multiple files", "cross-cutting",
+        "cryptograph", "authentication", "authorization", "permissions",
+        "infrastructure", "concurrency", "orchestration",
+    )
+    if len(paths) >= 4:
+        return "complex", f"{len(paths)} distinct file paths indicate a multi-file change"
+    matched = [term for term in complex_terms if term in text]
+    if matched:
+        return "complex", "high-risk or architectural signal(s): " + ", ".join(matched[:5])
+    if len(paths) >= 3 or any(term in text for term in ("bug", "fallback", "integration", "workflow", "test suite", "several")):
+        return "medium", "multiple-file, integration, debugging, or test-work signal"
+    if any(term in text for term in ("create a file", "add a file", "new file", "create a function", "add a function", "simple function", "small function", "single file", "one file", "small test", "two files", "unit test", "documentation", "write docs", "typo", "rename")):
+        return "simple", "bounded single-file or documentation task signal"
+    return "medium", "default conservative classification; insufficient evidence for simple"
+
+
+def _rank_routes_for_task(
+    layer: str, *, work_type: str = "planning",
+    required_capabilities=None, avoid_provider: str | None = None,
+):
+    """Apply deterministic complexity tiers on top of the healthy quota-ledger ranking."""
+    if QUOTA_LEDGER is None:
+        return []
+    ranked = QUOTA_LEDGER.rank_for_layer(
+        layer, work_type=work_type, required_capabilities=required_capabilities,
+        avoid_provider=avoid_provider,
+    )
+    tier = CURRENT_TASK_COMPLEXITY
+    if tier == "complex":
+        selected = [state for state in ranked if state.quality_tier >= 3]
+        tier_order = {3: 0}
+    elif tier == "medium":
+        selected = [state for state in ranked if state.quality_tier in {2, 3}]
+        tier_order = {2: 0, 3: 1}
+    else:
+        selected = [state for state in ranked if state.quality_tier in {1, 2}]
+        tier_order = ({1: 0, 2: 1} if layer == "support_team" else {2: 0, 1: 1})
+        if layer != "support_team":
+            deferred_tier3 = [state for state in ranked if state.quality_tier >= 3]
+            if not selected and deferred_tier3:
+                ORCHESTRATION_AUDIT.append({
+                    "event": "tier3_escalation",
+                    "layer": layer, "stage": work_type,
+                    "reason": "No healthy suitable Tier 1/2 route remained; Tier 3 fallback permitted.",
+                })
+                selected = deferred_tier3
+                tier_order[3] = 0
+            elif deferred_tier3:
+                ORCHESTRATION_AUDIT.append({
+                    "event": "tier3_deferred",
+                    "layer": layer, "stage": work_type,
+                    "reason": "Tier 3 candidates are queued only after all suitable Tier 1/2 routes fail.",
+                })
+                selected.extend(deferred_tier3)
+                tier_order[3] = 2
+    selected.sort(key=lambda state: (tier_order.get(state.quality_tier, 99), ranked.index(state)))
+    if tier == "simple" and layer != "support_team" and any(state.quality_tier >= 3 for state in ranked):
+        ORCHESTRATION_AUDIT.append({
+            "event": "tier3_skipped",
+            "layer": layer, "stage": work_type,
+            "reason": "Simple task: healthy Tier 1/2 routes are preferred; Tier 3 is excluded unless all suitable Tier 1/2 routes fail.",
+        })
+    return selected
+
+
 STATE_LOCK = threading.RLock()
 BRANCH_SYNC_LOCK = threading.RLock()
 RESUMED_SUBTASK_IDS: set[str] = set()
@@ -52,7 +128,7 @@ RESUMED_SUBTASK_IDS: set[str] = set()
 def _selected_gemini_model() -> str:
     """Return the model ID from the selected Gemini route; never impose a fixed Gemini model."""
     if QUOTA_LEDGER is not None:
-        ranked = QUOTA_LEDGER.rank_for_layer(
+        ranked = _rank_routes_for_task(
             "supervisor", work_type="planning", required_capabilities={"tool_calling"}
         )
         for state in ranked:
@@ -204,11 +280,18 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         f"- **Overall Status**: `{RUN_TERMINAL_STATE}`",
         1,
     )
+    complexity_event = next((event for event in ORCHESTRATION_AUDIT if event.get("event") == "task_complexity_selected"), None)
+    if complexity_event:
+        markdown += "\n## Task complexity routing\n\n"
+        markdown += f"- **Selected complexity**: `{complexity_event.get('complexity')}`\n"
+        markdown += f"- **Reason**: {complexity_event.get('reason')}\n"
+        if complexity_event.get("complexity") == "simple":
+            markdown += "- **Tier 3 policy**: Tier 3 is deferred until suitable Tier 1/2 routes fail; support routing excludes Tier 3.\n"
     markdown += "\n## Model/provider and fallback history\n\n"
     for event in ORCHESTRATION_AUDIT:
         if event.get("event") in {
             "supervisor_route_succeeded", "supervisor_fallback_used",
-            "supervisor_route_failed", "supervisor_route_rotation",
+            "supervisor_route_failed", "supervisor_route_rotation", "task_complexity_selected", "tier3_skipped", "tier3_deferred", "tier3_escalation",
             "delegation_issued", "delegation_result_received",
         }:
             markdown += "- " + json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
@@ -596,7 +679,7 @@ def validate_plan(raw: str, source: str) -> str:
     if len(raw) > MAX_PLAN_CHARS:
         raise RuntimeError(f"{source} plan exceeds the configured size limit.")
     try:
-        plan = json.loads(raw)
+        plan = json.loads(_strip_json_fence(raw))
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"{source} returned invalid plan JSON.") from exc
     if not isinstance(plan, dict):
@@ -655,7 +738,7 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
     from openai import OpenAI
 
     failures: list[str] = []
-    routes = _fallback_supervisor_routes()
+    routes = _fallback_supervisor_routes(include_lazy=True)
     for index, (route_id, route) in enumerate(routes):
         try:
             client = OpenAI(
@@ -737,7 +820,7 @@ def build_plan(task: str, context_brief: str = "") -> str:
     """Use the ledger-selected supervisor route; Gemini native API is used only when it wins."""
     if QUOTA_LEDGER is None:
         initialize_quota_ledger()
-    ranked = QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else []
+    ranked = _rank_routes_for_task("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else []
     ranked = [state for state in ranked if state.route_id in _preflighted_route_ids()]
     winner = ranked[0] if ranked else None
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -1610,7 +1693,7 @@ def run_fast_path(task: str, control_plane: SupervisorControlPlane) -> str:
     """Execute a tiny single-document task through one healthy tool-calling specialist."""
     if QUOTA_LEDGER is None:
         raise RuntimeError("Fast path requires an initialized quota ledger.")
-    ranked = QUOTA_LEDGER.rank_for_layer(
+    ranked = _rank_routes_for_task(
         "worker_team", work_type="implementation", required_capabilities={"tool_calling", "coding"}
     )
     ranked = [state for state in ranked if state.route_id in _preflighted_route_ids()]
@@ -1791,7 +1874,7 @@ def _fallback_supervisor_routes(*, include_lazy: bool = False):
                 or state.cooldown_until > time.time()
             ):
                 SUPERVISOR_FAILED_PROVIDERS.add(state.provider.casefold())
-        ranked = QUOTA_LEDGER.rank_for_layer(
+        ranked = _rank_routes_for_task(
             "supervisor", work_type="planning", required_capabilities={"tool_calling"}
         )
         available = [
@@ -1804,7 +1887,17 @@ def _fallback_supervisor_routes(*, include_lazy: bool = False):
         if not include_lazy:
             return preflighted
         lazy = [item for item in available if item[0] not in _preflighted_route_ids()]
-        return preflighted + lazy
+        # Preserve complexity-tier order across preflighted and lazy candidates.
+        tier_order = (
+            (2, 1, 3) if CURRENT_TASK_COMPLEXITY == "simple"
+            else (2, 3) if CURRENT_TASK_COMPLEXITY == "medium"
+            else (3,)
+        )
+        return [
+            item for tier in tier_order
+            for pool in (preflighted, lazy)
+            for item in pool if item[1].quality_tier == tier
+        ]
 
     """Return every executable tool route, preferring strong supervisor-fit profiles."""
     routes = available_executable_model_routes(discover=False)
@@ -1924,7 +2017,7 @@ def _rank_specialist_routes(work_type: str, requested_route: str, fallback_ids: 
             ranked.remove(requested_route)
             ranked.insert(0, requested_route)
     if QUOTA_LEDGER is not None:
-        ledger_ranked = QUOTA_LEDGER.rank_for_layer(
+        ledger_ranked = _rank_routes_for_task(
             "worker_team", work_type=work_type, avoid_provider=avoid_provider or LAST_PROVIDER_USED
         )
         ledger_order = [state.route_id for state in ledger_ranked]
@@ -1936,10 +2029,38 @@ def _rank_specialist_routes(work_type: str, requested_route: str, fallback_ids: 
 
 
 def _strip_json_fence(raw: str) -> str:
-    """Remove an optional Markdown JSON code fence before parsing."""
+    """Extract one JSON object from plain output, a Markdown fence, or surrounding prose."""
     value = (raw or "").strip()
-    match = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", value, flags=re.IGNORECASE | re.DOTALL)
-    return match.group(1).strip() if match else value
+    match = re.search(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", value, flags=re.IGNORECASE | re.DOTALL)
+    if match:
+        value = match.group(1).strip()
+    if value.startswith("{") and value.endswith("}"):
+        return value
+    start = value.find("{")
+    if start < 0:
+        return value
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(value)):
+        char = value[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return value[start:index + 1]
+    return value
 
 
 def _openai_json_schema(value):
@@ -2212,7 +2333,7 @@ def generate_gemini_with_retries(
 ) -> Any:
     """Retry the configured primary route before transferring to the healthy supervisor pool."""
     if client is not None and QUOTA_LEDGER is not None:
-        ranked = QUOTA_LEDGER.rank_for_layer(
+        ranked = _rank_routes_for_task(
             "supervisor", work_type="planning", required_capabilities={"tool_calling"}
         )
         ranked = [state for state in ranked if state.route_id in _preflighted_route_ids()]
@@ -2336,7 +2457,7 @@ def _compress_repository_context(context: dict[str, object]) -> str:
     """Layer 2: use the lightest healthy inspection route to compress repository context."""
     if QUOTA_LEDGER is None:
         return json.dumps(context, ensure_ascii=False, default=str)[:12000]
-    ranked = QUOTA_LEDGER.rank_for_layer(
+    ranked = _rank_routes_for_task(
         "support_team", work_type="inspection", required_capabilities={"tool_calling"}
     )
     ranked = [state for state in ranked if state.route_id in _preflighted_route_ids()]
@@ -2406,7 +2527,7 @@ def _support_patch_verification(
     """Layer 2: independently inspect accepted patch context before Layer 1 integrates it."""
     if not changed_files or QUOTA_LEDGER is None:
         return "Layer 2 patch verification skipped: no changed files or quota ledger."
-    ranked = QUOTA_LEDGER.rank_for_layer(
+    ranked = _rank_routes_for_task(
         "support_team", work_type="inspection",
         required_capabilities={"tool_calling"}, avoid_provider=avoid_provider,
     )
@@ -2481,6 +2602,15 @@ def run_gemini_supervisor(
     github: GitHubOperationBroker,
 ) -> str:
     """The best currently available supervisor route runs the tool-gated control loop."""
+    global CURRENT_TASK_COMPLEXITY
+    CURRENT_TASK_COMPLEXITY, complexity_reason = classify_task_complexity(task)
+    ORCHESTRATION_AUDIT.append({
+        "event": "task_complexity_selected",
+        "complexity": CURRENT_TASK_COMPLEXITY,
+        "reason": complexity_reason,
+        "classification": "deterministic; zero model calls",
+    })
+    print(f"TASK COMPLEXITY | {CURRENT_TASK_COMPLEXITY} | {complexity_reason}")
     reset_provider_usage()
     from google import genai
     from google.genai import types
@@ -2531,7 +2661,7 @@ def run_gemini_supervisor(
     )
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
     gemini_preflight = os.environ.get("GEMINI_HELIUM_PREFLIGHT_OK", "").strip().lower()
-    supervisor_ranked = QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else []
+    supervisor_ranked = _rank_routes_for_task("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else []
     supervisor_ranked = [state for state in supervisor_ranked if state.route_id in _preflighted_route_ids()]
     supervisor_winner = supervisor_ranked[0] if supervisor_ranked else None
     gemini_usable = bool(supervisor_winner and supervisor_winner.provider.casefold() == "gemini" and gemini_key) and gemini_preflight not in {"false", "0", "no"}
@@ -2556,7 +2686,7 @@ def run_gemini_supervisor(
     support_brief = _compress_repository_context(initial_context)
     plan = build_plan(task, context_brief=support_brief)
     selected_supervisor = next(
-        (state for state in (QUOTA_LEDGER.rank_for_layer("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else [])
+        (state for state in (_rank_routes_for_task("supervisor", work_type="planning", required_capabilities={"tool_calling"}) if QUOTA_LEDGER else [])
          if state.route_id in _preflighted_route_ids()),
         None,
     )

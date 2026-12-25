@@ -1,0 +1,80 @@
+PHASE 7 — TIER ROUTING, PLANNING FALLBACK, AND MODEL-ID NORMALIZATION
+Repository: tomycumber-dotcom/ai-team
+Base: main
+Working branch: fix/tier-routing-json-fallback-zwsp
+Trigger evidence: run 51834657652 (#57)
+
+SCOPE AND SAFETY
+- No live AI model invocation was made by this repair work.
+- No provider endpoint was probed, pinged, or called.
+- No secret value, GitHub Actions secret, or provider credential was read or changed.
+- No change was made to main; no force-push or merge was performed.
+- The protected files github_app.py, model_classification.py, .github/workflows/guard.yml,
+  and .github/workflows/ai-team-orchestrator.yml were not modified.
+- Tests added for this phase use mocks only.
+
+ROOT CAUSES
+1. Task-complexity tier routing:
+   The quota ledger ranked supervisor routes by descending quality_tier without first
+   classifying task complexity. Consequently, a Tier 3 route could win planning for
+   a bounded task. Support routing preferred lighter tiers, but no explicit task-level
+   policy constrained all three layers. A deterministic classifier and per-layer tier
+   ordering now govern supervisor, support_team, and worker_team selection.
+
+2. Planning fallback after invalid JSON:
+   Planning fallback was limited to the preflighted route pool by default. Lazy healthy
+   routes were not appended for planning, so a single preflighted provider could exhaust
+   the planning attempt even when other healthy configured routes existed. JSON handling
+   also accepted only a whole JSON string or a complete Markdown fence, rejecting a
+   valid object surrounded by prose. Planning now includes lazy routes, continues after
+   route-local invalid-plan failures, prioritizes another provider, and extracts a
+   balanced JSON object while retaining the exact seven-key and field-type validation.
+   Existing authentication/billing classification continues to skip a provider after
+   402/card_required-style failures.
+
+3. Invisible Unicode in configured model names:
+   The *_MODELS parser trimmed ordinary whitespace but retained zero-width and BOM
+   format characters. Those characters therefore became part of the model ID and
+   route_id. The parser now removes U+200B, U+200C, U+200D, and U+FEFF and trims each
+   normalized value before deduplication and route construction.
+
+TASK-COMPLEXITY ROUTING POLICY
+- simple:
+  * support_team: Tier 1 first, then Tier 2; Tier 3 is excluded.
+  * supervisor and worker_team: Tier 2 first, then Tier 1; Tier 3 is deferred until
+    all suitable Tier 1/2 routes fail.
+- medium: Tier 2 first, with Tier 3 as the next escalation tier.
+- complex: Tier 3 routes only.
+- Classification is deterministic and makes zero model calls. The chosen complexity,
+  reason, and Tier 3 deferral/escalation decisions are recorded in routing_history and
+  TASK_STATUS_REPORT.md.
+
+FILES CHANGED
+- scripts/agent/supervisor_orchestrator.py
+  Deterministic complexity classification; shared tier-aware ranking for all three
+  layers; complexity and Tier 3 routing audit entries; lazy planning fallback; balanced
+  JSON object extraction with strict plan-schema validation retained.
+- scripts/agent/config.py
+  Minimal normalization in _split_model_list only; invisible format characters are
+  removed and whitespace trimmed before route IDs are built.
+- scripts/agent/test_phase7_tier_routing.py
+  Mocked unit tests for simple/complex routing, cross-provider invalid-JSON fallback,
+  balanced JSON extraction, and Unicode model-name cleanup.
+- PHASE7_TIER_ROUTING_AND_FALLBACK_REPORT.txt
+  This report.
+
+GIT DIFF --STAT (main...fix/tier-routing-json-fallback-zwsp)
+PHASE7_TIER_ROUTING_AND_FALLBACK_REPORT.txt |  80 insertions (+80/-0)
+scripts/agent/config.py                    |   3 changes (+2/-1)
+scripts/agent/supervisor_orchestrator.py    | 164 changes (+147/-17)
+scripts/agent/test_phase7_tier_routing.py   | 161 insertions (+161/-0)
+4 files changed, 390 insertions(+), 18 deletions(-)
+
+VALIDATION
+- AI Team Validation: PASS — run 51837083548.
+  Compileall passed; all 247 offline unit tests passed.
+- Sensitive File Guard: PASS — run 51837083438.
+  All changed paths passed the sensitive-file guard.
+- Zero live model/API calls: CONFIRMED. Added provider clients are mocked; validation
+  runs compileall and offline unit tests only, with no live model/API execution.
+- Merge status: NOT MERGED. PR #54 remains open for human review.
