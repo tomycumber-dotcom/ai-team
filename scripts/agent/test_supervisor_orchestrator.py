@@ -1042,6 +1042,31 @@ class PhaseTwoQuotaAndLayerRoutingTests(unittest.TestCase):
         winner = ledger.rank_for_layer("support_team", work_type="inspection", required_capabilities={"tool_calling"})[0]
         self.assertEqual(winner.route_id, "light")
 
+    def test_layer2_patch_verification_uses_ranked_support_route(self):
+        routes = {
+            "worker": self._route("Gemini", "coder-model", 3, ("implementation",)),
+            "support-light": self._route("Groq", "light-inspector", 1, ("inspection",)),
+            "support-heavy": self._route("NVIDIA", "heavy-inspector", 3, ("inspection",)),
+        }
+        orchestrator.initialize_quota_ledger(routes)
+        from types import SimpleNamespace
+        response = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="No integration conflicts identified; run offline tests."))],
+            usage=SimpleNamespace(total_tokens=321),
+        )
+        client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=Mock(return_value=response))))
+        with (
+            patch("openai.OpenAI", return_value=client),
+            patch.object(orchestrator, "current_change_diff", return_value="diff --git a/a.py b/a.py"),
+        ):
+            result = orchestrator._support_patch_verification(
+                "worker-1", "worker report", ["a.py"], "a" * 40, avoid_provider="Gemini"
+            )
+        self.assertIn("No integration conflicts", result)
+        self.assertEqual(orchestrator.QUOTA_LEDGER.routes["support-light"].requests_used, 1)
+        self.assertEqual(orchestrator.QUOTA_LEDGER.routes["support-light"].tokens_used, 321)
+        self.assertEqual(orchestrator.TASK_OUTCOMES[-1].provider, "Groq")
+
     def test_layer3_review_prefers_a_different_provider(self):
         routes = {
             "gemini-review": self._route("Gemini", "review-model", 3, ("review",)),
