@@ -61,7 +61,8 @@ class SupervisorControlPlane:
 
     def initialize(self) -> dict[str, Any]:
         """Mint the supervisor's maximum configured App token and verify repository access and the effective App permission scope."""
-        issued = self.github.mint_supervisor_token()
+        target_repository_id = self.github.repository_id(self.repository)
+        issued = self.github.mint_supervisor_token(repository_ids=[target_repository_id])
         self.supervisor_token = issued["token"]
         effective = issued.get("permissions") or {}
         if not effective:
@@ -89,6 +90,8 @@ class SupervisorControlPlane:
         role: str,
         capabilities: set[str],
         ttl_seconds: int = 1800,
+        work_type: str = "implementation",
+        route_id: str | None = None,
     ) -> TaskGrant:
         grant = self.permissions.issue(
             task_id=task_id,
@@ -96,10 +99,15 @@ class SupervisorControlPlane:
             role=role,
             capabilities=capabilities,
             ttl_seconds=ttl_seconds,
+            work_type=work_type,
+            route_id=route_id,
         )
         github_token = None
         try:
-            github_token = self.github.mint_for_capabilities(grant.capabilities)["token"]
+            target_repository_id = self.github.repository_id(self.repository)
+            github_token = self.github.mint_for_capabilities(
+                grant.capabilities, repository_ids=[target_repository_id]
+            )["token"]
         except Exception:
             self.permissions.revoke(grant)
             raise
