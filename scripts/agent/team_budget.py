@@ -23,7 +23,7 @@ class RouteQuotaState:
     model: str
     capabilities: tuple[str, ...] = ()
     task_types: tuple[str, ...] = ()
-    context_window: int = 32_000
+    context_window: int | None = None
     supports_tools: bool = True
     token_budget: int = 60_000
     request_budget: int = 20
@@ -74,6 +74,7 @@ class SubtaskOutcome:
     blocker_or_error: str = ""
     fallback_history: list[str] = field(default_factory=list)
     tokens_used: int = 0
+    file_shas: dict[str, str] = field(default_factory=dict)
 
 
 class ProviderQuotaLedger:
@@ -101,6 +102,8 @@ class ProviderQuotaLedger:
         state.requests_used += 1
         state.tokens_used += max(0, int(tokens_used))
         self.last_provider = state.provider
+        self.last_route_id = state.route_id
+        self.last_model = state.model
         self.provider_calls[state.provider] = self.provider_calls.get(state.provider, 0) + 1
 
         if success:
@@ -143,6 +146,7 @@ class ProviderQuotaLedger:
             over_soft = 1 if max(r.token_ratio, r.request_ratio) >= self.soft_limit_ratio else 0
             avoid_hit = 1 if (avoid_provider and r.provider.casefold() == avoid_provider.casefold()) else 0
             same_as_last = 1 if (self.last_provider and r.provider.casefold() == self.last_provider.casefold()) else 0
+            same_model_other_provider = 0 if (avoid_provider and r.provider.casefold() != avoid_provider.casefold() and self.last_model and r.model.casefold() == self.last_model.casefold()) else 1
             prov_usage = self.provider_calls.get(r.provider, 0)
 
             if layer == "supervisor":
@@ -150,6 +154,7 @@ class ProviderQuotaLedger:
                 return (
                     over_soft,
                     avoid_hit,
+                    same_model_other_provider,
                     -r.quality_tier,
                     -wt_match,
                     -cap_hits,
@@ -164,6 +169,7 @@ class ProviderQuotaLedger:
                 return (
                     over_soft,
                     avoid_hit,
+                    same_model_other_provider,
                     r.quality_tier,  # prefer lighter tier (1 before 3)
                     -r.remaining_tokens,
                     prov_usage,
