@@ -451,3 +451,50 @@ class DynamicModelRegistryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SevenProviderRegistryRegressionTests(unittest.TestCase):
+    def test_all_seven_provider_environment_mappings(self):
+        providers = {
+            "EXPLABS": ("Explabs", "vendor/explabs-coder"),
+            "FREEMODELIN": ("FreeModelIn", "vendor/fmi-coder"),
+            "GEMINI": ("Gemini", "gemini-4-hydrogen"),
+            "GROQ": ("Groq", "llama-70b"),
+            "NVIDIA": ("NVIDIA", "nvidia/nemotron-120b"),
+            "OPENROUTER": ("OpenRouter", "vendor/model:free"),
+            "XKIRO": ("xKiro", "qwen/qwen3-coder-plus"),
+        }
+        env = {}
+        for prefix, (_, model) in providers.items():
+            env[f"{prefix}_API_KEY"] = "offline-test-key"
+            env[f"{prefix}_BASE_URL"] = "https://example.invalid/v1"
+            env[f"{prefix}_MODELS"] = model
+        with patch.dict(os.environ, env, clear=True):
+            routes = configured_model_routes()
+        for prefix, (provider, model) in providers.items():
+            route = routes[f"env:{provider.lower()}:{model}"]
+            self.assertEqual(route.provider, provider)
+            self.assertEqual(route.model, model)
+            self.assertEqual(route.secret_name, f"{prefix}_API_KEY")
+
+    def test_xkiro_models_precedes_legacy_fallback(self):
+        env = {
+            "XKIRO_API_KEY": "offline-test-key",
+            "XKIRO_BASE_URL": "https://example.invalid/v1",
+            "XKIRO_MODELS": "new-model",
+            "XKIRO_QWEN3_CODE_PLUS": "legacy-model",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            routes = configured_model_routes()
+        self.assertIn("env:xkiro:new-model", routes)
+        self.assertNotIn("env:xkiro:legacy-model", routes)
+
+    def test_duplicate_model_ids_are_deduplicated_in_order(self):
+        self.assertEqual(_split_model_list("alpha,beta,alpha;gamma", "MODELS"), ["alpha", "beta", "gamma"])
+
+    def test_non_tool_model_classes_are_excluded(self):
+        for model in ("text-embedding-3", "bge-reranker", "whisper-large", "tts-1", "orpheus-voice", "guard-model", "pii-decider"):
+            with self.subTest(model=model):
+                supports_tools, tags = _model_class(model)
+                self.assertFalse(supports_tools)
+                self.assertTrue(tags)

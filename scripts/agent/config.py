@@ -143,10 +143,6 @@ def _route_from_record(route_id: str, record: dict[str, Any]) -> ModelRoute:
         supports_tools=supports_tools and classified_tools,
         quality_tier=int(record.get("quality_tier", _quality_tier(record["model"]))),
         token_budget=int(record.get("token_budget", 60_000)),
-        request_budget=int(record.get("request_budget", 20)),
-        quality_tier=int(record.get("quality_tier", 2)),
-        token_budget=int(record.get("token_budget", 60_000)),
-        request_budget=int(record.get("request_budget", 20)),
     )
 
 
@@ -223,9 +219,8 @@ def _environment_route_profile(provider: str, model: str) -> tuple[tuple[str, ..
         if "super-vl" in model_key:
             return architect
         return coder
-    # Explicit OpenRouter model lists do not carry verified task-fit metadata.
-    # Keep them tool-callable but do not overstate coding/review capabilities.
-    return (("tool_calling",), ())
+    # General OpenAI-compatible providers receive conservative general-purpose profiles.
+    return planner
 
 
 def _environment_provider_routes() -> dict[str, ModelRoute]:
