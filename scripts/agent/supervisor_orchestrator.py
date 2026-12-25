@@ -100,6 +100,8 @@ def _rank_routes_for_task(
                     "layer": layer, "stage": work_type,
                     "reason": "No healthy suitable Tier 1/2 route remained; Tier 3 fallback permitted.",
                 })
+                selected = deferred_tier3
+                tier_order[3] = 0
             elif deferred_tier3:
                 ORCHESTRATION_AUDIT.append({
                     "event": "tier3_deferred",
