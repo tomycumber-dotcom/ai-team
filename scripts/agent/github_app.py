@@ -97,8 +97,8 @@ class GitHubAppTokenBroker:
         installation_id: str,
         api_base: str = API,
     ) -> None:
-        if not app_id.strip() or not installation_id.strip() or "-----BEGIN " not in private_key or "PRIVATE KEY-----" not in private_key:
-            raise GitHubAppError("Invalid GitHub App credentials: SUPERVISOR_APP_ID, SUPERVISOR_APP_INSTALLATION_ID, and SUPERVISOR_APP_PRIVATE_KEY must all be configured with valid formats.")
+        if not app_id.strip().isdigit() or not installation_id.strip().isdigit() or "-----BEGIN " not in private_key or "PRIVATE KEY-----" not in private_key:
+            raise GitHubAppError("Invalid GitHub App credentials: SUPERVISOR_APP_ID and SUPERVISOR_APP_INSTALLATION_ID must be numeric, and SUPERVISOR_APP_PRIVATE_KEY must contain a PEM private key. Secret values are not displayed.")
         self.app_id = app_id.strip()
         self.private_key = private_key.replace("\\n", "\n")
         self.installation_id = installation_id.strip()
@@ -159,6 +159,8 @@ class GitHubAppTokenBroker:
                 return json.loads(raw) if raw else {}
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:800]
+            if path.startswith("/app/") and exc.code in {401, 404}:
+                raise GitHubAppError("GitHub rejected GitHub App authentication or installation lookup. Verify SUPERVISOR_APP_ID, SUPERVISOR_APP_INSTALLATION_ID, and SUPERVISOR_APP_PRIVATE_KEY, and confirm the installation belongs to this App. Secret values are not displayed.") from exc
             raise GitHubAppError(f"GitHub App API returned HTTP {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
             raise GitHubAppError(f"GitHub App API connection failed: {exc.reason}") from exc
