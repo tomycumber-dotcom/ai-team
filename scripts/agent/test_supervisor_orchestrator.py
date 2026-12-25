@@ -64,7 +64,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 "TASK_TEXT": "Offline initialization regression test",
                 "GITHUB_REPOSITORY": "owner/repo",
                 "SUPERVISOR_BRANCH": "ai-team/test-init",
-                "AGENT_REPORT_PATH": tempfile.mktemp(prefix="ai-team-init-", suffix=".md"),
+                "AGENT_REPORT_PATH": str(Path(tempfile.gettempdir()) / f"ai-team-init-{os.getpid()}-{id(self)}.md"),
             }, clear=True),
             patch("control_plane.GitHubAppTokenBroker.from_environment", return_value=broker),
             patch.object(orchestrator, "run_gemini_supervisor", return_value="offline mocked report"),

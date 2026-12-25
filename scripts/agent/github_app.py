@@ -141,7 +141,7 @@ class GitHubAppTokenBroker:
         if not isinstance(token, str) or not token.strip() or token.count(".") == 2:
             raise GitHubAppError(
                 f"{operation} requires a repository-scoped installation token; "
-                "App JWTs are valid only for GitHub App endpoints."
+                "App JWTs cannot authenticate repository endpoints."
             )
         return token
 
