@@ -1600,16 +1600,46 @@ def normalized_task_fingerprint(task: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
+def _current_blob_sha(path: str) -> str:
+    """Return the current HEAD blob SHA for one normalized repository-relative file."""
+    normalized = str(path).replace("\\\\", "/")
+    if not normalized or normalized.startswith("/") or any(part in {"", ".", ".."} for part in normalized.split("/")):
+        raise ValueError("Resume file path is not normalized.")
+    unresolved = ROOT / normalized
+    if unresolved.is_symlink():
+        raise ValueError("Resume file is a symlink.")
+    target = unresolved.resolve()
+    if not target.is_relative_to(ROOT.resolve()) or not target.is_file():
+        raise ValueError("Resume file is missing or outside the repository.")
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", f"HEAD:{normalized}"],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    value = (result.stdout or "").strip().lower()
+    if result.returncode or not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise ValueError("Resume file is not present in the current Git tree.")
+    return value
+
+
 def parse_resume_status_json(
     raw: str, *, target_repo: str = "", task_fingerprint: str = "", base_sha: str = ""
 ) -> tuple[list[SubtaskOutcome], set[str], str]:
-    """Load completed subtasks only when repository, normalized task, and base SHA match."""
+    """Accept completed subtasks only when every claimed file SHA matches current HEAD."""
     if not str(raw or "").strip():
         return [], set(), "Resume input is empty; running the full task normally."
     try:
+        if len(raw.encode("utf-8")) > 1_000_000:
+            raise ValueError("resume JSON exceeds the 1 MB limit")
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             raise ValueError("resume JSON must be an object")
+        allowed_top = {
+            "overall_status", "target_repo", "branch", "task_fingerprint", "base_sha",
+            "supervisor_route", "draft_pr_url", "subtasks", "quota_snapshot",
+            "provider_usage", "routing_history", "terminal_error", "recommended_next_step",
+        }
+        if set(payload) - allowed_top:
+            raise ValueError("resume JSON contains unknown top-level fields")
         expected = {
             "target_repo": target_repo,
             "task_fingerprint": task_fingerprint,
@@ -1624,45 +1654,73 @@ def parse_resume_status_json(
                 + ", ".join(mismatches) + " mismatch); running full execution."
             )
         rows = payload.get("subtasks")
-        if not isinstance(rows, list):
-            raise ValueError("resume JSON must contain a subtasks array")
-        resumed: list[SubtaskOutcome] = []
+        if not isinstance(rows, list) or len(rows) > 100:
+            raise ValueError("resume JSON must contain at most 100 subtasks")
+        allowed_row = {
+            "subtask_id", "title", "layer", "assigned_route", "provider", "state",
+            "files_changed", "summary", "blocker_or_error", "fallback_history",
+            "tokens_used", "file_shas",
+        }
         ids: set[str] = set()
         for row in rows:
-            if not isinstance(row, dict) or str(row.get("state", "")).upper() != "COMPLETED":
-                continue
-            subtask_id = str(row.get("subtask_id", "")).strip()
-            if not subtask_id or subtask_id in ids:
-                continue
+            if not isinstance(row, dict) or set(row) - allowed_row:
+                raise ValueError("resume subtask contains malformed or unknown fields")
+            subtask_id = row.get("subtask_id")
+            if not isinstance(subtask_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", subtask_id):
+                raise ValueError("resume subtask identifier is malformed")
+            if subtask_id in ids:
+                raise ValueError("resume JSON contains duplicate subtask identifiers")
             ids.add(subtask_id)
+            state = row.get("state")
+            if not isinstance(state, str) or state.upper() not in {"COMPLETED", "PARTIAL", "BLOCKED", "FAILED", "PENDING"}:
+                raise ValueError("resume subtask state is malformed")
+        resumed: list[SubtaskOutcome] = []
+        for row in rows:
+            if row["state"].upper() != "COMPLETED":
+                continue
             raw_files = row.get("files_changed", [])
-            raw_fallbacks = row.get("fallback_history", [])
             raw_shas = row.get("file_shas", {})
-            raw_layer = row.get("layer", "worker_team")
-            layer = raw_layer if raw_layer in {"supervisor", "support_team", "worker_team"} else "worker_team"
+            if (not isinstance(raw_files, list) or len(raw_files) > 200
+                    or not all(isinstance(path, str) and path.strip() for path in raw_files)
+                    or len(set(raw_files)) != len(raw_files)
+                    or not isinstance(raw_shas, dict)
+                    or set(raw_shas) != set(raw_files)
+                    or any(not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha) for sha in raw_shas.values())):
+                raise ValueError("completed resume subtask has malformed file paths or SHA metadata")
+            for path, expected_sha in raw_shas.items():
+                if _current_blob_sha(path) != expected_sha.lower():
+                    raise ValueError("completed resume subtask file SHA does not match current repository tree")
+            raw_fallbacks = row.get("fallback_history", [])
+            if not isinstance(raw_fallbacks, list) or not all(isinstance(item, str) for item in raw_fallbacks):
+                raise ValueError("resume fallback history is malformed")
+            tokens_used = row.get("tokens_used", 0)
+            if not isinstance(tokens_used, int) or isinstance(tokens_used, bool) or tokens_used < 0:
+                raise ValueError("resume token usage is malformed")
+            layer = row.get("layer", "worker_team")
+            if layer not in {"supervisor", "support_team", "worker_team"}:
+                raise ValueError("resume layer is malformed")
             resumed.append(SubtaskOutcome(
-                subtask_id=subtask_id,
-                title=str(row.get("title", subtask_id)),
+                subtask_id=row["subtask_id"],
+                title=str(row.get("title", row["subtask_id"])),
                 layer=layer,
                 assigned_route=str(row.get("assigned_route", "resumed")),
                 provider=str(row.get("provider", "previous run")),
                 state="COMPLETED",
-                files_changed=[str(x) for x in raw_files if isinstance(x, str)] if isinstance(raw_files, list) else [],
+                files_changed=list(raw_files),
                 summary=(str(row.get("summary", "")) + " COMPLETED (resumed) from prior run").strip(),
                 blocker_or_error="",
-                fallback_history=[str(x) for x in raw_fallbacks if isinstance(x, str)] if isinstance(raw_fallbacks, list) else [],
-                tokens_used=max(0, int(row.get("tokens_used", 0) or 0)),
-                file_shas={str(k): str(v) for k, v in raw_shas.items()} if isinstance(raw_shas, dict) else {},
+                fallback_history=list(raw_fallbacks),
+                tokens_used=tokens_used,
+                file_shas={str(key): str(value).lower() for key, value in raw_shas.items()},
             ))
         remaining = [
-            f"{str(row.get('subtask_id', 'unnamed'))}:{str(row.get('state', 'PENDING')).upper()}"
-            for row in rows if isinstance(row, dict)
-            and str(row.get("state", "PENDING")).upper() in {"PARTIAL", "BLOCKED", "FAILED", "PENDING"}
+            f"{row['subtask_id']}:{row['state'].upper()}"
+            for row in rows if row["state"].upper() != "COMPLETED"
         ]
         suffix = " Remaining: " + ", ".join(remaining) if remaining else " No incomplete subtasks were listed."
-        return resumed, ids, f"Resume loaded: {len(ids)} completed subtask(s) will be carried forward.{suffix}"
-    except (ValueError, TypeError, json.JSONDecodeError) as exc:
-        return [], set(), f"WARNING: malformed resume_status_json ignored; full execution will run ({exc})."
+        return resumed, {item.subtask_id for item in resumed}, f"Resume loaded: {len(resumed)} completed subtask(s) verified against current file SHAs.{suffix}"
+    except (ValueError, TypeError, json.JSONDecodeError, OSError) as exc:
+        return [], set(), f"WARNING: malformed or unverified resume_status_json ignored; full execution will run ({type(exc).__name__})."
 
 
 def normalize_file_scope(files: object) -> set[str]:
