@@ -22,11 +22,11 @@ from github_app import GitHubAppTokenBroker, SUPERVISOR_APP_PERMISSIONS
 class SupervisorAuthorityTests(unittest.TestCase):
     def test_orchestrator_initialization_uses_scoped_installation_token_for_repo_get(self):
         app_jwt = "header.payload.signature"
-        installation_token = "ghs_repository_scoped_token"
+        installation_token = "ghs_repository_scoped_token"  # TEST_FIXTURE: dummy GitHub token only
         minimal_permissions = {"contents": "write", "metadata": "read"}
         broker = GitHubAppTokenBroker(
             app_id="123456",
-            private_key="-----BEGIN PRIVATE KEY-----\\nexample\\n-----END PRIVATE KEY-----",
+            private_key="-----BEGIN PRIVATE KEY-----\\nexample\\n-----END PRIVATE KEY-----",  # TEST_FIXTURE: dummy PEM key only
             installation_id="987654",
         )
         requests = []
