@@ -33,6 +33,16 @@ class TestingSpecialistVerdictTests(unittest.TestCase):
             supervisor.specialist_attempt_report_gate("testing", report, "c" * 40)[0]
         )
 
+    def test_testing_verdict_and_sha_must_be_the_final_two_lines(self):
+        sha = "d" * 40
+        report = (
+            "- python_tests: passed (mocked offline check)\\n"
+            f"TEST_VERDICT: PASS\\nTESTED_SHA: {sha}\\nextra text after verdict"
+        )
+        ok, reason = supervisor.specialist_attempt_report_gate("testing", report, sha)
+        self.assertFalse(ok)
+        self.assertIn("at the end", reason)
+
     def test_testing_specialist_must_have_successful_run_check_audit(self):
         with self.assertRaisesRegex(RuntimeError, "did not execute a successful run_check"):
             run_agent.require_successful_testing_check([])
