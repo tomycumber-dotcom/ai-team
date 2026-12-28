@@ -40,18 +40,19 @@ C. Tier 3 routing-history deduplication
 
 3. FILES CHANGED AND git diff --stat
 ------------------------------------
-PHASE12_FINAL_POLISH_REPORT.txt              |  62 ++++++++++++++++++++++++++++++++
+PHASE12_FINAL_POLISH_REPORT.txt              |  69 +++++++++++++++++++++++++++++++++++++++++
 scripts/agent/run_agent.py                   |  32 ++++++++++++++-----
-scripts/agent/supervisor_orchestrator.py      |  47 +++++++++++++++++++++++---
-scripts/agent/test_phase12_final_polish.py    |  67 ++++++++++++++++++++++++++++++++++++++++
-4 files changed, 208 insertions(+), 13 deletions(-)
+scripts/agent/supervisor_orchestrator.py      |  55 ++++++++++++++++++++++++++++++--------------
+scripts/agent/test_phase12_final_polish.py    |  77 ++++++++++++++++++++++++++++++++++++++++++++++
+scripts/agent/test_supervisor_orchestrator.py |   1 +-
+5 files changed, 234 insertions(+), 20 deletions(-)
 
 4. VALIDATION
 -------------
-AI Team Validation: SUCCESS — PR run #859 (run ID 52378231064).
+AI Team Validation: SUCCESS — PR run #867 (run ID 52378536139).
 - Python modules compiled successfully.
-- Offline unit tests: 278 passed, 0 failed (0.323 seconds).
-Sensitive File Guard: SUCCESS — PR run #585 (run ID 52378230228).
+- Offline unit tests: 279 passed, 0 failed (0.399 seconds).
+Sensitive File Guard: SUCCESS — PR run #589 (run ID 52378535968).
 - Changed paths and contents passed the guard.
 The ai-team-orchestrator.yml workflow was not dispatched or run.
 
