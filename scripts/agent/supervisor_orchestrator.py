@@ -2731,7 +2731,7 @@ def _support_patch_verification(
         provider="unknown",
         state="PARTIAL",
         files_changed=list(changed_files),
-        file_shas={path: _current_blob_sha(path) for path in changed_files},
+        file_shas=_record_file_shas(changed_files),
         blocker_or_error="No support route completed patch verification: " + " | ".join(failures),
     ))
     return "Layer 2 patch verification unavailable: " + " | ".join(failures)
