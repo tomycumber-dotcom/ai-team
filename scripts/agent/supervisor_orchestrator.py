@@ -419,6 +419,18 @@ def sanitize_public_text(value: object) -> str:
     return message
 
 
+def sanitize_public_report(value: object, task_text: str = "") -> str:
+    """Withhold raw prompt text, then redact secrets and private identifiers."""
+    message = str(value)
+    if task_text:
+        message = message.replace(
+            "## Human task\\n\\n" + task_text + "\\n\\n",
+            "## Human task\\n\\n[Task text withheld from public report.]\\n\\n",
+            1,
+        )
+    return sanitize_public_text(message)
+
+
 def required_env(name: str) -> str:
     value = os.environ.get(name, "").strip()
     if not value:
@@ -1528,7 +1540,7 @@ def run_delegated_specialist(
             provider=selected_route.provider,
             state="COMPLETED" if quality_accepted else "PARTIAL",
             files_changed=repository_changed_files(),
-            file_shas={path: _current_blob_sha(path) for path in repository_changed_files()},
+            file_shas=_record_file_shas(repository_changed_files()),
             summary=quality_reason,
             blocker_or_error="" if quality_accepted else quality_reason,
             fallback_history=list(route_failures),
@@ -1619,6 +1631,17 @@ def _current_blob_sha(path: str) -> str:
     if result.returncode or not re.fullmatch(r"[0-9a-f]{40}", value):
         raise ValueError("Resume file is not present in the current Git tree.")
     return value
+
+
+def _record_file_shas(paths: list[str]) -> dict[str, str]:
+    """Record hashes for files present in the current tree; incomplete maps cannot resume."""
+    result: dict[str, str] = {}
+    for path in paths:
+        try:
+            result[path] = _current_blob_sha(path)
+        except (OSError, ValueError):
+            continue
+    return result
 
 
 def parse_resume_status_json(
@@ -2687,7 +2710,7 @@ def _support_patch_verification(
                 provider=route.provider,
                 state="COMPLETED" if verification else "PARTIAL",
                 files_changed=list(changed_files),
-                file_shas={path: _current_blob_sha(path) for path in changed_files},
+                file_shas=_record_file_shas(changed_files),
                 summary=verification[:5000],
                 blocker_or_error="" if verification else "Support route returned an empty verification brief.",
             ))
@@ -3180,7 +3203,7 @@ def _main_impl() -> int:
             task,
             report,
         )
-        full_report = sanitize_public_text(full_report)
+        full_report = sanitize_public_report(full_report, task)
         report_path.write_text(full_report, encoding="utf-8")
         summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
         if summary_path:
