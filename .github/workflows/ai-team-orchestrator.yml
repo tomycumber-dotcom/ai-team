@@ -375,4 +375,4 @@ jobs:
             ${{ runner.temp }}/TASK_STATUS_REPORT.md
             ${{ runner.temp }}/task_status.json
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
