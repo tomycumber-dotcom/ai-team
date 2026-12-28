@@ -623,6 +623,8 @@ def save_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger) ->
                 "json_errors": route.json_errors,
                 "avg_latency_ms": route.avg_latency_ms,
                 "avg_tokens": route.avg_tokens,
+                "tokens_run": route.tokens_run,
+                "requests_run": route.requests_run,
                 "tokens_day": route.tokens_day,
                 "requests_day": route.requests_day,
                 "usage_day_utc": route.usage_day_utc,
