@@ -57,12 +57,22 @@ For simple supervisor control-loop tasks, stale conversational context is
 compacted while retaining the latest tool exchange. The output-token ceiling is
 reduced for this path only; tool declarations and tool behavior are unchanged.
 
-2. FILES CHANGED
-----------------
-- scripts/agent/supervisor_orchestrator.py
-- scripts/agent/team_budget.py
-- scripts/agent/test_phase11_quota_and_speed.py
-- PHASE11_SPEED_AND_QUOTA_TRACKING_REPORT.txt
+F. Smart Resume test fixture synchronization
+Changing team_budget.py necessarily changes its Git blob SHA. The existing
+Phase 5 Smart Resume test intentionally pins the exact tracked-file SHA, so its
+fixture was refreshed to the new team_budget.py blob SHA. No Smart Resume
+production logic or acceptance criteria were changed.
+
+2. FILES CHANGED AND git diff --stat
+------------------------------------
+PHASE11_SPEED_AND_QUOTA_TRACKING_REPORT.txt       |  91 +++++++++++++++++++++++++++++
+scripts/agent/supervisor_orchestrator.py          |  72 +++++++++++++++++++------
+scripts/agent/team_budget.py                      | 125 ++++++++++++++++++++++++++++++++++++++---
+scripts/agent/test_phase11_quota_and_speed.py     | 173 +++++++++++++++++++++++++++++++++++++++++++++++++++
+scripts/agent/test_phase5_v2.py                   |   2 +-
+5 files changed, 456 insertions(+), 32 deletions(-)
+
+Only these five files are changed relative to main.
 
 The only intended production changes are in the two existing agent modules.
 Tests are mocked/offline; no live model or provider calls are made by the tests.
