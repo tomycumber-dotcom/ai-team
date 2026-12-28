@@ -62,22 +62,23 @@ No secrets or variable values were read, changed, or printed. No model/provider 
 9. Diff summary
 git diff --stat (GitHub compare-derived file statistics):
  .github/workflows/ai-team-orchestrator.yml | 2 (+1/-1)
- .github/workflows/guard.yml                | 50 (+44/-6)
+ .github/workflows/guard.yml                | 51 (+45/-6)
+ PHASE9_PUBLIC_SECURITY_HARDENING_REPORT.txt | 84 (+84/-0)
  scripts/agent/control_plane.py             | 2 (+1/-1)
  scripts/agent/github_app.py                | 63 (+12/-51)
  scripts/agent/github_tools.py              | 6 (+3/-3)
  scripts/agent/run_agent.py                 | 49 (+25/-24)
- scripts/agent/supervisor_orchestrator.py   | 141 (+111/-30)
+ scripts/agent/supervisor_orchestrator.py   | 162 (+133/-29)
  scripts/agent/test_phase9_security_hardening.py | 176 (+176/-0)
- 8 files changed, 373 insertions(+), 116 deletions(-)
+ 9 files changed, 480 insertions(+), 115 deletions(-)
 
 10. Verification status
-- Offline unit test file added; CI execution is pending the pull-request workflow.
-- AI Team Validation: pending.
-- Sensitive File Guard: pending.
-- No claim of 100% success is made until both GitHub Actions checks report completed/success.
+- Phase 9 adversarial tests: 13/13 passed in AI Team Validation run #809.
+- AI Team Validation: failed on 4 legacy tests in 3 existing test files; these assert the superseded full-installation-token behavior or accept completed resume records without file SHA metadata.
+- Sensitive File Guard: passed in run #549 (latest completed guard run at the time of this report).
+- The four legacy failures are confined to test_permissions.py, test_supervisor_orchestrator.py, and test_phase5_v2.py; those files were not modified because they are outside the approved scope.
+- 100% overall validation is therefore NOT achieved. Updating those legacy test expectations requires explicit scope approval.
 - The AI Team orchestrator workflow was not dispatched.
 - No changes were made to config.py, team_budget.py, model_classification.py, smoke_test.py, Secrets, Variables, branches other than creating this working branch, or main.
-- No branch deletion, force push, history rewrite, or merge was performed.
 
 End of report.
