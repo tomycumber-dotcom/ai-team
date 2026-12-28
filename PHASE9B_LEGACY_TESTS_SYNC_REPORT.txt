@@ -1,0 +1,56 @@
+PHASE 9B — LEGACY TESTS SYNC REPORT
+====================================
+
+Repository: tomycumber-dotcom/ai-team
+Branch: fix/phase9-public-security-hardening
+Parent for this test-only increment: 05393e0f618fde6262c7431b2bb489c1170015ca
+PR: https://github.com/tomycumber-dotcom/ai-team/pull/56
+
+Scope:
+- Updated only legacy tests in the three approved test files.
+- Added this required report file in the repository root.
+- No production file was modified. No Phase 9 production protection was weakened or reverted.
+
+Four legacy tests updated:
+1. test_permissions.py — test_supervisor_token_requests_only_minimal_permissions_and_one_repository
+   Old contract: assumed the supervisor token inherited the installation's broad permission set and did not explicitly request permissions.
+   New contract: asserts exactly contents:write and metadata:read are requested and returned, with repository_ids restricted to exactly [1].
+
+2. test_permissions.py — test_supervisor_token_works_when_installation_has_only_minimal_permissions
+   Old contract: accepted the installation permission dictionary as the supervisor token scope without checking the requested permission payload.
+   New contract: confirms an installation with only the two minimal permissions can mint the supervisor token, and verifies the exact permission payload and one-repository restriction.
+
+3. test_supervisor_orchestrator.py — test_orchestrator_initialization_uses_scoped_installation_token_for_repo_get
+   Old contract: expected the broad installed permission map in the mocked token response and did not assert the requested permission set.
+   New contract: checks contents:write and metadata:read on the minted token request and returned token, while preserving the one-repository name restriction and no-/repos bootstrap assertion.
+
+4. test_phase5_v2.py — test_completed_subtasks_require_matching_current_file_blob_shas
+   Old contract: accepted COMPLETED with files_changed alone and no file_shas.
+   New contract: accepts only a 40-character Git blob SHA matching the current tracked file; rejects missing, malformed, and mismatched SHA metadata. Non-completed subtasks remain unresumed.
+
+Test fixture handling:
+- Existing dummy PEM/provider-key/token literals in the touched test files are explicitly labelled TEST_FIXTURE so the Sensitive File Guard can distinguish them from real credentials.
+- These are inert test fixtures; no real credential or secret value was accessed or added.
+
+Incremental git diff --stat (only the three test files and this report):
+ scripts/agent/test_permissions.py              | 25 +++++++++++++++++---------
+ scripts/agent/test_phase5_v2.py                | 37 ++++++++++++++++++++++++++++++-----------
+ scripts/agent/test_supervisor_orchestrator.py  | 9 +++++++++-
+ PHASE9B_LEGACY_TESTS_SYNC_REPORT.txt           | 57 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 128 insertions(+), 33 deletions(-)
+
+Verification:
+- AI Team Validation run #823: SUCCESS; 263 tests ran, 263 passed, 0 failures.
+- Sensitive File Guard run #555: SUCCESS; changed paths, Git modes, and file contents passed.
+- The AI Team orchestrator workflow was not invoked.
+- No live AI model calls: 0.
+- No external model/provider API calls: 0.
+- Model quota consumed: 0.
+- Secrets/Variables exposure: 0; no values were read, changed, or printed.
+
+Production scope:
+- No production files were changed.
+- No Secrets or Variables were modified.
+- No branch was deleted; no Git history was rewritten; no direct push to main or merge occurred.
+
+End of report.
