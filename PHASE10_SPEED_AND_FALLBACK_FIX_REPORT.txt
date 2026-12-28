@@ -42,11 +42,11 @@ Inspected scripts/agent/team_budget.py::compact_pull_request_body and its workfl
 4. FILES CHANGED AND git diff --stat
 ------------------------------------
 .github/workflows/ai-team-orchestrator.yml       |   1 +
-PHASE10_SPEED_AND_FALLBACK_FIX_REPORT.txt        |  63 +++++++++++++++++++++++++
+PHASE10_SPEED_AND_FALLBACK_FIX_REPORT.txt        |  66 ++++++++++++++++++++++++++++
 scripts/agent/github_app.py                      |   8 ++++++++
 scripts/agent/supervisor_orchestrator.py         | 150 +++++++++++++++++++++++++++++++++++++++++++----------------
 scripts/agent/test_phase10_speed_fallback.py     | 140 ++++++++++++++++++++++++++++++++++++++++++++++
-5 files changed, 314 insertions(+), 48 deletions(-)
+5 files changed, 317 insertions(+), 48 deletions(-)
 
 Only these five files are changed relative to main.
 
