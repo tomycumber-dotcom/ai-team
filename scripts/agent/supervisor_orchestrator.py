@@ -3154,7 +3154,7 @@ def build_success_report(
         f"- Repository: {repository}\n"
         f"- Branch: {branch}\n"
         "- Merge: Not performed\n\n"
-        "## Human task\n\n[Task text withheld from public report.]\n\n"
+        "## Human task\\n\\n" + task + "\\n\\n"
         "## Active supervisor report\n\n" + report + "\n\n"
         "## Machine-recorded execution audit\n\n"
         + "\n".join(
