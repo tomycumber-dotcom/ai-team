@@ -333,6 +333,17 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         "supervisor_route": report.supervisor_route, "draft_pr_url": report.draft_pr_url,
         "subtasks": [item.__dict__ for item in report.subtasks],
         "quota_snapshot": ledger.supervisor_brief(),
+        "quota_usage": {
+            row["route_id"]: {
+                "run": row["usage"]["run"],
+                "daily": row["usage"]["daily"],
+                "monthly": row["usage"]["monthly"],
+                "status": row["status"],
+                "last_error": row["last_error"],
+                "last_updated_utc": row["last_updated_utc"],
+            }
+            for row in ledger.supervisor_brief()
+        },
         "provider_usage": provider_usage_snapshot(),
         "routing_history": ORCHESTRATION_AUDIT,
         "terminal_error": RUN_TERMINAL_ERROR or None,
@@ -2611,6 +2622,11 @@ def generate_gemini_with_retries(
                 FAILED_SUPERVISOR_ROUTE_IDS.add(gemini_route_id)
             if is_provider_auth_or_billing_error(exc):
                 SUPERVISOR_FAILED_PROVIDERS.add("gemini")
+                break
+            if is_tpm_limit_error(exc):
+                SUPERVISOR_FAILED_PROVIDERS.add("gemini")
+                if stage == "supervisor control loop" and gemini_route_id:
+                    FAILED_SUPERVISOR_ROUTE_IDS.add(gemini_route_id)
                 break
             if not is_transient_provider_error(exc):
                 try:
