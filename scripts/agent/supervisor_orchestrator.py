@@ -2262,6 +2262,7 @@ def _fallback_messages(contents):
 
 def _generate_with_openai_fallback(contents, config, stage, acceptance_context=None):
     """Rotate through every healthy tool-capable route for any supervisor stage."""
+    global ACTIVE_SUPERVISOR_ROUTE_ID
     from types import SimpleNamespace
     from openai import OpenAI
     from google.genai import types
