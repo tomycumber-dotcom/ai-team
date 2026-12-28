@@ -154,10 +154,10 @@ class ModelPathBoundaryTests(unittest.TestCase):
 class PublicOutputSanitizerTests(unittest.TestCase):
     def test_redacts_tokens_private_urls_and_emails(self):
         source = (
-            "token=ghp_abcdefghijklmnopqrstuvwxyz123456 "
+            "token=ghp_abcdefghijklmnopqrstuvwxyz123456 "  # TEST_FIXTURE: dummy token pattern only
             "contact=person@example.com "
             "url=http://127.0.0.1:8080/internal "
-            "key=AIza0123456789abcdefghijklmnopqrstuvwxyzABCDE"
+            "key=AIza0123456789abcdefghijklmnopqrstuvwxyzABCDE"  # TEST_FIXTURE: dummy API-key pattern only
         )
         result = supervisor.sanitize_public_text(source)
         self.assertNotIn("ghp_abcdefghijklmnopqrstuvwxyz123456", result)
