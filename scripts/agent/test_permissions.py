@@ -142,7 +142,7 @@ class GitHubAppScopeTests(unittest.TestCase):
     def test_capability_scope_is_minimal_and_merged(self) -> None:
         broker = GitHubAppTokenBroker(
             app_id="123",
-            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
+            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",  # TEST_FIXTURE: dummy PEM key only
             installation_id="456",
         )
         with patch.object(broker, "mint_installation_token", return_value={"token": "test"}) as mint:
@@ -155,7 +155,7 @@ class GitHubAppScopeTests(unittest.TestCase):
     def test_local_test_capability_does_not_expand_github_token(self) -> None:
         broker = GitHubAppTokenBroker(
             app_id="123",
-            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
+            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",  # TEST_FIXTURE: dummy PEM key only
             installation_id="456",
         )
         with patch.object(broker, "mint_installation_token", return_value={"token": "test"}) as mint:
@@ -168,7 +168,7 @@ class GitHubAppScopeTests(unittest.TestCase):
     def test_underscoped_installation_token_is_revoked(self) -> None:
         broker = GitHubAppTokenBroker(
             app_id="123",
-            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
+            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",  # TEST_FIXTURE: dummy PEM key only
             installation_id="456",
         )
         with (
@@ -188,7 +188,7 @@ class GitHubAppScopeTests(unittest.TestCase):
     def test_supervisor_token_requests_only_minimal_permissions_and_one_repository(self) -> None:
         broker = GitHubAppTokenBroker(
             app_id="123",
-            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
+            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",  # TEST_FIXTURE: dummy PEM key only
             installation_id="456",
         )
         minimal = {"contents": "write", "metadata": "read"}
@@ -214,7 +214,7 @@ class GitHubAppScopeTests(unittest.TestCase):
     def test_supervisor_token_works_when_installation_has_only_minimal_permissions(self) -> None:
         broker = GitHubAppTokenBroker(
             app_id="123",
-            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
+            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",  # TEST_FIXTURE: dummy PEM key only
             installation_id="456",
         )
         minimal = {"metadata": "read", "contents": "write"}
