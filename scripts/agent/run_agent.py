@@ -55,6 +55,26 @@ CHECK_COMMANDS = {
     "typecheck": ("tsc", "--noEmit"),
     "test": ("vitest", "run"),
 }
+
+SUBPROCESS_ENV_EXACT = frozenset({
+    "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "CI", "NO_COLOR",
+    "TERM", "USER", "LOGNAME", "SHELL", "VIRTUAL_ENV", "XDG_CACHE_HOME",
+    "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE",
+})
+
+
+def _subprocess_environment(overrides: dict[str, str] | None = None) -> dict[str, str]:
+    """Build a positive allowlist; unknown parent variables never reach child processes."""
+    result = {
+        key: value for key, value in os.environ.items()
+        if key in SUBPROCESS_ENV_EXACT or key.startswith(("PYTHON", "LC_"))
+    }
+    if overrides:
+        result.update({
+            str(key): str(value) for key, value in overrides.items()
+            if str(key) in SUBPROCESS_ENV_EXACT or str(key).startswith(("PYTHON", "LC_"))
+        })
+    return result
 USAGE: list[dict[str, Any]] = []
 ACTIVE_ROUTES: dict[str, ModelRoute] = {}
 READ_ONLY_TASK = False
@@ -414,12 +434,7 @@ def prepare_project_dependencies() -> dict[str, Any]:
         if lock_file.exists()
         else ["npm", "install", "--package-lock=false", "--ignore-scripts", "--no-audit", "--no-fund"]
     )
-    safe_env = {
-        key: value for key, value in os.environ.items()
-        if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "SIGNING_KEY"))
-        and key.upper() not in {"GH_TOKEN", "GITHUB_TOKEN"}
-    }
-    safe_env.update({"CI": "true", "NO_COLOR": "1"})
+    safe_env = _subprocess_environment({"CI": "true", "NO_COLOR": "1"})
     result = subprocess.run(
         command, cwd=ROOT, env=safe_env, text=True,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300, check=False,
@@ -436,12 +451,7 @@ def run_check(name: str) -> dict[str, Any]:
         directories = [name for name in (".github/scripts", "scripts/agent") if (ROOT / name).is_dir()]
         if not directories:
             return {"check": name, "status": "skipped", "reason": "No supported Python test directory exists."}
-        safe_env = {
-            key: value for key, value in os.environ.items()
-            if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "SIGNING_KEY"))
-            and key.upper() not in {"GH_TOKEN", "GITHUB_TOKEN"}
-        }
-        safe_env.update({"CI": "true", "NO_COLOR": "1"})
+        safe_env = _subprocess_environment({"CI": "true", "NO_COLOR": "1"})
         outputs = []
         for directory in directories:
             try:
@@ -471,12 +481,7 @@ def run_check(name: str) -> dict[str, Any]:
             "reason": f"Local check executable is not installed: {executable}.",
         }
 
-    safe_env = {
-        key: value for key, value in os.environ.items()
-        if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "SIGNING_KEY"))
-        and key.upper() not in {"GH_TOKEN", "GITHUB_TOKEN"}
-    }
-    safe_env.update({"CI": "true", "NO_COLOR": "1"})
+    safe_env = _subprocess_environment({"CI": "true", "NO_COLOR": "1"})
     command = [str(binary), *arguments]
     try:
         result = subprocess.run(
@@ -782,11 +787,7 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
 
 
 def git_output(*args: str) -> str:
-    safe_env = {
-        key: value for key, value in os.environ.items()
-        if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY", "SIGNING_KEY"))
-        and key.upper() not in {"GH_TOKEN", "GITHUB_TOKEN"}
-    }
+    safe_env = _subprocess_environment()
     result = subprocess.run(
         ["git", "-c", "core.hooksPath=/dev/null", *args],
         cwd=ROOT,
@@ -828,7 +829,7 @@ def changed_files() -> list[str]:
             pass
     status = subprocess.run(
         ["git", "status", "--porcelain", "--untracked-files=all"],
-        cwd=ROOT, capture_output=True, text=True, check=True,
+        cwd=ROOT, env=_subprocess_environment(), capture_output=True, text=True, check=True,
     )
     paths.update(_parse_porcelain_changed_files(status.stdout))
     return sorted(paths)
