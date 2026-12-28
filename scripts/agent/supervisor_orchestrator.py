@@ -97,6 +97,26 @@ def _append_routing_event_once(event: dict[str, object]) -> bool:
     return True
 
 
+def _filter_provider_daily_quota_routes(route_ids, route_catalog=None):
+    """Remove every route belonging to a provider whose UTC daily circuit is open."""
+    if QUOTA_LEDGER is None:
+        return list(route_ids)
+    catalog = route_catalog or QUOTA_ROUTE_CATALOG
+    eligible = []
+    for route_id in route_ids:
+        route = catalog.get(route_id)
+        if route is None or not QUOTA_LEDGER.is_provider_daily_exhausted(route.provider):
+            eligible.append(route_id)
+        else:
+            _append_routing_event_once({
+                "event": "provider_daily_quota_route_skipped",
+                "provider": route.provider,
+                "route_id": route_id,
+                "reason": "provider-wide daily quota circuit is open for the current UTC date",
+            })
+    return eligible
+
+
 def _rank_routes_for_task(
     layer: str, *, work_type: str = "planning",
     required_capabilities=None, avoid_provider: str | None = None,
@@ -230,6 +250,21 @@ def _record_route_result(route_id: str, *, success: bool, error=None, tokens_use
         latency_ms=latency_ms,
         json_error=bool(error is not None and ("json" in message.casefold() or "decode" in message.casefold())),
     )
+    if daily and route_id in QUOTA_LEDGER.routes:
+        provider = QUOTA_LEDGER.routes[route_id].provider
+        try:
+            save_provider_health_cache(
+                Path(os.environ.get("AI_TEAM_CACHE_DIR", "/tmp/ai-team-cache")) / "provider_health_cache.json",
+                QUOTA_LEDGER,
+            )
+        except (OSError, ValueError, TypeError):
+            pass
+        ORCHESTRATION_AUDIT.append({
+            "event": "provider_daily_quota_circuit_open",
+            "provider": provider,
+            "utc_date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            "trigger_route": route_id,
+        })
     if permanent_code:
         ORCHESTRATION_AUDIT.append({
             "event": "model_route_permanently_quarantined",
@@ -531,9 +566,10 @@ def is_daily_quota_error(error: Exception) -> bool:
     """Daily quota exhaustion cannot recover within the short retry window."""
     message = str(error).upper()
     return any(marker in message for marker in (
-        "DAILY QUOTA", "PER-DAY QUOTA", "PER DAY QUOTA",
+        "DAILY QUOTA", "DAILY QUOTA EXCEEDED", "PER-DAY QUOTA", "PER DAY QUOTA",
         "REQUESTS PER DAY", "REQUESTS/DAY", "DAILY REQUEST LIMIT",
-        "FREE_TIER_DAILY", "PER DAY LIMIT",
+        "FREE_TIER_DAILY", "PER DAY LIMIT", "FREE_TOKEN_QUOTA_EXCEEDED",
+        "REACHED TODAY'S FREE-MODEL TOKEN QUOTA", "INSUFFICIENT_QUOTA",
     ))
 
 
@@ -1369,9 +1405,10 @@ def run_delegated_specialist(
             work_type, route, fallback_ids, available_routes,
             avoid_provider=(available_routes[route].provider if route in available_routes else LAST_PROVIDER_USED),
         )
+    candidate_ids = _filter_provider_daily_quota_routes(candidate_ids, available_routes)
     if not candidate_ids:
         raise PermissionError(
-            f"No currently executable tool-calling route can accept the delegated {work_type} task."
+            f"No currently executable tool-calling route can accept the delegated {work_type} task; provider daily quota circuits may be open."
         )
     if route != candidate_ids[0]:
         ORCHESTRATION_AUDIT.append({
