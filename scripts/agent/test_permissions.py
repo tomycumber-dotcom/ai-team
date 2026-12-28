@@ -185,46 +185,31 @@ class GitHubAppScopeTests(unittest.TestCase):
                 broker.mint_installation_token({"contents": "write", "metadata": "read"}, repository_ids=[1])
         revoke.assert_called_once_with("under-scoped-token")
 
-    def test_supervisor_token_uses_installed_permissions_without_re_requesting_them(self) -> None:
-        from github_app import SUPERVISOR_APP_PERMISSIONS
+    def test_supervisor_token_requests_only_minimal_permissions_and_one_repository(self) -> None:
         broker = GitHubAppTokenBroker(
             app_id="123",
             private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
             installation_id="456",
         )
-        with (
-            patch.object(broker, "installed_permissions", return_value=dict(SUPERVISOR_APP_PERMISSIONS)),
-            patch.object(broker, "_app_jwt", return_value="app-jwt"),
-            patch.object(broker, "_request", return_value={
-                "token": "root",
-                "permissions": dict(SUPERVISOR_APP_PERMISSIONS),
-                "repositories": [{"id": 1, "name": "repo"}],
-            }) as request,
-        ):
-            result = broker.mint_supervisor_token(repository_ids=[1])
-        self.assertEqual(result["token"], "root")
-        self.assertEqual(request.call_args.args, ("POST", "/app/installations/456/access_tokens", "app-jwt", {"repository_ids": [1]}))
-
-    def test_supervisor_token_accepts_the_owner_installed_permission_scope(self) -> None:
-        broker = GitHubAppTokenBroker(
-            app_id="123",
-            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
-            installation_id="456",
-        )
-        installed = {"metadata": "read", "contents": "write"}
+        minimal = {"contents": "write", "metadata": "read"}
+        installed = {**minimal, "pull_requests": "write", "issues": "write", "actions": "write"}
         with (
             patch.object(broker, "installed_permissions", return_value=installed),
             patch.object(broker, "_app_jwt", return_value="app-jwt"),
             patch.object(broker, "_request", return_value={
                 "token": "root",
-                "permissions": installed,
+                "permissions": minimal,
                 "repositories": [{"id": 1, "name": "repo"}],
             }) as request,
         ):
             result = broker.mint_supervisor_token(repository_ids=[1])
         self.assertEqual(result["token"], "root")
-        self.assertEqual(result["permissions"], installed)
-        self.assertEqual(request.call_args.args, ("POST", "/app/installations/456/access_tokens", "app-jwt", {"repository_ids": [1]}))
+        self.assertEqual(result["permissions"], minimal)
+        self.assertEqual(
+            request.call_args.args,
+            ("POST", "/app/installations/456/access_tokens", "app-jwt",
+             {"permissions": minimal, "repository_ids": [1]}),
+        )
 
 
 if __name__ == "__main__":
