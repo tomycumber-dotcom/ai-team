@@ -309,6 +309,7 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
     json_path = Path(os.environ.get("TASK_STATUS_JSON_PATH", "/tmp/task_status.json"))
     md_path.parent.mkdir(parents=True, exist_ok=True)
     json_path.parent.mkdir(parents=True, exist_ok=True)
+    markdown = sanitize_public_text(markdown)
     md_path.write_text(markdown, encoding="utf-8")
     payload = {
         "overall_status": RUN_TERMINAL_STATE if RUN_TERMINAL_STATE != "PENDING" else report.overall_state(),
@@ -323,7 +324,8 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         "terminal_error": RUN_TERMINAL_ERROR or None,
         "recommended_next_step": report.recommended_next_step,
     }
-    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    public_json = sanitize_public_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+    json_path.write_text(public_json, encoding="utf-8")
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as handle:
@@ -396,6 +398,37 @@ def redact_sensitive_text(value: object) -> str:
         if sensitive and len(secret) >= 8:
             message = message.replace(secret, "[REDACTED]")
     return message
+
+
+_PUBLIC_SECRET_PATTERNS = (
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"), "[REDACTED PRIVATE KEY]"),
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"), "[REDACTED GITHUB TOKEN]"),
+    (re.compile(r"\b(?:AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9_-]{24,}|xai-[A-Za-z0-9_-]{24,})\b"), "[REDACTED API KEY]"),
+    (re.compile(r"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password)\s*[:=]\s*[\"']?)[^\s\"',;]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)https?://(?:localhost|127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|[A-Za-z0-9.-]+\.local)(?::\d+)?[^\s]*"), "[REDACTED PRIVATE URL]"),
+    (re.compile(r"(?i)https?://[^\s/@:]+:[^\s/@]+@[^\s]+"), "[REDACTED PRIVATE URL]"),
+    (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED EMAIL]"),
+)
+
+
+def sanitize_public_text(value: object) -> str:
+    """Redact secret-shaped values and private identifiers before public publication."""
+    message = redact_sensitive_text(value)
+    for pattern, replacement in _PUBLIC_SECRET_PATTERNS:
+        message = pattern.sub(replacement, message)
+    return message
+
+
+def sanitize_public_report(value: object, task_text: str = "") -> str:
+    """Withhold raw prompt text, then redact secrets and private identifiers."""
+    message = str(value)
+    if task_text:
+        message = message.replace(
+            "## Human task\n\n" + task_text + "\n\n",
+            "## Human task\n\n[Task text withheld from public report.]\n\n",
+            1,
+        )
+    return sanitize_public_text(message)
 
 
 def required_env(name: str) -> str:
@@ -1507,7 +1540,7 @@ def run_delegated_specialist(
             provider=selected_route.provider,
             state="COMPLETED" if quality_accepted else "PARTIAL",
             files_changed=repository_changed_files(),
-            file_shas={path: after_agent_sha for path in repository_changed_files()},
+            file_shas=_record_file_shas(repository_changed_files()),
             summary=quality_reason,
             blocker_or_error="" if quality_accepted else quality_reason,
             fallback_history=list(route_failures),
@@ -1579,16 +1612,57 @@ def normalized_task_fingerprint(task: str) -> str:
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
+def _current_blob_sha(path: str) -> str:
+    """Return the current HEAD blob SHA for one normalized repository-relative file."""
+    normalized = str(path).replace("\\", "/")
+    if not normalized or normalized.startswith("/") or any(part in {"", ".", ".."} for part in normalized.split("/")):
+        raise ValueError("Resume file path is not normalized.")
+    unresolved = ROOT / normalized
+    if unresolved.is_symlink():
+        raise ValueError("Resume file is a symlink.")
+    target = unresolved.resolve()
+    if not target.is_relative_to(ROOT.resolve()) or not target.is_file():
+        raise ValueError("Resume file is missing or outside the repository.")
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", f"HEAD:{normalized}"],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    value = (result.stdout or "").strip().lower()
+    if result.returncode or not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise ValueError("Resume file is not present in the current Git tree.")
+    return value
+
+
+def _record_file_shas(paths: list[str]) -> dict[str, str]:
+    """Record hashes for files present in the current tree; incomplete maps cannot resume."""
+    result: dict[str, str] = {}
+    for path in paths:
+        try:
+            result[path] = _current_blob_sha(path)
+        except (OSError, ValueError):
+            continue
+    return result
+
+
 def parse_resume_status_json(
     raw: str, *, target_repo: str = "", task_fingerprint: str = "", base_sha: str = ""
 ) -> tuple[list[SubtaskOutcome], set[str], str]:
-    """Load completed subtasks only when repository, normalized task, and base SHA match."""
+    """Accept completed subtasks only when every claimed file SHA matches current HEAD."""
     if not str(raw or "").strip():
         return [], set(), "Resume input is empty; running the full task normally."
     try:
+        if len(raw.encode("utf-8")) > 1_000_000:
+            raise ValueError("resume JSON exceeds the 1 MB limit")
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             raise ValueError("resume JSON must be an object")
+        allowed_top = {
+            "overall_status", "target_repo", "branch", "task_fingerprint", "base_sha",
+            "supervisor_route", "draft_pr_url", "subtasks", "quota_snapshot",
+            "provider_usage", "routing_history", "terminal_error", "recommended_next_step",
+        }
+        if set(payload) - allowed_top:
+            raise ValueError("resume JSON contains unknown top-level fields")
         expected = {
             "target_repo": target_repo,
             "task_fingerprint": task_fingerprint,
@@ -1603,45 +1677,73 @@ def parse_resume_status_json(
                 + ", ".join(mismatches) + " mismatch); running full execution."
             )
         rows = payload.get("subtasks")
-        if not isinstance(rows, list):
-            raise ValueError("resume JSON must contain a subtasks array")
-        resumed: list[SubtaskOutcome] = []
+        if not isinstance(rows, list) or len(rows) > 100:
+            raise ValueError("resume JSON must contain at most 100 subtasks")
+        allowed_row = {
+            "subtask_id", "title", "layer", "assigned_route", "provider", "state",
+            "files_changed", "summary", "blocker_or_error", "fallback_history",
+            "tokens_used", "file_shas",
+        }
         ids: set[str] = set()
         for row in rows:
-            if not isinstance(row, dict) or str(row.get("state", "")).upper() != "COMPLETED":
-                continue
-            subtask_id = str(row.get("subtask_id", "")).strip()
-            if not subtask_id or subtask_id in ids:
-                continue
+            if not isinstance(row, dict) or set(row) - allowed_row:
+                raise ValueError("resume subtask contains malformed or unknown fields")
+            subtask_id = row.get("subtask_id")
+            if not isinstance(subtask_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", subtask_id):
+                raise ValueError("resume subtask identifier is malformed")
+            if subtask_id in ids:
+                raise ValueError("resume JSON contains duplicate subtask identifiers")
             ids.add(subtask_id)
+            state = row.get("state")
+            if not isinstance(state, str) or state.upper() not in {"COMPLETED", "PARTIAL", "BLOCKED", "FAILED", "PENDING"}:
+                raise ValueError("resume subtask state is malformed")
+        resumed: list[SubtaskOutcome] = []
+        for row in rows:
+            if row["state"].upper() != "COMPLETED":
+                continue
             raw_files = row.get("files_changed", [])
-            raw_fallbacks = row.get("fallback_history", [])
             raw_shas = row.get("file_shas", {})
-            raw_layer = row.get("layer", "worker_team")
-            layer = raw_layer if raw_layer in {"supervisor", "support_team", "worker_team"} else "worker_team"
+            if (not isinstance(raw_files, list) or len(raw_files) > 200
+                    or not all(isinstance(path, str) and path.strip() for path in raw_files)
+                    or len(set(raw_files)) != len(raw_files)
+                    or not isinstance(raw_shas, dict)
+                    or set(raw_shas) != set(raw_files)
+                    or any(not isinstance(sha, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", sha) for sha in raw_shas.values())):
+                raise ValueError("completed resume subtask has malformed file paths or SHA metadata")
+            for path, expected_sha in raw_shas.items():
+                if _current_blob_sha(path) != expected_sha.lower():
+                    raise ValueError("completed resume subtask file SHA does not match current repository tree")
+            raw_fallbacks = row.get("fallback_history", [])
+            if not isinstance(raw_fallbacks, list) or not all(isinstance(item, str) for item in raw_fallbacks):
+                raise ValueError("resume fallback history is malformed")
+            tokens_used = row.get("tokens_used", 0)
+            if not isinstance(tokens_used, int) or isinstance(tokens_used, bool) or tokens_used < 0:
+                raise ValueError("resume token usage is malformed")
+            layer = row.get("layer", "worker_team")
+            if layer not in {"supervisor", "support_team", "worker_team"}:
+                raise ValueError("resume layer is malformed")
             resumed.append(SubtaskOutcome(
-                subtask_id=subtask_id,
-                title=str(row.get("title", subtask_id)),
+                subtask_id=row["subtask_id"],
+                title=str(row.get("title", row["subtask_id"])),
                 layer=layer,
                 assigned_route=str(row.get("assigned_route", "resumed")),
                 provider=str(row.get("provider", "previous run")),
                 state="COMPLETED",
-                files_changed=[str(x) for x in raw_files if isinstance(x, str)] if isinstance(raw_files, list) else [],
+                files_changed=list(raw_files),
                 summary=(str(row.get("summary", "")) + " COMPLETED (resumed) from prior run").strip(),
                 blocker_or_error="",
-                fallback_history=[str(x) for x in raw_fallbacks if isinstance(x, str)] if isinstance(raw_fallbacks, list) else [],
-                tokens_used=max(0, int(row.get("tokens_used", 0) or 0)),
-                file_shas={str(k): str(v) for k, v in raw_shas.items()} if isinstance(raw_shas, dict) else {},
+                fallback_history=list(raw_fallbacks),
+                tokens_used=tokens_used,
+                file_shas={str(key): str(value).lower() for key, value in raw_shas.items()},
             ))
         remaining = [
-            f"{str(row.get('subtask_id', 'unnamed'))}:{str(row.get('state', 'PENDING')).upper()}"
-            for row in rows if isinstance(row, dict)
-            and str(row.get("state", "PENDING")).upper() in {"PARTIAL", "BLOCKED", "FAILED", "PENDING"}
+            f"{row['subtask_id']}:{row['state'].upper()}"
+            for row in rows if row["state"].upper() != "COMPLETED"
         ]
         suffix = " Remaining: " + ", ".join(remaining) if remaining else " No incomplete subtasks were listed."
-        return resumed, ids, f"Resume loaded: {len(ids)} completed subtask(s) will be carried forward.{suffix}"
-    except (ValueError, TypeError, json.JSONDecodeError) as exc:
-        return [], set(), f"WARNING: malformed resume_status_json ignored; full execution will run ({exc})."
+        return resumed, {item.subtask_id for item in resumed}, f"Resume loaded: {len(resumed)} completed subtask(s) verified against current file SHAs.{suffix}"
+    except (ValueError, TypeError, json.JSONDecodeError, OSError) as exc:
+        return [], set(), f"WARNING: malformed or unverified resume_status_json ignored; full execution will run ({type(exc).__name__})."
 
 
 def normalize_file_scope(files: object) -> set[str]:
@@ -2608,7 +2710,7 @@ def _support_patch_verification(
                 provider=route.provider,
                 state="COMPLETED" if verification else "PARTIAL",
                 files_changed=list(changed_files),
-                file_shas={path: head_sha for path in changed_files},
+                file_shas=_record_file_shas(changed_files),
                 summary=verification[:5000],
                 blocker_or_error="" if verification else "Support route returned an empty verification brief.",
             ))
@@ -2629,7 +2731,7 @@ def _support_patch_verification(
         provider="unknown",
         state="PARTIAL",
         files_changed=list(changed_files),
-        file_shas={path: head_sha for path in changed_files},
+        file_shas=_record_file_shas(changed_files),
         blocker_or_error="No support route completed patch verification: " + " | ".join(failures),
     ))
     return "Layer 2 patch verification unavailable: " + " | ".join(failures)
@@ -3016,7 +3118,7 @@ def write_failure_report(error: Exception) -> None:
         "- Pull request: Not created\n"
         "- Merge: Not performed\n\n"
         "## Task\n\n"
-        + task[:8000]
+        + "[Task text withheld from public report.]"
         + "\n\n## Failure\n\n"
         + f"{type(error).__name__}: {redact_sensitive_text(error)}"[:4000]
         + "\n\n## Machine-recorded execution audit\n\n"
@@ -3024,6 +3126,7 @@ def write_failure_report(error: Exception) -> None:
         + "\n\n## Recovery\n\n"
         "Inspect the failed workflow logs, correct the reported blocker, and rerun the task.\n"
     )
+    report = sanitize_public_text(report)
     target = Path(report_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(report, encoding="utf-8")
@@ -3100,6 +3203,7 @@ def _main_impl() -> int:
             task,
             report,
         )
+        full_report = sanitize_public_report(full_report, task)
         report_path.write_text(full_report, encoding="utf-8")
         summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
         if summary_path:

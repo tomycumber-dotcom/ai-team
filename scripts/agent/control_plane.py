@@ -60,7 +60,7 @@ class SupervisorControlPlane:
             )
 
     def initialize(self) -> dict[str, Any]:
-        """Mint the supervisor's maximum configured App token and verify repository access and the effective App permission scope."""
+        """Mint the least-privilege root token and verify its single-repository scope."""
         repository_name = self.repository.rsplit("/", 1)[-1]
         issued = self.github.mint_supervisor_token(repository_names=[repository_name])
         self.supervisor_token = issued["token"]

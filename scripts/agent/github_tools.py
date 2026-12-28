@@ -29,7 +29,7 @@ def _is_rulesets_plan_restriction(error: Exception) -> bool:
 
 SENSITIVE_PARTS = {
     ".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build",
-    "coverage", ".next", ".cache",
+    "coverage", ".next", ".cache", ".github/workflows", ".ai-team-engine",
 }
 SENSITIVE_NAMES = {
     ".dev.vars", ".netrc", ".npmrc", ".pypirc", "credentials.json",
@@ -54,8 +54,8 @@ def safe_repo_path(value: str) -> str:
     parts = path.split("/")
     name = parts[-1].lower()
     lowered = tuple(part.lower() for part in parts)
-    if any(part in SENSITIVE_PARTS for part in lowered):
-        raise PermissionError("Generated and private repository paths are not accessible.")
+    if any(part in SENSITIVE_PARTS for part in lowered) or path.casefold().startswith((".github/workflows/", ".ai-team-engine/")):
+        raise PermissionError("Generated, workflow, engine, and private repository paths are not accessible.")
     if any("secret" in part or "credential" in part for part in lowered):
         raise PermissionError("Secret and credential-like repository paths are not accessible.")
     if name in SENSITIVE_NAMES or name.startswith(".env") or name.endswith(SENSITIVE_SUFFIXES):

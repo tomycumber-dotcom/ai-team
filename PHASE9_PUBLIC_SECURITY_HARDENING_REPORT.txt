@@ -1,0 +1,84 @@
+PHASE 9 — PUBLIC SECURITY HARDENING REPORT
+==========================================
+
+Repository: tomycumber-dotcom/ai-team
+Base: main
+Base commit: d974e2d3be129f5b76f47912cd99fb9768d5a901
+Working branch: fix/phase9-public-security-hardening
+Scope: only the seven requested production files plus the required adversarial test file and this report.
+No secrets or variable values were read, changed, or printed. No model/provider API or AI orchestration workflow was invoked.
+
+1. P1-01 — Sensitive File Guard (.github/workflows/guard.yml)
+- Replaced rename-aware diff listing with --no-renames so old and new paths are checked independently.
+- Preserved the case-insensitive sensitive-path rules.
+- Added Git tree mode checks for symlinks (mode 120000) on both base and head revisions.
+- Added content scanning for PEM private-key markers, GitHub token shapes, common provider API-key shapes, and quoted credential assignments.
+- Scanner diagnostics identify the file and pattern category only; matched content is never printed.
+- Explicit fake fixtures are exempt only when they are in test/fixture paths and the matched line contains a clear placeholder marker.
+- Tests: static regression coverage for rename path handling, .txt content scanning, and symlink rejection.
+
+2. P1-02 — Supervisor token scope (scripts/agent/github_app.py, scripts/agent/control_plane.py)
+- mint_supervisor_token now delegates to mint_installation_token with only contents:write and metadata:read.
+- Existing exact single-repository restriction and returned repository-scope verification are retained.
+- PR/workflow/other operation permissions continue to be requested through the existing short-lived capability-scoped token path.
+- Control-plane initialization documentation now describes the least-privilege root token.
+- Test: mocked assertion that only contents:write and metadata:read are requested.
+
+3. P2-01 — Public output protection (.github/workflows/ai-team-orchestrator.yml, scripts/agent/supervisor_orchestrator.py)
+- Artifact retention reduced from 30 days to 7 days.
+- Added public-output sanitization for PEM blocks, GitHub/provider token patterns, credential assignments, private/local URLs, and email addresses.
+- Sanitization is applied to terminal Markdown, task-status JSON, failure reports, and success reports before publication.
+- Raw prompt text is withheld from success and failure reports.
+- Test: verifies token, API key, private URL, and email redaction, plus prompt withholding.
+
+4. P2-02 — Smart Resume (scripts/agent/supervisor_orchestrator.py)
+- Completed subtasks are accepted only if every listed file has a matching 40-character Git blob SHA in the current HEAD tree.
+- Missing files, symlinks, invalid paths, or SHA mismatches reject the resume payload.
+- Duplicate subtask IDs, unknown fields, malformed states, excessive payload size, excessive subtask/file counts, and malformed SHA metadata reject the payload.
+- New completion records store per-file blob SHAs instead of the commit SHA.
+- Tests: mocked SHA mismatch rejection, duplicate-ID rejection, and matching-SHA acceptance.
+
+5. P2-03 — Subprocess environment (scripts/agent/run_agent.py)
+- Replaced inherited-environment filtering with a positive allowlist for PATH/HOME/temp/locale/Python and explicitly required runtime variables.
+- Applied the allowlist to dependency, test, project-check, Git, and changed-file subprocesses.
+- Test: mocked Git subprocess verifies CUSTOM_AUTH_CRED, DATABASE_URL, and GITHUB_TOKEN are absent.
+
+6. P2-04 — GitHub API path classification (scripts/agent/github_app.py)
+- _request now defaults to deny for unclassified API paths.
+- /app/... remains App-JWT-only.
+- /repos/... remains Installation-Token-only.
+- /installation/token is explicitly classified as Installation-Token-only.
+- Tests: mocked unknown-path rejection and correct/wrong token classification for /installation/token.
+
+7. P2-05 — Model-facing repository path protection (scripts/agent/github_tools.py)
+- safe_repo_path rejects .github/workflows/... and .ai-team-engine/... for model-facing repository tools.
+- Trusted supervisor code paths were not changed.
+- Test: both path families are rejected.
+
+8. Required adversarial test file
+- Added scripts/agent/test_phase9_security_hardening.py.
+- Tests use mocks and local/static fixtures; no live model/provider calls are required.
+
+9. Diff summary
+git diff --stat (GitHub compare-derived file statistics):
+ .github/workflows/ai-team-orchestrator.yml | 2 (+1/-1)
+ .github/workflows/guard.yml                | 51 (+45/-6)
+ PHASE9_PUBLIC_SECURITY_HARDENING_REPORT.txt | 84 (+84/-0)
+ scripts/agent/control_plane.py             | 2 (+1/-1)
+ scripts/agent/github_app.py                | 63 (+12/-51)
+ scripts/agent/github_tools.py              | 6 (+3/-3)
+ scripts/agent/run_agent.py                 | 49 (+25/-24)
+ scripts/agent/supervisor_orchestrator.py   | 162 (+133/-29)
+ scripts/agent/test_phase9_security_hardening.py | 176 (+176/-0)
+ 9 files changed, 480 insertions(+), 115 deletions(-)
+
+10. Verification status
+- Phase 9 adversarial tests: 13/13 passed in AI Team Validation run #809.
+- AI Team Validation: failed on 4 legacy tests in 3 existing test files; these assert the superseded full-installation-token behavior or accept completed resume records without file SHA metadata.
+- Sensitive File Guard: passed in run #549 (latest completed guard run at the time of this report).
+- The four legacy failures are confined to test_permissions.py, test_supervisor_orchestrator.py, and test_phase5_v2.py; those files were not modified because they are outside the approved scope.
+- 100% overall validation is therefore NOT achieved. Updating those legacy test expectations requires explicit scope approval.
+- The AI Team orchestrator workflow was not dispatched.
+- No changes were made to config.py, team_budget.py, model_classification.py, smoke_test.py, Secrets, Variables, or main; no branch deletion, force push, history rewrite, or merge was performed.
+
+End of report.

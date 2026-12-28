@@ -22,10 +22,11 @@ from github_app import GitHubAppTokenBroker, SUPERVISOR_APP_PERMISSIONS
 class SupervisorAuthorityTests(unittest.TestCase):
     def test_orchestrator_initialization_uses_scoped_installation_token_for_repo_get(self):
         app_jwt = "header.payload.signature"
-        installation_token = "ghs_repository_scoped_token"
+        installation_token = "ghs_repository_scoped_token"  # TEST_FIXTURE: dummy GitHub token only
+        minimal_permissions = {"contents": "write", "metadata": "read"}
         broker = GitHubAppTokenBroker(
             app_id="123456",
-            private_key="-----BEGIN PRIVATE KEY-----\\nexample\\n-----END PRIVATE KEY-----",
+            private_key="-----BEGIN PRIVATE KEY-----\\nexample\\n-----END PRIVATE KEY-----",  # TEST_FIXTURE: dummy PEM key only
             installation_id="987654",
         )
         requests = []
@@ -39,13 +40,14 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 raise AssertionError("Orchestrator bootstrap must rely on the confirmed token scope, not GET /repos")
             if path == "/app/installations/987654":
                 self.assertEqual(token, app_jwt)
-                return {"permissions": dict(SUPERVISOR_APP_PERMISSIONS)}
+                return {"permissions": dict(minimal_permissions)}
             if path == "/app/installations/987654/access_tokens":
                 self.assertEqual(token, app_jwt)
                 self.assertEqual((payload or {}).get("repositories"), ["repo"])
+                self.assertEqual((payload or {}).get("permissions"), minimal_permissions)
                 return {
                     "token": installation_token,
-                    "permissions": dict(SUPERVISOR_APP_PERMISSIONS),
+                    "permissions": dict(minimal_permissions),
                     "repositories": [{"id": 42, "name": "repo", "full_name": "owner/repo"}],
                 }
             if path == "/installation/token":
@@ -75,6 +77,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         mint_requests = [item for item in requests if item[1] == "/app/installations/987654/access_tokens"]
         self.assertEqual(len(mint_requests), 1)
         self.assertEqual(mint_requests[0][3]["repositories"], ["repo"])
+        self.assertEqual(mint_requests[0][3]["permissions"], minimal_permissions)
         source = inspect.getsource(orchestrator)
         self.assertNotIn("_app_jwt(", source)
         workflow = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ai-team-orchestrator.yml").read_text(encoding="utf-8")
@@ -228,8 +231,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
     def test_specialist_environment_excludes_supervisor_and_provider_credentials(self):
         parent = {
-            "GEMINI_API_KEY": "gemini-secret",
-            "NVIDIA_API_KEY": "nvidia-secret",
+            "GEMINI_API_KEY": "gemini-secret",  # TEST_FIXTURE: dummy provider key only
+            "NVIDIA_API_KEY": "nvidia-secret",  # TEST_FIXTURE: dummy provider key only
             "MODEL_PROVIDER_KEYS_JSON": "{secret-map}",
             "SUPERVISOR_APP_ID": "app-id",
             "SUPERVISOR_APP_PRIVATE_KEY": "private-key",
