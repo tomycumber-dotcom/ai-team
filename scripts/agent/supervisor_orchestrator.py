@@ -309,6 +309,7 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
     json_path = Path(os.environ.get("TASK_STATUS_JSON_PATH", "/tmp/task_status.json"))
     md_path.parent.mkdir(parents=True, exist_ok=True)
     json_path.parent.mkdir(parents=True, exist_ok=True)
+    markdown = sanitize_public_text(markdown)
     md_path.write_text(markdown, encoding="utf-8")
     payload = {
         "overall_status": RUN_TERMINAL_STATE if RUN_TERMINAL_STATE != "PENDING" else report.overall_state(),
@@ -323,7 +324,8 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         "terminal_error": RUN_TERMINAL_ERROR or None,
         "recommended_next_step": report.recommended_next_step,
     }
-    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    public_json = sanitize_public_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
+    json_path.write_text(public_json, encoding="utf-8")
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as handle:
@@ -395,6 +397,25 @@ def redact_sensitive_text(value: object) -> str:
         )
         if sensitive and len(secret) >= 8:
             message = message.replace(secret, "[REDACTED]")
+    return message
+
+
+_PUBLIC_SECRET_PATTERNS = (
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----"), "[REDACTED PRIVATE KEY]"),
+    (re.compile(r"\\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b"), "[REDACTED GITHUB TOKEN]"),
+    (re.compile(r"\\b(?:AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9_-]{24,}|xai-[A-Za-z0-9_-]{24,})\\b"), "[REDACTED API KEY]"),
+    (re.compile(r"(?i)(\\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password)\\s*[:=]\\s*[\"']?)[^\\s\"',;]+"), r"\\1[REDACTED]"),
+    (re.compile(r"(?i)https?://(?:localhost|127(?:\\.\\d{1,3}){3}|10(?:\\.\\d{1,3}){3}|192\\.168(?:\\.\\d{1,3}){2}|172\\.(?:1[6-9]|2\\d|3[01])(?:\\.\\d{1,3}){2}|[A-Za-z0-9.-]+\\.local)(?::\\d+)?[^\\s]*"), "[REDACTED PRIVATE URL]"),
+    (re.compile(r"(?i)https?://[^\\s/@:]+:[^\\s/@]+@[^\\s]+"), "[REDACTED PRIVATE URL]"),
+    (re.compile(r"\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b"), "[REDACTED EMAIL]"),
+)
+
+
+def sanitize_public_text(value: object) -> str:
+    """Redact secret-shaped values and private identifiers before public publication."""
+    message = redact_sensitive_text(value)
+    for pattern, replacement in _PUBLIC_SECRET_PATTERNS:
+        message = pattern.sub(replacement, message)
     return message
 
 
@@ -1507,7 +1528,7 @@ def run_delegated_specialist(
             provider=selected_route.provider,
             state="COMPLETED" if quality_accepted else "PARTIAL",
             files_changed=repository_changed_files(),
-            file_shas={path: after_agent_sha for path in repository_changed_files()},
+            file_shas={path: _current_blob_sha(path) for path in repository_changed_files()},
             summary=quality_reason,
             blocker_or_error="" if quality_accepted else quality_reason,
             fallback_history=list(route_failures),
@@ -3016,7 +3037,7 @@ def write_failure_report(error: Exception) -> None:
         "- Pull request: Not created\n"
         "- Merge: Not performed\n\n"
         "## Task\n\n"
-        + task[:8000]
+        + "[Task text withheld from public report.]"
         + "\n\n## Failure\n\n"
         + f"{type(error).__name__}: {redact_sensitive_text(error)}"[:4000]
         + "\n\n## Machine-recorded execution audit\n\n"
@@ -3024,6 +3045,7 @@ def write_failure_report(error: Exception) -> None:
         + "\n\n## Recovery\n\n"
         "Inspect the failed workflow logs, correct the reported blocker, and rerun the task.\n"
     )
+    report = sanitize_public_text(report)
     target = Path(report_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(report, encoding="utf-8")
@@ -3100,6 +3122,7 @@ def _main_impl() -> int:
             task,
             report,
         )
+        full_report = sanitize_public_text(full_report)
         report_path.write_text(full_report, encoding="utf-8")
         summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
         if summary_path:
