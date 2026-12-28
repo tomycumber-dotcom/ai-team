@@ -163,7 +163,7 @@ class Phase5ResumeTests(unittest.TestCase):
             "base_sha": "f" * 40,
         }
         tracked_file = "scripts/agent/team_budget.py"
-        current_blob_sha = "2fd1792594c158cf9a827e6618bd43e294b44c25"
+        current_blob_sha = "a568e53cca29f5b153323bec69d60d9b1ecdca5e"
         completed = {
             "subtask_id": "done-1",
             "title": "Finished",

@@ -1,0 +1,78 @@
+PHASE 13 — PROVIDER DAILY QUOTA CIRCUIT BREAKER
+================================================
+
+Scope
+-----
+Branch: fix/phase13-provider-daily-quota-circuit-breaker
+Base: main
+Trigger evidence: live run #62 (613.jpg).
+Implementation scope: team_budget.py and supervisor_orchestrator.py only.
+One mocked/offline regression test file is added. Two existing test fixtures are
+updated only to refresh a changed file blob SHA and isolate the newly persisted cache
+side effect. No workflow or secret configuration files are changed.
+
+1. ROOT CAUSE AND FIX
+
+- A provider account-level daily quota error was previously quarantined only against
+  the individual model route. Other model IDs belonging to the same provider remained
+  eligible and were attempted sequentially.
+- Daily quota signatures now include free_token_quota_exceeded, "reached today's
+  free-model token quota", daily quota exceeded, and insufficient_quota.
+- ProviderQuotaLedger now records a non-secret provider-wide UTC date key
+  (provider.casefold() -> YYYY-MM-DD). Once any model reports daily exhaustion,
+  every route for that provider is rejected by rank_for_layer and can_start_request.
+- The provider circuit is saved immediately to provider_health_cache.json, restored
+  from cache on the next run, and ignored/cleared automatically when the UTC date
+  changes. Cache schema is version 3; versions 1 and 2 remain readable.
+- The specialist candidate list is filtered before branch synchronization or TaskGrant
+  issuance. The per-attempt availability check also prevents trying another model
+  from a provider whose circuit opened during the same delegation.
+- Supervisor/planning fallback selection uses the same quota-ledger filtering.
+- Other providers remain independently eligible.
+- Daily route-level quarantine expiry is aligned to the next UTC midnight.
+- Simple specialist work is limited to one route per provider, with at most six
+  fallback providers (seven provider attempts maximum including the primary).
+- Existing mocked tests are isolated from the newly persisted daily-quota cache so
+  test execution order cannot leak provider state between independent test cases.
+
+2. MOCKED/OFFLINE REGRESSION TESTS
+----------------------------------
+- xKiro daily quota error on one model immediately blocks every other xKiro model
+  and preserves eligibility for Gemini, Groq, FreeModelIn, OpenRouter, and NVIDIA.
+- Provider circuit persists in non-secret cache, reloads on the same UTC day, and
+  resets when the UTC date changes.
+- Other providers remain available; simple fallback attempts are bounded to six
+  cross-provider fallbacks.
+- All requested daily quota error signatures are classified.
+
+3. git diff --stat
+------------------
+PHASE13_PROVIDER_CIRCUIT_BREAKER_REPORT.txt       |  78 ++++++++++++++++++++++++++++++++++++++++++++++
+scripts/agent/supervisor_orchestrator.py           |  63 ++++++++++++++++++++++++++++++---
+scripts/agent/team_budget.py                       |  51 +++++++++++++++++++++++------
+scripts/agent/test_phase13_provider_circuit_breaker.py | 122 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+scripts/agent/test_phase5_v2.py                    |   1 +-
+scripts/agent/test_phase6b_regressions.py          |   2 +-
+6 files changed, 317 insertions(+), 11 deletions(-)
+
+4. VALIDATION
+-------------
+AI Team Validation: SUCCESS — PR run #884 (run ID 52390952324).
+- Python modules compiled successfully.
+- Offline unit tests: 283 passed, 0 failed (0.242 seconds).
+Sensitive File Guard: SUCCESS — PR run #599 (run ID 52390952306).
+- Changed paths and contents passed the guard.
+The ai-team-orchestrator.yml workflow was not dispatched or run.
+
+5. SAFETY CONFIRMATION
+----------------------
+- 0 live AI model calls.
+- 0 AI-provider API calls.
+- 0 quota consumption.
+- 0 Secrets or Variables values accessed, printed, modified, or exposed.
+- No ai-team-orchestrator.yml execution.
+- No changes to main, no auto-merge, and no branch deletion.
+- Phase 9–12 protections remain in scope and were not intentionally weakened:
+  guard/default-deny, least privilege, Smart Resume, environment allowlist,
+  sanitization, daily/monthly quota tracking, Tier 3 protection, turn cap,
+  and testing verdict gate.
