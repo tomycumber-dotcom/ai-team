@@ -231,8 +231,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
     def test_specialist_environment_excludes_supervisor_and_provider_credentials(self):
         parent = {
-            "GEMINI_API_KEY": "gemini-secret",
-            "NVIDIA_API_KEY": "nvidia-secret",
+            "GEMINI_API_KEY": "gemini-secret",  # TEST_FIXTURE: dummy provider key only
+            "NVIDIA_API_KEY": "nvidia-secret",  # TEST_FIXTURE: dummy provider key only
             "MODEL_PROVIDER_KEYS_JSON": "{secret-map}",
             "SUPERVISOR_APP_ID": "app-id",
             "SUPERVISOR_APP_PRIVATE_KEY": "private-key",
