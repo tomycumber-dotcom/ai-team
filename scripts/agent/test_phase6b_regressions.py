@@ -227,7 +227,8 @@ class Phase6BQuotaAccountingTests(unittest.TestCase):
                      patch.object(supervisor, "is_daily_quota_error", return_value=daily), \
                      patch.object(supervisor, "short_retry_delay_seconds", return_value=None), \
                      patch.object(supervisor, "_fallback_supervisor_routes", return_value=[]), \
-                     patch.object(supervisor, "_generate_with_openai_fallback", return_value=SimpleNamespace()):
+                     patch.object(supervisor, "_generate_with_openai_fallback", return_value=SimpleNamespace()), \
+                     patch.object(supervisor, "save_provider_health_cache"):
                     supervisor.generate_gemini_with_retries(
                         client, model="gemini-control", contents="x", config={}, stage="supervisor control loop"
                     )
