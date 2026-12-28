@@ -46,6 +46,17 @@ class RouteQuotaState:
     json_errors: int = 0
     avg_latency_ms: float = 0.0
     avg_tokens: float = 0.0
+    tokens_run: int = 0
+    requests_run: int = 0
+    tokens_day: int = 0
+    requests_day: int = 0
+    usage_day_utc: str = ""
+    tokens_month: int = 0
+    requests_month: int = 0
+    usage_month_utc: str = ""
+    status: str = "unused"
+    last_error: str = ""
+    last_updated_utc: str = ""
 
     @property
     def token_ratio(self) -> float:
@@ -119,8 +130,29 @@ class ProviderQuotaLedger:
             state = self.routes.get(route_id)
             if state is None:
                 return
+            current = datetime.now(timezone.utc)
+            day_key = current.strftime("%Y-%m-%d")
+            month_key = current.strftime("%Y-%m")
+            if state.usage_day_utc != day_key:
+                state.tokens_day = 0
+                state.requests_day = 0
+                state.usage_day_utc = day_key
+            if state.usage_month_utc != month_key:
+                state.tokens_month = 0
+                state.requests_month = 0
+                state.usage_month_utc = month_key
+            used_tokens = max(0, int(tokens_used))
             state.requests_used += 1
-            state.tokens_used += max(0, int(tokens_used))
+            state.tokens_used += used_tokens
+            state.requests_run += 1
+            state.tokens_run += used_tokens
+            state.requests_day += 1
+            state.tokens_day += used_tokens
+            state.requests_month += 1
+            state.tokens_month += used_tokens
+            state.status = "ok" if success else "error"
+            state.last_error = "" if success else str(error_code or ("daily_quota" if daily_quota_hit else "provider_error"))[:160]
+            state.last_updated_utc = current.isoformat().replace("+00:00", "Z")
             if state.tokens_used >= state.token_budget:
                 state.quarantined = True
                 state.quarantine_reason = "Token budget exhausted"
@@ -191,7 +223,23 @@ class ProviderQuotaLedger:
         with self.lock:
             state = self.routes.get(route_id)
             if state is not None:
-                state.tokens_used += max(0, int(tokens_used))
+                current = datetime.now(timezone.utc)
+                day_key = current.strftime("%Y-%m-%d")
+                month_key = current.strftime("%Y-%m")
+                if state.usage_day_utc != day_key:
+                    state.tokens_day = 0
+                    state.requests_day = 0
+                    state.usage_day_utc = day_key
+                if state.usage_month_utc != month_key:
+                    state.tokens_month = 0
+                    state.requests_month = 0
+                    state.usage_month_utc = month_key
+                used_tokens = max(0, int(tokens_used))
+                state.tokens_used += used_tokens
+                state.tokens_run += used_tokens
+                state.tokens_day += used_tokens
+                state.tokens_month += used_tokens
+                state.last_updated_utc = current.isoformat().replace("+00:00", "Z")
                 if state.tokens_used >= state.token_budget:
                     state.quarantined = True
                     state.quarantine_reason = "Token budget exhausted"
@@ -295,6 +343,14 @@ class ProviderQuotaLedger:
                     "remaining_requests": r.remaining_requests,
                     "available": r.is_available(now),
                     "quarantined_reason": r.quarantine_reason or None,
+                    "usage": {
+                        "run": {"tokens": r.tokens_run, "requests": r.requests_run},
+                        "daily": {"utc_date": r.usage_day_utc, "tokens": r.tokens_day, "requests": r.requests_day},
+                        "monthly": {"utc_month": r.usage_month_utc, "tokens": r.tokens_month, "requests": r.requests_month},
+                    },
+                    "status": r.status,
+                    "last_error": r.last_error,
+                    "last_updated_utc": r.last_updated_utc,
                 }
                 for r in sorted(self.routes.values(), key=lambda x: (-x.quality_tier, x.provider, x.route_id))
             ]
@@ -368,16 +424,34 @@ class TaskStatusReport:
             "",
             "## Quota & Model Health Snapshot",
             "",
-            "| Route | Provider | Tier | Tokens Used / Budget | Requests | Status |",
-            "|---|---|---|---|---|---|",
+            "| Route | Provider | Tier | Run | Today (UTC) | Month (UTC) | Status |",
+            "|---|---|---:|---:|---:|---:|---|",
         ])
-        for row in ledger.supervisor_brief():
+        brief = ledger.supervisor_brief()
+        used_or_failed = [
+            row for row in brief
+            if row["usage"]["run"]["requests"] or row["usage"]["daily"]["requests"]
+            or row["usage"]["monthly"]["requests"] or row["status"] != "unused"
+            or row["last_error"]
+        ]
+        for row in used_or_failed:
             r = ledger.routes[row["route_id"]]
-            status = "OK" if row["available"] else (row["quarantined_reason"] or "COOLDOWN/EXHAUSTED")
+            status = row["status"].upper()
+            if row["last_error"]:
+                status += ": " + row["last_error"]
+            usage = row["usage"]
+            run = usage["run"]
+            daily = usage["daily"]
+            monthly = usage["monthly"]
             lines.append(
                 f"| `{r.route_id}` | {r.provider} | {r.quality_tier} | "
-                f"{r.tokens_used:,} / {r.token_budget:,} | {r.requests_used}/{r.request_budget} | {status} |"
+                f"{run['tokens']:,} tok / {run['requests']} req | "
+                f"{daily['tokens']:,} tok / {daily['requests']} req ({daily['utc_date'] or 'n/a'}) | "
+                f"{monthly['tokens']:,} tok / {monthly['requests']} req ({monthly['utc_month'] or 'n/a'}) | {status} |"
             )
+        unused_healthy = sum(1 for row in brief if row["route_id"] not in {item["route_id"] for item in used_or_failed} and row["available"])
+        lines.append(f"\n- Healthy routes not used: **{unused_healthy}**.")
+        lines.append("- Daily/monthly totals are local estimates of AI Team calls, not live provider-dashboard quota readings.")
 
         lines.extend([
             "",
@@ -401,6 +475,17 @@ class TaskStatusReport:
             "draft_pr_url": self.draft_pr_url,
             "subtasks": [s.__dict__ for s in self.subtasks],
             "quota_snapshot": ledger.supervisor_brief(),
+            "quota_usage": {
+                row["route_id"]: {
+                    "run": row["usage"]["run"],
+                    "daily": row["usage"]["daily"],
+                    "monthly": row["usage"]["monthly"],
+                    "status": row["status"],
+                    "last_error": row["last_error"],
+                    "last_updated_utc": row["last_updated_utc"],
+                }
+                for row in ledger.supervisor_brief()
+            },
             "recommended_next_step": self.recommended_next_step,
         }
         json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -538,8 +623,17 @@ def save_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger) ->
                 "json_errors": route.json_errors,
                 "avg_latency_ms": route.avg_latency_ms,
                 "avg_tokens": route.avg_tokens,
+                "tokens_day": route.tokens_day,
+                "requests_day": route.requests_day,
+                "usage_day_utc": route.usage_day_utc,
+                "tokens_month": route.tokens_month,
+                "requests_month": route.requests_month,
+                "usage_month_utc": route.usage_month_utc,
+                "status": route.status,
+                "last_error": route.last_error,
+                "last_updated_utc": route.last_updated_utc,
             })
-    _atomic_json_write(target, {"version": 1, "routes": rows})
+    _atomic_json_write(target, {"version": 2, "routes": rows})
     return target
 
 
@@ -549,7 +643,7 @@ def load_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger, *,
     if not source.is_file():
         return []
     payload = json.loads(source.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict) or payload.get("version") != 1 or not isinstance(payload.get("routes"), list):
+    if not isinstance(payload, dict) or payload.get("version") not in {1, 2} or not isinstance(payload.get("routes"), list):
         raise ValueError("Invalid provider health cache schema.")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     restored: list[str] = []
@@ -565,6 +659,26 @@ def load_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger, *,
             route.json_errors = max(0, min(route.attempts, int(row.get("json_errors", 0))))
             route.avg_latency_ms = max(0.0, float(row.get("avg_latency_ms", 0.0)))
             route.avg_tokens = max(0.0, float(row.get("avg_tokens", 0.0)))
+            day_key = current.strftime("%Y-%m-%d")
+            month_key = current.strftime("%Y-%m")
+            if row.get("usage_day_utc") == day_key:
+                route.tokens_day = max(0, int(row.get("tokens_day", 0)))
+                route.requests_day = max(0, int(row.get("requests_day", 0)))
+                route.usage_day_utc = day_key
+            else:
+                route.tokens_day = route.requests_day = 0
+                route.usage_day_utc = day_key
+            if row.get("usage_month_utc") == month_key:
+                route.tokens_month = max(0, int(row.get("tokens_month", 0)))
+                route.requests_month = max(0, int(row.get("requests_month", 0)))
+                route.usage_month_utc = month_key
+            else:
+                route.tokens_month = route.requests_month = 0
+                route.usage_month_utc = month_key
+            route.status = str(row.get("status", "unused"))[:24]
+            route.last_error = str(row.get("last_error", ""))[:160]
+            route.last_updated_utc = str(row.get("last_updated_utc", ""))[:40]
+            # tokens_run/requests_run intentionally start at zero for each new process/run.
             expiry_text = str(row.get("quarantine_expires_at", "") or "")
             saved_reason = str(row.get("quarantine_reason", "") or "")
             if row.get("quarantined") and saved_reason.startswith("Permanent unavailable:"):
