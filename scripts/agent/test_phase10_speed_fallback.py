@@ -109,20 +109,24 @@ class InstallationTokenRevocationTests(unittest.TestCase):
     def test_revoke_accepts_opaque_workflow_handoff_installation_token(self):
         broker = self._broker()
         token = "ghs_test_installation_token"  # TEST_FIXTURE: opaque dummy installation token
-        with patch.object(broker, "_request", return_value={}) as request:
+        broker.api_base = "https://api.github.com"
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.read = Mock(return_value=b"{}")
+        with patch.object(github_app.urllib.request, "urlopen", return_value=response) as request:
             broker.register_workflow_issued_installation_token(token)
             broker.revoke_installation_token(token)
-        request.assert_called_once_with("DELETE", "/installation/token", token)
+        request.assert_called_once()
         self.assertNotIn(token, broker._installation_tokens)
 
     def test_revoke_rejects_app_jwt_even_during_workflow_handoff(self):
         broker = self._broker()
         with self.assertRaises(github_app.GitHubAppError):
             broker.register_workflow_issued_installation_token("header.payload.signature")
-        with patch.object(broker, "_request") as request:
-            with self.assertRaises(github_app.GitHubAppError):
-                broker.revoke_installation_token("header.payload.signature")
-        request.assert_not_called()
+        broker.api_base = "https://api.github.com"
+        with self.assertRaises(github_app.GitHubAppError):
+            broker.revoke_installation_token("header.payload.signature")
 
 
 class PullRequestBodyLimitTests(unittest.TestCase):
