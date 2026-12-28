@@ -6,7 +6,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -110,10 +110,9 @@ class InstallationTokenRevocationTests(unittest.TestCase):
         broker = self._broker()
         token = "ghs_test_installation_token"  # TEST_FIXTURE: opaque dummy installation token
         broker.api_base = "https://api.github.com"
-        response = Mock()
-        response.__enter__ = Mock(return_value=response)
-        response.__exit__ = Mock(return_value=False)
-        response.read = Mock(return_value=b"{}")
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = b"{}"
         with patch.object(github_app.urllib.request, "urlopen", return_value=response) as request:
             broker.register_workflow_issued_installation_token(token)
             broker.revoke_installation_token(token)
