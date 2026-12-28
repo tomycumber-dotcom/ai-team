@@ -1262,7 +1262,6 @@ def validate_specialist_quality_report(work_type: str, report: str, expected_sha
         trailer = re.search(
             r"(?m)^TEST_VERDICT:\s*(PASS|FAIL)\s*\nTESTED_SHA:\s*([0-9a-f]{7,40})\s*\Z",
             report,
-            re.IGNORECASE,
         )
         test_passed = re.search(r"(?mi)^- (?:test|python_tests): passed(?:\s|$)", report)
         if not trailer:
