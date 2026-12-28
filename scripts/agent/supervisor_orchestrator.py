@@ -401,13 +401,13 @@ def redact_sensitive_text(value: object) -> str:
 
 
 _PUBLIC_SECRET_PATTERNS = (
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----"), "[REDACTED PRIVATE KEY]"),
-    (re.compile(r"\\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\\b"), "[REDACTED GITHUB TOKEN]"),
-    (re.compile(r"\\b(?:AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9_-]{24,}|xai-[A-Za-z0-9_-]{24,})\\b"), "[REDACTED API KEY]"),
-    (re.compile(r"(?i)(\\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password)\\s*[:=]\\s*[\"']?)[^\\s\"',;]+"), r"\\1[REDACTED]"),
-    (re.compile(r"(?i)https?://(?:localhost|127(?:\\.\\d{1,3}){3}|10(?:\\.\\d{1,3}){3}|192\\.168(?:\\.\\d{1,3}){2}|172\\.(?:1[6-9]|2\\d|3[01])(?:\\.\\d{1,3}){2}|[A-Za-z0-9.-]+\\.local)(?::\\d+)?[^\\s]*"), "[REDACTED PRIVATE URL]"),
-    (re.compile(r"(?i)https?://[^\\s/@:]+:[^\\s/@]+@[^\\s]+"), "[REDACTED PRIVATE URL]"),
-    (re.compile(r"\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b"), "[REDACTED EMAIL]"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"), "[REDACTED PRIVATE KEY]"),
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"), "[REDACTED GITHUB TOKEN]"),
+    (re.compile(r"\b(?:AIza[0-9A-Za-z_-]{30,}|sk-[A-Za-z0-9_-]{24,}|xai-[A-Za-z0-9_-]{24,})\b"), "[REDACTED API KEY]"),
+    (re.compile(r"(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password)\s*[:=]\s*[\"']?)[^\s\"',;]+"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)https?://(?:localhost|127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|[A-Za-z0-9.-]+\.local)(?::\d+)?[^\s]*"), "[REDACTED PRIVATE URL]"),
+    (re.compile(r"(?i)https?://[^\s/@:]+:[^\s/@]+@[^\s]+"), "[REDACTED PRIVATE URL]"),
+    (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[REDACTED EMAIL]"),
 )
 
 
@@ -3073,7 +3073,7 @@ def build_success_report(
         f"- Repository: {repository}\n"
         f"- Branch: {branch}\n"
         "- Merge: Not performed\n\n"
-        "## Human task\n\n" + task + "\n\n"
+        "## Human task\n\n[Task text withheld from public report.]\n\n"
         "## Active supervisor report\n\n" + report + "\n\n"
         "## Machine-recorded execution audit\n\n"
         + "\n".join(
