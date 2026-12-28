@@ -1,0 +1,62 @@
+PHASE 12 — FINAL POLISH REPORT
+================================
+
+Scope
+-----
+Branch: fix/phase12-loop-cap-test-verdict-log-dedupe
+Base: main
+Trigger evidence: live run #60 / 52375105183.
+This patch is limited to the specialist turn cap, testing-specialist execution/report
+gate, Tier 3 routing-history deduplication, and mocked offline regression tests.
+
+1. CHANGES
+
+A. Simple-task specialist loop cap
+- Simple tasks now pass AGENT_MAX_CODER_TURNS=8 to delegated specialists.
+- run_agent.py clamps the requested value to the existing configured MAX_CODER_TURNS;
+  non-simple tasks retain the configured default. The cap is a hard per-process turn
+  ceiling and does not change route permissions, token budgets, or security policy.
+
+B. Testing specialist report acceptance and fallback
+- The testing prompt explicitly requires an actual run_check tool invocation
+  (checks.run capability); written instructions or proposed commands are not evidence.
+- A testing specialist cannot exit successfully unless its process recorded at least
+  one successful run_check result.
+- The supervisor validates the testing report and exact tested HEAD SHA inside each
+  candidate-route attempt. A narrative-only, malformed, failed, or stale-SHA report
+  is treated as a failed attempt, so the next eligible route can be tried.
+- The report contract requires the exact TEST_VERDICT: and TESTED_SHA: lines at its end.
+
+C. Tier 3 routing-history deduplication
+- tier3_deferred and tier3_skipped are recorded once per (layer, stage, event)
+  during the current run. Other audit events and Tier 3 routing protections are unchanged.
+
+2. OFFLINE REGRESSION TESTS
+- Simple-task turn cap is limited to 8 and cannot increase the configured global cap.
+- Narrative-only test report is rejected; verdict and exact SHA are required.
+- Testing specialist is rejected unless a successful run_check result was recorded.
+- Repeated Tier 3 event for the same layer/stage is recorded once; a different stage
+  remains independently reportable.
+
+3. FILES CHANGED AND git diff --stat
+------------------------------------
+Pending final comparison against main; exact git diff --stat will be recorded here
+after the report file is included in the branch diff.
+
+4. VALIDATION
+-------------
+AI Team Validation: pending PR-triggered offline CI result.
+Sensitive File Guard: pending PR-triggered guard result.
+The ai-team-orchestrator.yml workflow was not dispatched or run.
+
+5. SAFETY CONFIRMATION
+----------------------
+- 0 live AI model calls.
+- 0 AI-provider API calls.
+- 0 quota consumption.
+- 0 secret or variable values accessed, printed, modified, or exposed.
+- No orchestrator workflow execution.
+- No changes to main, no auto-merge, and no branch deletion.
+- Phase 9–11 protections, including guard/default-deny, least privilege, Smart Resume,
+  environment allowlist, sanitization, quota tracking, and Tier 3 protection, were not
+  intentionally weakened or removed.
