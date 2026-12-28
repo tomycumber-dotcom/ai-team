@@ -1259,14 +1259,17 @@ def validate_specialist_quality_report(work_type: str, report: str, expected_sha
             return False, "Independent reviewer requested changes."
         return True, "Reviewer approved the exact current HEAD SHA."
     if work_type == "testing":
-        verdict = re.search(r"(?m)^TEST_VERDICT:\s*(PASS|FAIL)\s*$", report)
-        tested_sha = re.search(r"(?m)^TESTED_SHA:\s*([0-9a-f]{7,40})\s*$", report, re.IGNORECASE)
+        trailer = re.search(
+            r"(?m)^TEST_VERDICT:\s*(PASS|FAIL)\s*\nTESTED_SHA:\s*([0-9a-f]{7,40})\s*\Z",
+            report,
+            re.IGNORECASE,
+        )
         test_passed = re.search(r"(?mi)^- (?:test|python_tests): passed(?:\s|$)", report)
-        if not verdict or not tested_sha:
-            return False, "Testing report is missing the required verdict or tested SHA."
-        if tested_sha.group(1).lower() != expected_sha.lower():
+        if not trailer:
+            return False, "Testing report is missing the required verdict or tested SHA at the end."
+        if trailer.group(2).lower() != expected_sha.lower():
             return False, "Testing report refers to a different HEAD SHA."
-        if verdict.group(1) != "PASS" or not test_passed:
+        if trailer.group(1).upper() != "PASS" or not test_passed:
             return False, "Testing report lacks a successful recorded test check."
         return True, "Test check passed on the exact current HEAD SHA."
     return True, "No specialized verdict contract applies to this work type."
