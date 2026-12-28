@@ -156,26 +156,52 @@ class Phase5PersistentCacheTests(unittest.TestCase):
 
 
 class Phase5ResumeTests(unittest.TestCase):
-    def test_completed_subtasks_are_resumed_and_incomplete_ones_are_not(self):
+    def test_completed_subtasks_require_matching_current_file_blob_shas(self):
         binding = {
             "target_repo": "owner/repo",
             "task_fingerprint": orchestrator.normalized_task_fingerprint("same task"),
             "base_sha": "f" * 40,
         }
-        raw = json.dumps({**binding, "subtasks": [
-            {"subtask_id": "done-1", "title": "Finished", "state": "COMPLETED", "files_changed": ["a.py"]},
-            {"subtask_id": "pending-1", "title": "Pending", "state": "PENDING"},
-            {"subtask_id": "blocked-1", "title": "Blocked", "state": "BLOCKED"},
-        ]})
-        rows, ids, message = orchestrator.parse_resume_status_json(raw, **{
-            "target_repo": binding["target_repo"],
-            "task_fingerprint": binding["task_fingerprint"],
-            "base_sha": binding["base_sha"],
-        })
+        tracked_file = "scripts/agent/test_phase5_v2.py"
+        current_blob_sha = "fec6705851f831b2680fa0306fe5b46367ea2157"
+        completed = {
+            "subtask_id": "done-1",
+            "title": "Finished",
+            "state": "COMPLETED",
+            "files_changed": [tracked_file],
+            "file_shas": {tracked_file: current_blob_sha},
+        }
+        pending = {"subtask_id": "pending-1", "title": "Pending", "state": "PENDING"}
+        blocked = {"subtask_id": "blocked-1", "title": "Blocked", "state": "BLOCKED"}
+
+        def parse(subtasks):
+            raw = json.dumps({**binding, "subtasks": subtasks})
+            return orchestrator.parse_resume_status_json(raw, **binding)
+
+        rows, ids, message = parse([completed, pending, blocked])
         self.assertEqual(ids, {"done-1"})
         self.assertEqual(len(rows), 1)
         self.assertIn("COMPLETED (resumed)", rows[0].summary)
         self.assertIn("1 completed", message)
+        self.assertEqual(rows[0].file_shas, {tracked_file: current_blob_sha})
+
+        missing_sha = {**completed, "file_shas": {}}
+        rows, ids, message = parse([missing_sha])
+        self.assertEqual(rows, [])
+        self.assertEqual(ids, set())
+        self.assertIn("malformed or unverified", message)
+
+        mismatched_sha = {**completed, "file_shas": {tracked_file: "0" * 40}}
+        rows, ids, message = parse([mismatched_sha])
+        self.assertEqual(rows, [])
+        self.assertEqual(ids, set())
+        self.assertIn("malformed or unverified", message)
+
+        malformed_sha = {**completed, "file_shas": {tracked_file: "not-a-git-sha"}}
+        rows, ids, message = parse([malformed_sha])
+        self.assertEqual(rows, [])
+        self.assertEqual(ids, set())
+        self.assertIn("malformed or unverified", message)
 
     def test_empty_and_malformed_resume_inputs_fail_safe_to_full_execution(self):
         binding = {
