@@ -117,6 +117,24 @@ def _filter_provider_daily_quota_routes(route_ids, route_catalog=None):
     return eligible
 
 
+def _limit_simple_specialist_fallbacks(route_ids, route_catalog, *, max_fallbacks: int = 6):
+    """Keep at most one route per provider and no more than six fallback providers for simple work."""
+    selected = []
+    seen_providers = set()
+    for route_id in route_ids:
+        route = route_catalog.get(route_id)
+        if route is None:
+            continue
+        provider_key = route.provider.casefold()
+        if provider_key in seen_providers:
+            continue
+        if selected and len(selected) > max_fallbacks:
+            break
+        selected.append(route_id)
+        seen_providers.add(provider_key)
+    return selected
+
+
 def _rank_routes_for_task(
     layer: str, *, work_type: str = "planning",
     required_capabilities=None, avoid_provider: str | None = None,
@@ -1406,6 +1424,10 @@ def run_delegated_specialist(
             avoid_provider=(available_routes[route].provider if route in available_routes else LAST_PROVIDER_USED),
         )
     candidate_ids = _filter_provider_daily_quota_routes(candidate_ids, available_routes)
+    if CURRENT_TASK_COMPLEXITY == "simple":
+        candidate_ids = _limit_simple_specialist_fallbacks(
+            candidate_ids, available_routes, max_fallbacks=6
+        )
     if not candidate_ids:
         raise PermissionError(
             f"No currently executable tool-calling route can accept the delegated {work_type} task; provider daily quota circuits may be open."
