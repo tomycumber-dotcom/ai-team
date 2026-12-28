@@ -355,6 +355,14 @@ class GitHubAppTokenBroker:
             "visibility": result.get("visibility"),
         }
 
+    def register_workflow_issued_installation_token(self, token: str) -> None:
+        """Restore trusted issuance provenance when a token crosses GitHub Actions steps."""
+        if not isinstance(token, str) or not token.strip() or not token.startswith("ghs_"):
+            raise GitHubAppError(
+                "Workflow token handoff requires a GitHub installation token (ghs_ prefix); App JWTs are rejected."
+            )
+        self._installation_tokens.add(token)
+
     def revoke_installation_token(self, token: str) -> None:
         self._request("DELETE", "/installation/token", token)
         self._pending_revocations.discard(token)

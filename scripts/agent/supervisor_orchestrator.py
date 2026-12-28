@@ -39,6 +39,8 @@ QUOTA_LEDGER: ProviderQuotaLedger | None = None
 QUOTA_ROUTE_CATALOG: dict[str, Any] = {}
 PREFLIGHTED_ROUTE_IDS: set[str] = set()
 SUPERVISOR_FAILED_PROVIDERS: set[str] = set()
+ACTIVE_SUPERVISOR_ROUTE_ID: str | None = None
+FAILED_SUPERVISOR_ROUTE_IDS: set[str] = set()
 TASK_OUTCOMES: list[SubtaskOutcome] = []
 RUN_TERMINAL_STATE = "PENDING"
 RUN_TERMINAL_ERROR = ""
@@ -333,11 +335,13 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
 
 
 def reset_provider_usage() -> None:
-    """Reset per-process provider accounting for a new run or isolated test."""
-    global LAST_PROVIDER_USED
+    """Reset per-process provider accounting and sticky routing for a new run or isolated test."""
+    global LAST_PROVIDER_USED, ACTIVE_SUPERVISOR_ROUTE_ID
     PROVIDER_USAGE.clear()
     LAST_PROVIDER_USED = None
     SUPERVISOR_FAILED_PROVIDERS.clear()
+    ACTIVE_SUPERVISOR_ROUTE_ID = None
+    FAILED_SUPERVISOR_ROUTE_IDS.clear()
 
 
 def record_provider_use(provider: str, *, kind: str = "call") -> None:
@@ -1222,6 +1226,33 @@ def validate_specialist_quality_report(work_type: str, report: str, expected_sha
     return True, "No specialized verdict contract applies to this work type."
 
 
+def issue_specialist_route_grant(
+    control_plane: SupervisorControlPlane,
+    *,
+    agent_id: str,
+    role: str,
+    capabilities: set[str],
+    ttl_seconds: int,
+    work_type: str,
+    route_id: str,
+    previous_grant=None,
+):
+    """Revoke the previous route-bound grant and issue a fresh grant for the active route."""
+    if previous_grant is not None:
+        if not control_plane.revoke(previous_grant.grant_id):
+            raise RuntimeError("Previous route-bound task grant could not be revoked before fallback.")
+    task_id = "TASK_" + os.environ.get("GITHUB_RUN_ID", "LOCAL") + "_" + uuid.uuid4().hex[:10]
+    return control_plane.delegate(
+        task_id=task_id,
+        agent_id=agent_id,
+        role=role,
+        capabilities=capabilities,
+        ttl_seconds=max(1, min(int(ttl_seconds), 3600)),
+        work_type=work_type,
+        route_id=route_id,
+    )
+
+
 def run_delegated_specialist(
     control_plane: SupervisorControlPlane,
     task: str,
@@ -1306,44 +1337,9 @@ def run_delegated_specialist(
     with BRANCH_SYNC_LOCK:
         synchronize_task_branch(control_plane, agent_id + "-pre")
         before_agent_sha = current_head_sha()
-    task_id = "TASK_" + os.environ.get("GITHUB_RUN_ID", "LOCAL") + "_" + uuid.uuid4().hex[:10]
-    grant = control_plane.delegate(
-        task_id=task_id,
-        agent_id=agent_id,
-        role=role,
-        capabilities=capabilities,
-        ttl_seconds=max(1, min(ttl, 3600)),
-        work_type=work_type,
-        route_id=candidate_ids[0],
-    )
+    grant = None
+    report_path = None
     try:
-        report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
-        env = specialist_environment()
-        env.update({
-            "TASK_TEXT": subtask,
-            "TASK_AGENT_ID": agent_id,
-            "TASK_GRANT_JSON": json.dumps(grant.to_wire()),
-            "PERMISSION_VERIFY_KEY": control_plane.permissions.public_key,
-            "DELEGATED_GITHUB_TOKEN": control_plane.delegated_token(grant.grant_id),
-            "AGENT_ROLE": role,
-            "AGENT_WORK_TYPE": work_type,
-            "DELEGATED_SPECIALIST_MODE": "true",
-            "SUPERVISOR_PLAN": json.dumps({
-                "objective": subtask[:500],
-                "task_type": (
-                    "inspection" if work_type in {"review", "inspection", "operations"}
-                    else "testing" if work_type == "testing"
-                    else "implementation"
-                ),
-                "implementation_plan": ["Execute only the assigned subtask."],
-                "acceptance_criteria": ["Report actual results and changed files."],
-                "likely_files": [],
-                "delegation": [],
-                "risks_and_gates": ["Capabilities are limited to the signed task grant."],
-            }),
-            "AGENT_REPORT_PATH": str(report_path),
-            "GITHUB_REPOSITORY": control_plane.repository,
-        })
         runner = ROOT / "scripts" / "agent" / "run_agent.py"
         ORCHESTRATION_AUDIT.append({
             "event": "delegation_issued",
@@ -1372,6 +1368,43 @@ def run_delegated_specialist(
                 route_failures.append(f"{candidate_id}: missing credential {attempt_route.secret_name}")
                 print(f"MODEL FALLBACK — {candidate_id} failed: {route_failures[-1]}")
                 continue
+            grant = issue_specialist_route_grant(
+                control_plane,
+                agent_id=agent_id,
+                role=role,
+                capabilities=capabilities,
+                ttl_seconds=ttl,
+                work_type=work_type,
+                route_id=candidate_id,
+                previous_grant=grant,
+            )
+            report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
+            env = specialist_environment()
+            env.update({
+                "TASK_TEXT": subtask,
+                "TASK_AGENT_ID": agent_id,
+                "TASK_GRANT_JSON": json.dumps(grant.to_wire()),
+                "PERMISSION_VERIFY_KEY": control_plane.permissions.public_key,
+                "DELEGATED_GITHUB_TOKEN": control_plane.delegated_token(grant.grant_id),
+                "AGENT_ROLE": role,
+                "AGENT_WORK_TYPE": work_type,
+                "DELEGATED_SPECIALIST_MODE": "true",
+                "SUPERVISOR_PLAN": json.dumps({
+                    "objective": subtask[:500],
+                    "task_type": (
+                        "inspection" if work_type in {"review", "inspection", "operations"}
+                        else "testing" if work_type == "testing"
+                        else "implementation"
+                    ),
+                    "implementation_plan": ["Execute only the assigned subtask."],
+                    "acceptance_criteria": ["Report actual results and changed files."],
+                    "likely_files": [],
+                    "delegation": [],
+                    "risks_and_gates": ["Capabilities are limited to the signed task grant."],
+                }),
+                "AGENT_REPORT_PATH": str(report_path),
+                "GITHUB_REPOSITORY": control_plane.repository,
+            })
             attempt_env = env.copy()
             attempt_env[attempt_route.secret_name] = route_key_value
             attempt_env["AGENT_ROUTE"] = candidate_id
@@ -1595,14 +1628,15 @@ def run_delegated_specialist(
         })
         raise
     finally:
-        revoked = control_plane.revoke(grant.grant_id)
-        ORCHESTRATION_AUDIT.append({
-            "event": "delegation_revoked" if revoked else "delegation_revocation_pending",
-            "agent_id": agent_id,
-            "role": role,
-            "work_type": work_type,
-            "grant_id": grant.grant_id,
-        })
+        if grant is not None:
+            revoked = control_plane.revoke(grant.grant_id)
+            ORCHESTRATION_AUDIT.append({
+                "event": "delegation_revoked" if revoked else "delegation_revocation_pending",
+                "agent_id": agent_id,
+                "role": role,
+                "work_type": work_type,
+                "grant_id": grant.grant_id,
+            })
 
 
 
@@ -2023,7 +2057,10 @@ def _fallback_supervisor_routes(*, include_lazy: bool = False):
             for state in ranked
             if state.route_id in QUOTA_ROUTE_CATALOG
             and state.provider.casefold() not in SUPERVISOR_FAILED_PROVIDERS
+            and state.route_id not in FAILED_SUPERVISOR_ROUTE_IDS
         ]
+        if ACTIVE_SUPERVISOR_ROUTE_ID:
+            available.sort(key=lambda item: (item[0] != ACTIVE_SUPERVISOR_ROUTE_ID,))
         preflighted = [item for item in available if item[0] in _preflighted_route_ids()]
         if not include_lazy:
             return preflighted
@@ -2262,6 +2299,7 @@ def _fallback_messages(contents):
 
 def _generate_with_openai_fallback(contents, config, stage, acceptance_context=None):
     """Rotate through every healthy tool-capable route for any supervisor stage."""
+    global ACTIVE_SUPERVISOR_ROUTE_ID
     from types import SimpleNamespace
     from openai import OpenAI
     from google.genai import types
@@ -2270,6 +2308,10 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
     failures: list[str] = []
     control_loop = stage == "supervisor control loop"
     routes = _fallback_supervisor_routes(include_lazy=control_loop)
+    if control_loop:
+        routes = [item for item in routes if item[0] not in FAILED_SUPERVISOR_ROUTE_IDS]
+        if ACTIVE_SUPERVISOR_ROUTE_ID:
+            routes.sort(key=lambda item: (item[0] != ACTIVE_SUPERVISOR_ROUTE_ID,))
     if not routes:
         budget_limited = bool(
             control_loop and QUOTA_LEDGER is not None
@@ -2396,6 +2438,8 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                 route_id, success=True,
                 tokens_used=int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0),
             )
+            if control_loop:
+                ACTIVE_SUPERVISOR_ROUTE_ID = route_id
             ORCHESTRATION_AUDIT.append({
                 "event": "supervisor_fallback_used",
                 "route_id": route_id,
@@ -2410,6 +2454,10 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
             )
         except Exception as exc:
             _record_route_result(route_id, success=False, error=exc)
+            if control_loop:
+                FAILED_SUPERVISOR_ROUTE_IDS.add(route_id)
+                if ACTIVE_SUPERVISOR_ROUTE_ID == route_id:
+                    ACTIVE_SUPERVISOR_ROUTE_ID = None
             reason = f"{type(exc).__name__}: {redact_sensitive_text(exc)}"
             failures.append(f"{route_id} ({route.provider}/{route.model}): {reason[:500]}")
             ORCHESTRATION_AUDIT.append({
@@ -2481,11 +2529,15 @@ def generate_gemini_with_retries(
         winner = ranked[0] if ranked else None
         if not winner or winner.provider.casefold() != "gemini" or winner.model != model:
             client = None
+    if stage == "supervisor control loop" and ACTIVE_SUPERVISOR_ROUTE_ID:
+        return _generate_with_openai_fallback(contents, config, stage, acceptance_context)
     if client is None:
         return _generate_with_openai_fallback(contents, config, stage, acceptance_context)
     last_error: Exception | None = None
     short_429_retries = 0
     gemini_route_id = _route_id_for_provider("Gemini", model)
+    if stage == "supervisor control loop" and gemini_route_id in FAILED_SUPERVISOR_ROUTE_IDS:
+        return _generate_with_openai_fallback(contents, config, stage, acceptance_context)
     for attempt in range(len(GEMINI_RETRY_DELAYS) + 1):
         if stage == "supervisor control loop" and QUOTA_LEDGER is not None:
             estimated_tokens = estimate_history_tokens(contents, max_output_tokens=7000)
@@ -2521,6 +2573,8 @@ def generate_gemini_with_retries(
             # Every failed Gemini control-loop request, including 503 and daily 429,
             # is recorded exactly once before retry/rotation decisions.
             _record_route_result(gemini_route_id, success=False, error=exc)
+            if stage == "supervisor control loop" and gemini_route_id:
+                FAILED_SUPERVISOR_ROUTE_IDS.add(gemini_route_id)
             if is_provider_auth_or_billing_error(exc):
                 SUPERVISOR_FAILED_PROVIDERS.add("gemini")
                 break
@@ -2914,7 +2968,7 @@ Use tools until the work is actually complete. Review every specialist report an
     tool_calls = 0
     max_tool_calls = 45
     final_review_rounds = 0
-    max_final_review_rounds = 3
+    max_final_review_rounds = 1 if CURRENT_TASK_COMPLEXITY == "simple" else 3
     while tool_calls < max_tool_calls:
         compacted = compact_history_tool_results(history, types)
         if compacted:
