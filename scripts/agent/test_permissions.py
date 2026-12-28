@@ -211,6 +211,30 @@ class GitHubAppScopeTests(unittest.TestCase):
              {"permissions": minimal, "repository_ids": [1]}),
         )
 
+    def test_supervisor_token_works_when_installation_has_only_minimal_permissions(self) -> None:
+        broker = GitHubAppTokenBroker(
+            app_id="123",
+            private_key="-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----",
+            installation_id="456",
+        )
+        minimal = {"metadata": "read", "contents": "write"}
+        with (
+            patch.object(broker, "installed_permissions", return_value=minimal),
+            patch.object(broker, "_app_jwt", return_value="app-jwt"),
+            patch.object(broker, "_request", return_value={
+                "token": "root",
+                "permissions": minimal,
+                "repositories": [{"id": 1, "name": "repo"}],
+            }) as request,
+        ):
+            result = broker.mint_supervisor_token(repository_ids=[1])
+        self.assertEqual(result["token"], "root")
+        self.assertEqual(result["permissions"], minimal)
+        self.assertEqual(
+            request.call_args.args[3],
+            {"permissions": minimal, "repository_ids": [1]},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
