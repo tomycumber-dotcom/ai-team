@@ -36,8 +36,8 @@ Incremental git diff --stat (only the three test files and this report):
  scripts/agent/test_permissions.py              | 25 +++++++++++++++++---------
  scripts/agent/test_phase5_v2.py                | 37 ++++++++++++++++++++++++++++++-----------
  scripts/agent/test_supervisor_orchestrator.py  | 9 +++++++++-
- PHASE9B_LEGACY_TESTS_SYNC_REPORT.txt           | 57 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++
- 4 files changed, 128 insertions(+), 33 deletions(-)
+ PHASE9B_LEGACY_TESTS_SYNC_REPORT.txt           | 56 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 127 insertions(+), 33 deletions(-)
 
 Verification:
 - AI Team Validation run #823: SUCCESS; 263 tests ran, 263 passed, 0 failures.
