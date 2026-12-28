@@ -61,6 +61,8 @@ def classify_task_complexity(task: str, likely_files=None) -> tuple[str, str]:
         "refactor", "restructure", "multi-file", "multiple files", "cross-cutting",
         "cryptograph", "authentication", "authorization", "permissions",
         "infrastructure", "concurrency", "orchestration",
+        "أمان", "امني", "أمني", "ثغرة", "ثغرات", "ترحيل", "معمارية",
+        "معماري", "إعادة هيكلة", "اعادة هيكلة", "تشفير", "مصادقة", "صلاحيات",
     )
     if len(paths) >= 4:
         return "complex", f"{len(paths)} distinct file paths indicate a multi-file change"
@@ -69,8 +71,15 @@ def classify_task_complexity(task: str, likely_files=None) -> tuple[str, str]:
         return "complex", "high-risk or architectural signal(s): " + ", ".join(matched[:5])
     if len(paths) >= 3 or any(term in text for term in ("bug", "fallback", "integration", "workflow", "test suite", "several")):
         return "medium", "multiple-file, integration, debugging, or test-work signal"
-    if any(term in text for term in ("create a file", "add a file", "new file", "create a function", "add a function", "simple function", "small function", "single file", "one file", "small test", "two files", "unit test", "documentation", "write docs", "typo", "rename")):
-        return "simple", "bounded single-file or documentation task signal"
+    simple_signals = (
+        "create a file", "add a file", "new file", "create a function", "add a function",
+        "simple function", "small function", "single file", "one file", "small test",
+        "two files", "unit test", "documentation", "write docs", "typo", "rename",
+        "بسيط", "بسيطة", "صغير", "صغيرة", "اختبار", "أنشئ ملف", "انشئ ملف",
+        "دالة واحدة", "ملفين", "ملف واحد", "أنشئ دالة", "انشئ دالة",
+    )
+    if any(term in text for term in simple_signals):
+        return "simple", "bounded single-file or simple Arabic task signal"
     return "medium", "default conservative classification; insufficient evidence for simple"
 
 
@@ -193,9 +202,12 @@ def _record_route_result(route_id: str, *, success: bool, error=None, tokens_use
     permanent_code = classify_permanent_route_error(error) if error is not None else ""
     code = permanent_code or ("429_DAILY" if daily else None)
     if error is not None:
-        match = re.search(r"(?<!\d)(429|503|502|504|408)(?!\d)", message)
-        if match:
-            code = code or match.group(1)
+        if is_tpm_limit_error(error):
+            code = "413_TPM"
+        else:
+            match = re.search(r"(?<!\d)(429|503|502|504|408)(?!\d)", message)
+            if match:
+                code = code or match.group(1)
     QUOTA_LEDGER.record_call(
         route_id, tokens_used=tokens_used, success=success,
         error_code=code, daily_quota_hit=daily,
@@ -646,11 +658,20 @@ def compact_history_tool_results(
     return compacted
 
 
+def is_tpm_limit_error(error: Exception) -> bool:
+    """Identify request-size and tokens-per-minute limits as temporary route skips."""
+    message = str(error).casefold()
+    code = getattr(error, "status_code", None) or getattr(error, "code", None)
+    return str(code) == "413" or any(
+        marker in message for marker in ("413", "rate_limit_exceeded", "request too large", "tpm", "tokens per minute")
+    )
+
+
 def is_transient_provider_error(error: Exception) -> bool:
     """Identify temporary capacity, rate-limit, and gateway failures."""
     message = str(error).upper()
     code = getattr(error, "code", None) or getattr(error, "status_code", None)
-    return str(code) in {"408", "429", "500", "502", "503", "504", "529"} or any(
+    return str(code) in {"408", "413", "429", "500", "502", "503", "504", "529"} or is_tpm_limit_error(error) or any(
         marker in message for marker in TRANSIENT_PROVIDER_MARKERS
     ) or is_daily_quota_error(error)
 
@@ -1239,7 +1260,8 @@ def issue_specialist_route_grant(
 ):
     """Revoke the previous route-bound grant and issue a fresh grant for the active route."""
     if previous_grant is not None:
-        if not control_plane.revoke(previous_grant.grant_id):
+        previous_grant_id = getattr(previous_grant, "grant_id", None)
+        if previous_grant_id and not control_plane.revoke(previous_grant_id):
             raise RuntimeError("Previous route-bound task grant could not be revoked before fallback.")
     task_id = "TASK_" + os.environ.get("GITHUB_RUN_ID", "LOCAL") + "_" + uuid.uuid4().hex[:10]
     return control_plane.delegate(
@@ -1341,18 +1363,6 @@ def run_delegated_specialist(
     report_path = None
     try:
         runner = ROOT / "scripts" / "agent" / "run_agent.py"
-        ORCHESTRATION_AUDIT.append({
-            "event": "delegation_issued",
-            "agent_id": agent_id,
-            "role": role,
-            "work_type": work_type,
-            "route": route,
-            "provider": selected_route.provider,
-            "model": selected_route.model,
-            "capabilities": sorted(capabilities),
-            "grant_id": grant.grant_id,
-            "expires_at": grant.expires_at,
-        })
         print(f"DELEGATION STARTED — agent={agent_id}, role={role}, work_type={work_type}, primary={selected_route.provider}/{selected_route.model}, capabilities={sorted(capabilities)}")
         result = None
         route_failures: list[str] = []
@@ -1378,6 +1388,20 @@ def run_delegated_specialist(
                 route_id=candidate_id,
                 previous_grant=grant,
             )
+            if getattr(grant, "route_id", candidate_id) != candidate_id:
+                raise RuntimeError("Issued signed task grant is not bound to the active worker route.")
+            ORCHESTRATION_AUDIT.append({
+                "event": "delegation_issued",
+                "agent_id": agent_id,
+                "role": role,
+                "work_type": work_type,
+                "route": candidate_id,
+                "provider": attempt_route.provider,
+                "model": attempt_route.model,
+                "capabilities": sorted(capabilities),
+                "grant_id": grant.grant_id,
+                "expires_at": grant.expires_at,
+            })
             report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
             env = specialist_environment()
             env.update({
@@ -2335,9 +2359,18 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
         raise RuntimeError(f"{reason}: no healthy cross-provider backup route is available.")
     blocked_providers: set[str] = set()
     budget_exhausted_routes: list[str] = []
+    if control_loop and CURRENT_TASK_COMPLEXITY == "simple":
+        # Preserve the latest tool exchange while removing stale conversational padding.
+        if len(messages) > 6:
+            messages = [messages[0], *messages[-5:]]
+        for message_index, item in enumerate(messages):
+            limit = 4200 if message_index == 0 else 1800
+            if len(item["content"]) > limit:
+                item["content"] = item["content"][:limit] + "\n[Simple-task context compacted]"
+    output_token_limit = 2200 if control_loop and CURRENT_TASK_COMPLEXITY == "simple" else 7000
     estimated_tokens = estimate_request_tokens(
         messages,
-        max_output_tokens=7000,
+        max_output_tokens=output_token_limit,
         extra_context_chars=len(json.dumps([*TOOL_DECLARATIONS, DELEGATE_DECLARATION], ensure_ascii=False)),
     ) if control_loop else 0
     for index, (route_id, route) in enumerate(routes):
@@ -2384,7 +2417,7 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
             kwargs = {
                 "model": route.model,
                 "messages": messages,
-                "max_tokens": 7000,
+                "max_tokens": output_token_limit if control_loop else 7000,
             }
             if stage == "supervisor control loop":
                 declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
@@ -2469,7 +2502,8 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                 "error": reason[:1000],
             })
             if control_loop and (
-                is_transient_provider_error(exc)
+                is_tpm_limit_error(exc)
+                or is_transient_provider_error(exc)
                 or is_provider_auth_or_billing_error(exc)
                 or is_daily_quota_error(exc)
             ):
