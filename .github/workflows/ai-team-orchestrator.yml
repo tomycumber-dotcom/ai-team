@@ -362,6 +362,7 @@ jobs:
           sys.path.insert(0, ".ai-team-engine/scripts/agent")
           from github_app import GitHubAppTokenBroker
           broker = GitHubAppTokenBroker.from_environment()
+          broker.register_workflow_issued_installation_token(os.environ["TARGET_TOKEN"])
           broker.revoke_installation_token(os.environ["TARGET_TOKEN"])
           print("TARGET_TOKEN_REVOKED")
           PY
