@@ -185,7 +185,9 @@ class ProviderQuotaLedger:
                 state.quarantined = True
                 state.quarantine_reason = "Daily quota exhausted"
                 state.quarantine_expires_at = _normalize_utc_timestamp(
-                    daily_reset_at or (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+                    daily_reset_at or (
+                        datetime.combine(current.date() + timedelta(days=1), datetime.min.time(), timezone.utc)
+                    ).isoformat()
                 )
                 self.provider_daily_exhaustion[state.provider.casefold()] = day_key
                 return
