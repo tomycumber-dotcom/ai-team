@@ -23,6 +23,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
     def test_orchestrator_initialization_uses_scoped_installation_token_for_repo_get(self):
         app_jwt = "header.payload.signature"
         installation_token = "ghs_repository_scoped_token"
+        minimal_permissions = {"contents": "write", "metadata": "read"}
         broker = GitHubAppTokenBroker(
             app_id="123456",
             private_key="-----BEGIN PRIVATE KEY-----\\nexample\\n-----END PRIVATE KEY-----",
@@ -39,13 +40,14 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 raise AssertionError("Orchestrator bootstrap must rely on the confirmed token scope, not GET /repos")
             if path == "/app/installations/987654":
                 self.assertEqual(token, app_jwt)
-                return {"permissions": dict(SUPERVISOR_APP_PERMISSIONS)}
+                return {"permissions": dict(minimal_permissions)}
             if path == "/app/installations/987654/access_tokens":
                 self.assertEqual(token, app_jwt)
                 self.assertEqual((payload or {}).get("repositories"), ["repo"])
+                self.assertEqual((payload or {}).get("permissions"), minimal_permissions)
                 return {
                     "token": installation_token,
-                    "permissions": dict(SUPERVISOR_APP_PERMISSIONS),
+                    "permissions": dict(minimal_permissions),
                     "repositories": [{"id": 42, "name": "repo", "full_name": "owner/repo"}],
                 }
             if path == "/installation/token":
@@ -75,6 +77,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         mint_requests = [item for item in requests if item[1] == "/app/installations/987654/access_tokens"]
         self.assertEqual(len(mint_requests), 1)
         self.assertEqual(mint_requests[0][3]["repositories"], ["repo"])
+        self.assertEqual(mint_requests[0][3]["permissions"], minimal_permissions)
         source = inspect.getsource(orchestrator)
         self.assertNotIn("_app_jwt(", source)
         workflow = (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ai-team-orchestrator.yml").read_text(encoding="utf-8")
