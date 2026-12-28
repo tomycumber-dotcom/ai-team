@@ -7,8 +7,9 @@ Branch: fix/phase13-provider-daily-quota-circuit-breaker
 Base: main
 Trigger evidence: live run #62 (613.jpg).
 Implementation scope: team_budget.py and supervisor_orchestrator.py only.
-One mocked/offline regression test file is added. No workflow or secret configuration
-files are changed.
+One mocked/offline regression test file is added. Two existing test fixtures are
+updated only to refresh a changed file blob SHA and isolate the newly persisted cache
+side effect. No workflow or secret configuration files are changed.
 
 1. ROOT CAUSE AND FIX
 
@@ -31,6 +32,8 @@ files are changed.
 - Daily route-level quarantine expiry is aligned to the next UTC midnight.
 - Simple specialist work is limited to one route per provider, with at most six
   fallback providers (seven provider attempts maximum including the primary).
+- Existing mocked tests are isolated from the newly persisted daily-quota cache so
+  test execution order cannot leak provider state between independent test cases.
 
 2. MOCKED/OFFLINE REGRESSION TESTS
 ----------------------------------
@@ -44,12 +47,21 @@ files are changed.
 
 3. git diff --stat
 ------------------
-Pending final comparison after report inclusion.
+PHASE13_PROVIDER_CIRCUIT_BREAKER_REPORT.txt       |  66 +++++++++++++++++++++++++++++++
+scripts/agent/supervisor_orchestrator.py           |  63 ++++++++++++++++++++++++++++++---
+scripts/agent/team_budget.py                       |  51 +++++++++++++++++++++++------
+scripts/agent/test_phase13_provider_circuit_breaker.py | 122 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+scripts/agent/test_phase5_v2.py                    |   1 +-
+scripts/agent/test_phase6b_regressions.py          |   2 +-
+6 files changed, 305 insertions(+), 11 deletions(-)
 
 4. VALIDATION
 -------------
-AI Team Validation: pending PR-triggered offline CI.
-Sensitive File Guard: pending PR-triggered guard.
+AI Team Validation: SUCCESS — PR run #883 (run ID 52390831756).
+- Python modules compiled successfully.
+- Offline unit tests: 283 passed, 0 failed (0.402 seconds).
+Sensitive File Guard: SUCCESS — PR run #598 (run ID 52390831840).
+- Changed paths and contents passed the guard.
 The ai-team-orchestrator.yml workflow was not dispatched or run.
 
 5. SAFETY CONFIRMATION
