@@ -110,6 +110,8 @@ class ProviderQuotaLedger:
         self.last_route_id: str | None = None
         self.last_model: str | None = None
         self.provider_calls: dict[str, int] = {}
+        # provider.casefold() -> UTC YYYY-MM-DD; non-secret account-level quota state.
+        self.provider_daily_exhaustion: dict[str, str] = {}
         self.lock = threading.RLock()
 
     def record_call(
@@ -185,6 +187,7 @@ class ProviderQuotaLedger:
                 state.quarantine_expires_at = _normalize_utc_timestamp(
                     daily_reset_at or (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
                 )
+                self.provider_daily_exhaustion[state.provider.casefold()] = day_key
                 return
             if not transient_failure:
                 return
@@ -196,11 +199,33 @@ class ProviderQuotaLedger:
                 state.quarantined = True
                 state.quarantine_reason = f"Circuit breaker tripped after {state.transient_failures} failures ({error_code or 'unknown'})"
 
+    def mark_provider_daily_exhausted(self, provider: str, *, now: datetime | None = None) -> None:
+        """Trip a provider-wide daily circuit breaker using a UTC date key only."""
+        if not provider.strip():
+            return
+        current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        with self.lock:
+            self.provider_daily_exhaustion[provider.casefold()] = current.strftime("%Y-%m-%d")
+
+    def is_provider_daily_exhausted(self, provider: str, *, now: datetime | None = None) -> bool:
+        """Return true only while the provider's stored exhaustion date matches today's UTC date."""
+        if not provider.strip():
+            return False
+        current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        day_key = current.strftime("%Y-%m-%d")
+        key = provider.casefold()
+        with self.lock:
+            saved_day = self.provider_daily_exhaustion.get(key, "")
+            if saved_day and saved_day != day_key:
+                self.provider_daily_exhaustion.pop(key, None)
+                return False
+            return saved_day == day_key
+
     def can_start_request(self, route_id: str, *, estimated_tokens: int = 0) -> bool:
-        """Fail closed before sending a request that cannot fit the route's remaining token budget."""
+        """Fail closed before sending a request that cannot fit route or provider daily quota."""
         with self.lock:
             state = self.routes.get(route_id)
-            if state is None:
+            if state is None or self.is_provider_daily_exhausted(state.provider):
                 return False
             if state.tokens_used >= state.token_budget:
                 state.quarantined = True
@@ -259,7 +284,9 @@ class ProviderQuotaLedger:
             now = time.time()
             candidates = [
                 r for r in self.routes.values()
-                if r.is_available(now) and req.issubset({c.lower() for c in r.capabilities})
+                if r.is_available(now)
+                and not self.is_provider_daily_exhausted(r.provider)
+                and req.issubset({c.lower() for c in r.capabilities})
             ]
             if not candidates:
                 return []
@@ -635,7 +662,16 @@ def save_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger) ->
                 "last_error": route.last_error,
                 "last_updated_utc": route.last_updated_utc,
             })
-    _atomic_json_write(target, {"version": 2, "routes": rows})
+        provider_daily = {
+            provider: day
+            for provider, day in ledger.provider_daily_exhaustion.items()
+            if day == datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        }
+    _atomic_json_write(target, {
+        "version": 3,
+        "routes": rows,
+        "provider_daily_exhaustion": provider_daily,
+    })
     return target
 
 
@@ -645,11 +681,18 @@ def load_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger, *,
     if not source.is_file():
         return []
     payload = json.loads(source.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict) or payload.get("version") not in {1, 2} or not isinstance(payload.get("routes"), list):
+    if not isinstance(payload, dict) or payload.get("version") not in {1, 2, 3} or not isinstance(payload.get("routes"), list):
         raise ValueError("Invalid provider health cache schema.")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    day_key = current.strftime("%Y-%m-%d")
     restored: list[str] = []
     with ledger.lock:
+        saved_provider_days = payload.get("provider_daily_exhaustion", {})
+        ledger.provider_daily_exhaustion = {
+            str(provider).casefold(): str(day)
+            for provider, day in saved_provider_days.items()
+            if isinstance(provider, str) and isinstance(day, str) and day == day_key
+        } if isinstance(saved_provider_days, dict) else {}
         for row in payload["routes"]:
             if not isinstance(row, dict):
                 continue
