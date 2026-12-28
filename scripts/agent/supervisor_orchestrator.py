@@ -1602,7 +1602,7 @@ def normalized_task_fingerprint(task: str) -> str:
 
 def _current_blob_sha(path: str) -> str:
     """Return the current HEAD blob SHA for one normalized repository-relative file."""
-    normalized = str(path).replace("\\\\", "/")
+    normalized = str(path).replace("\\", "/")
     if not normalized or normalized.startswith("/") or any(part in {"", ".", ".."} for part in normalized.split("/")):
         raise ValueError("Resume file path is not normalized.")
     unresolved = ROOT / normalized
@@ -2687,7 +2687,7 @@ def _support_patch_verification(
                 provider=route.provider,
                 state="COMPLETED" if verification else "PARTIAL",
                 files_changed=list(changed_files),
-                file_shas={path: head_sha for path in changed_files},
+                file_shas={path: _current_blob_sha(path) for path in changed_files},
                 summary=verification[:5000],
                 blocker_or_error="" if verification else "Support route returned an empty verification brief.",
             ))
@@ -2708,7 +2708,7 @@ def _support_patch_verification(
         provider="unknown",
         state="PARTIAL",
         files_changed=list(changed_files),
-        file_shas={path: head_sha for path in changed_files},
+        file_shas={path: _current_blob_sha(path) for path in changed_files},
         blocker_or_error="No support route completed patch verification: " + " | ".join(failures),
     ))
     return "Layer 2 patch verification unavailable: " + " | ".join(failures)
