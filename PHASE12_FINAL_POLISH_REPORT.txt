@@ -40,13 +40,19 @@ C. Tier 3 routing-history deduplication
 
 3. FILES CHANGED AND git diff --stat
 ------------------------------------
-Pending final comparison against main; exact git diff --stat will be recorded here
-after the report file is included in the branch diff.
+PHASE12_FINAL_POLISH_REPORT.txt              |  62 ++++++++++++++++++++++++++++++++
+scripts/agent/run_agent.py                   |  32 ++++++++++++++-----
+scripts/agent/supervisor_orchestrator.py      |  47 +++++++++++++++++++++++---
+scripts/agent/test_phase12_final_polish.py    |  67 ++++++++++++++++++++++++++++++++++++++++
+4 files changed, 208 insertions(+), 13 deletions(-)
 
 4. VALIDATION
 -------------
-AI Team Validation: pending PR-triggered offline CI result.
-Sensitive File Guard: pending PR-triggered guard result.
+AI Team Validation: SUCCESS — PR run #859 (run ID 52378231064).
+- Python modules compiled successfully.
+- Offline unit tests: 278 passed, 0 failed (0.323 seconds).
+Sensitive File Guard: SUCCESS — PR run #585 (run ID 52378230228).
+- Changed paths and contents passed the guard.
 The ai-team-orchestrator.yml workflow was not dispatched or run.
 
 5. SAFETY CONFIRMATION
