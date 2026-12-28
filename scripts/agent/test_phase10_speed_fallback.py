@@ -106,9 +106,9 @@ class InstallationTokenRevocationTests(unittest.TestCase):
         broker._pending_revocations = set()
         return broker
 
-    def test_revoke_accepts_opaque_workflow_handoff_installation_token(self):
+    def test_revoke_accepts_registered_installation_token_after_step_handoff(self):
         broker = self._broker()
-        token = "ghs_test_installation_token"  # TEST_FIXTURE: opaque dummy installation token
+        token = "ghs_header.payload.signature"  # TEST_FIXTURE: synthetic installation-token shape
         broker.api_base = "https://api.github.com"
         response = MagicMock()
         response.__enter__.return_value = response
