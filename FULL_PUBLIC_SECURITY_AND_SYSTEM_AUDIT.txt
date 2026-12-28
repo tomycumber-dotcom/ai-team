@@ -1,0 +1,456 @@
+FULL PUBLIC SECURITY & SYSTEM RELIABILITY AUDIT
+Repository: tomycumber-dotcom/ai-team
+Visibility: PUBLIC
+Audit date: 2026-12-28
+Audited ref: main (snapshot observed at commit d974e2d3be129f5b76f47912cd99fb9768d5a901)
+Audit branch: audit/full-public-security-audit-20261228
+Report status: READ-ONLY STATIC AUDIT — COVERAGE LIMITATIONS DISCLOSED
+
+======================================================================
+1. EXECUTIVE SUMMARY
+======================================================================
+
+Provisional public-readiness score: 52/100.
+
+Severity counts:
+P0 Critical: 0
+P1 High:     2
+P2 Medium:   8
+P3 Low:      3
+Total:      13 findings
+
+No live credential was confirmed in the current main-branch source scan or in
+the downloaded artifact content scanned. PEM/token-shaped strings found in
+test files are explicitly marked example/dummy/not-a-real test fixtures; they
+were not treated as live credentials. No secret value, email address, token,
+key material, or other credential value is reproduced in this report.
+
+Important limitation: this is not a certified 100%-complete Git-history and
+artifact audit. All 37 files in the current main tree and all three current
+workflow files were read and statically scanned. Repository metadata showed
+67 branches, 892 commits, 1,660 workflow runs, and 38 non-expired artifacts.
+Branch and commit metadata were enumerated, but every historical commit patch
+and every branch-tip tree/blob was not exhaustively downloaded and scanned.
+Thirty-six of the 38 artifacts were downloaded and scanned (45 files,
+approximately 760 KB); two artifact downloads failed in the available
+read-only connector and remain uninspected. Workflow-run metadata was
+retrieved for the 100 most recent runs, not all 1,660 run logs. Detailed
+branch-protection settings could not be read because GitHub returned HTTP 403
+(Resource not accessible by integration). A byte-for-byte comparison with the
+original Lingua-learning repository was not possible from the available
+repository identity/access context.
+
+Consequently, the score is provisional and the audit coverage is explicitly
+below 100%. Do not interpret “no credential pattern found” as proof that no
+secret exists anywhere in all historical objects, inaccessible artifacts,
+workflow logs, or uninspected branch tips.
+
+======================================================================
+2. FINDINGS — ORDERED BY SEVERITY
+======================================================================
+
+[P1-01] HIGH — Sensitive File Guard can be bypassed by rename/content disguise
+Location: .github/workflows/guard.yml:32-34, 44-48
+Evidence: The guard obtains only git diff --name-only output and then applies
+filename-pattern matching. It does not inspect old rename paths, blob content,
+or Git tree entry modes. A sensitive file renamed to a benign extension/name
+can be represented by Git rename detection as the destination path only.
+A credential copied into an innocuous .txt/.md/.json file is also not detected
+by the path-only check. Case folding is present, but it does not solve rename
+or content-based bypasses. Symlink modes/targets are not inspected.
+Impact: A credential-bearing file can enter a protected branch while the
+Sensitive File Guard reports success, depending on rename detection and
+branch-protection enforcement.
+Minimal remediation: Use git diff --no-renames --name-only and inspect both
+old and new paths; additionally inspect added/modified blob contents with
+redacted secret-pattern detection. Reject symlink entries or validate their
+targets. Keep case-insensitive matching. Add mocked tests for rename, case,
+symlink and benign-extension secret-content cases.
+
+[P1-02] HIGH — Supervisor App token uses the complete installed permission set
+Location: scripts/agent/github_app.py:301-320; scripts/agent/control_plane.py:58-78
+Evidence: mint_supervisor_token reads the installation permission manifest
+and requests the installation's complete owner-approved permission scope.
+SupervisorControlPlane.initialize uses that token for central orchestration.
+The token is restricted to one repository, which is a meaningful safeguard,
+but its permission breadth is not task-minimal.
+Impact: Compromise or prompt-injection of the central supervisor can have the
+full set of App-installed permissions on the selected repository, potentially
+including high-impact repository, Actions, collaborator or settings changes
+if those permissions are installed.
+Minimal remediation: Separate supervisor read/control permissions from
+publication permissions. Mint a narrowly scoped supervisor token, and mint
+short-lived per-operation/per-task tokens for the exact required capabilities.
+Review the App installation permission manifest in GitHub settings.
+
+[P2-01] MEDIUM — Public Artifacts expose detailed task and operational metadata
+Location: .github/workflows/ai-team-orchestrator.yml:372-379;
+scripts/agent/supervisor_orchestrator.py:298-326
+Evidence: The workflow uploads TASK_STATUS_REPORT.md and task_status.json for
+30 days. The report includes a Requested Task section, subtask summaries,
+routing/fallback history and terminal errors. The JSON includes repository
+and branch identifiers, base SHA, subtask details, file SHAs, provider/model
+route metadata, token/usage telemetry and routing history.
+Observed inventory: 38 non-expired artifacts. Thirty-six archives (45 files)
+were downloaded and scanned; no tested credential patterns were found in
+those downloaded contents. Two archives remain uninspected because downloads
+failed. Public workflow logs are also visible to readers of a public repo;
+the complete log contents were not exhaustively scanned.
+Impact: Task prompts, repository structure, internal route/model configuration,
+failure diagnostics, hashes and operational history may be disclosed even
+when no API key is present.
+Minimal remediation: Upload a sanitized public report by default. Keep full
+task text, provider telemetry and raw exceptions in a private destination or
+disable artifact upload for sensitive runs. Shorten retention and avoid
+including raw prompt text in public step summaries and PR bodies.
+
+[P2-02] MEDIUM — Smart Resume accepts unsigned completion claims
+Location: scripts/agent/supervisor_orchestrator.py:1582-1644 and 1206-1210
+Evidence: Resume validation checks target_repo, task_fingerprint and base_sha,
+then accepts rows whose state is COMPLETED. The supplied file_shas are copied
+into the resumed outcome but are not verified against the current repository
+tree before the agent ID is skipped. The task fingerprint and base SHA are
+binding checks, not an authenticity signature.
+Impact: A caller able to submit resume_status_json can forge completed
+subtask IDs and cause work to be skipped without proving that the corresponding
+changes exist or passed acceptance checks.
+Minimal remediation: Authenticate resume payloads with a supervisor signature
+or a server-side run record. Before accepting a completed row, verify every
+file path and SHA against the current target branch and revalidate acceptance
+evidence. Reject oversized, duplicate, unknown and malformed fields.
+
+[P2-03] MEDIUM — Subprocess environment uses a blacklist rather than an allowlist
+Location: scripts/agent/run_agent.py:416-424, 442-446, 477-481, 785-800
+Evidence: Check/dependency subprocess environments inherit most parent
+environment variables and remove names containing a limited set of markers
+(API_KEY, TOKEN, SECRET, PASSWORD, PRIVATE_KEY, SIGNING_KEY). Variables named
+with other conventions, such as AUTH_*, CREDENTIAL_*, DATABASE_URL or
+SERVICE_ACCOUNT_*, are not guaranteed to be removed.
+Impact: If such variables are present in a runner environment, project tests
+or dependency tooling may read or exfiltrate them. Current workflow secrets
+mostly use filtered names, but the helper is not safe by construction for
+arbitrary runner environments.
+Minimal remediation: Construct a positive allowlist of environment variables
+needed by each subprocess. Do not inherit unknown variables. Add tests with
+unusual secret variable names and assert they are absent from child env.
+
+[P2-04] MEDIUM — GitHub App credential-type guard is incomplete for nonstandard paths
+Location: scripts/agent/github_app.py:165-170 and 397-405
+Evidence: _request enforces App JWTs for paths beginning /app/ and
+installation tokens for paths beginning /repos/, but does not reject or
+classify other paths. revoke_installation_token calls /installation/token,
+which is outside both guarded prefixes. request_with_token accepts any
+normalized absolute API path.
+Impact: The HTTP boundary does not enforce the stated two-credential policy
+for every endpoint; future methods can accidentally pass the wrong token
+type to an unclassified endpoint.
+Minimal remediation: Default-deny unknown API path families. Explicitly map
+each permitted endpoint to App JWT or installation-token authentication and
+apply the installation-token validator to /installation/token.
+
+[P2-05] MEDIUM — Model-facing repository reads do not block workflow/engine paths
+Location: scripts/agent/github_tools.py:47-63 and 372-380
+Evidence: safe_repo_path blocks Git metadata, dependency/build directories,
+common credential filenames and secret suffixes, but SENSITIVE_PARTS does
+not include .github/workflows or .ai-team-engine. read_repository_file uses
+this validator and can return their text to the model.
+Impact: Workflow and engine implementation details are readable through the
+repository tool surface, contrary to the requested “no workflow/engine read”
+policy. These files are already public in this repository, so this is mainly
+a policy-boundary and prompt-injection exposure issue, not a secret bypass.
+Minimal remediation: Add explicit deny rules for .github/workflows and
+.ai-team-engine to model-facing read paths, or expose only a curated,
+read-only subset. Preserve trusted supervisor-only access where required.
+
+[P2-06] MEDIUM — Commit metadata exposes an author email address
+Location: Git commit metadata; example abbreviated commit d974e2d3be12
+Evidence: GitHub's public commit objects include the author.email field.
+All 100 most recent commit records returned an author email field. The
+address is intentionally not reproduced here.
+Impact: A personal contact identifier is publicly discoverable through Git
+history even though it is not present in the scanned current source files.
+Minimal remediation: Configure a GitHub noreply commit email for future
+commits. If historical privacy is required, assess a coordinated history
+rewrite and understand that public clones, forks and caches may retain the
+previous metadata.
+
+[P2-07] MEDIUM — Most retained branches are unprotected and publicly visible
+Location: GitHub branch metadata (67 branches; main protected=true)
+Evidence: The branch listing reports main as protected and 66 other branches
+as unprotected. The branch-protection endpoint returned HTTP 403, so required
+checks, force-push restrictions, administrator bypass and review requirements
+for main could not be verified.
+Impact: Old experimental, task-run and feature branches remain publicly
+visible and can preserve obsolete code, old workflow configurations or
+historical sensitive material. Unprotected non-main branches can be updated
+without branch-protection rules.
+Minimal remediation: Inventory branch owners and open PR dependencies. Delete
+only confirmed obsolete branches after owner approval. Protect branches that
+must remain. Verify main's required checks, required reviews, force-push and
+deletion restrictions through repository settings.
+
+[P2-08] MEDIUM — Current main validation workflow is failing
+Location: .github/workflows/supervisor-validation.yml:51-54
+Evidence: The latest observed main run for AI Team Validation (run number 783)
+concluded failure. The job exposed no step records and its log download
+returned no available log object, so the cause could not be established.
+The Sensitive File Guard main run number 542 succeeded.
+Impact: The repository's current automated reliability signal is not green;
+a failing or unavailable validation run weakens confidence in merged code.
+Minimal remediation: Inspect the failed run in the GitHub Actions UI, restore
+logs if retained, identify the exact failing step, then rerun validation.
+Do not mark the check as passed until the full test job succeeds.
+
+[P3-01] LOW — Third-party Actions are version-tag pinned, not commit-SHA pinned
+Location: .github/workflows/ai-team-orchestrator.yml (checkout/cache/setup-
+python/upload-artifact steps); .github/workflows/guard.yml:18-20;
+.github/workflows/supervisor-validation.yml:30-38
+Evidence: Actions references use major tags such as @v4 and @v5 rather than
+immutable full commit SHAs.
+Impact: A compromised or moved upstream tag could change the code executed
+by the workflow.
+Minimal remediation: Pin each third-party Action to a reviewed full commit
+SHA and retain a comment with the corresponding release tag. Automate
+dependabot updates and verify publisher ownership.
+
+[P3-02] LOW — Direct dependencies are pinned, but transitive dependency
+integrity and known-CVE status were not established
+Location: scripts/agent/requirements.txt:1-3
+Evidence: openai, google-genai and PyJWT[crypto] are pinned to exact direct
+versions. There is no hash-locked requirements file or SBOM in the audited
+tree. A current vulnerability database lookup was not performed because this
+audit prohibited external vulnerability/API calls.
+Impact: Transitive dependency resolution and current vulnerability status
+remain less reproducible and not independently verified.
+Minimal remediation: Generate a reviewed lock/constraints file with hashes,
+produce an SBOM, and run pip-audit/Dependabot in a separately authorized
+security workflow.
+
+[P3-03] LOW — Legacy Lingua Learning identifiers remain in the generic engine
+Location: scripts/agent/config.py:1; scripts/agent/permissions.py:1;
+scripts/agent/github_app.py:178; repository description metadata
+Evidence: Lingua Learning branding remains in source docstrings/User-Agent
+metadata and repository description. This is not a credential finding.
+Impact: Public identity and project boundaries remain ambiguous; it does not
+prove that private source code from the original repository is present.
+Minimal remediation: Replace stale branding only after confirming the
+intended generic project identity. Compare against the exact original
+repository if a source-provenance audit is required.
+
+======================================================================
+3. PUBLIC-VISIBILITY RISK REVIEW
+======================================================================
+
+Confirmed:
+- Repository visibility is public.
+- The current main tree contains 37 files, including three workflows and
+  the Phase 7 report.
+- The current source scan found no live credential matching the tested
+  credential signatures. Credential-shaped test fixtures are placeholders.
+- 38 workflow artifacts were listed as non-expired. 36 were downloaded and
+  scanned; no tested credential patterns were found in those archives.
+- The report/status artifacts contain operational and task metadata, not
+  just a minimal pass/fail result.
+- Public Git history exposes author email metadata. No address is printed.
+- 67 branches are listed; only main is marked protected.
+- The repository description and selected source comments still reference
+  the Lingua Learning product.
+
+Not established:
+- Absence of secrets in every historical commit/tree/blob.
+- Absence of secrets in all 1,660 workflow logs.
+- Contents of the two artifacts that could not be downloaded.
+- Contents of all 66 unprotected non-main branch tips.
+- Whether the original Lingua-learning repository contains source files
+  duplicated into this repository.
+
+Immediate owner-side actions:
+1. Review the public artifacts/logs for task prompts or sensitive operational
+   data; delete or expire sensitive artifacts where possible.
+2. Rotate any credential discovered by a separate complete history/log scan.
+   Do not assume deleting a file from main removes it from Git history.
+3. Review the 66 unprotected branches and remove obsolete branches only after
+   checking PR/run dependencies.
+4. Configure a noreply commit email for future commits.
+5. Confirm main branch protection rules and required checks in repository
+   settings; API inspection was blocked.
+
+======================================================================
+4. GITHUB ACTIONS, APP, TOOLING AND ARCHITECTURE REVIEW
+======================================================================
+
+Workflows and fork exposure:
+- No pull_request_target trigger was found in the three current workflows.
+- The validation and guard workflows use pull_request, with contents: read
+  and no provider/App secrets mapped into those jobs.
+- The orchestrator is triggered by workflow_dispatch/workflow_call, not by
+  pull_request. Its task inputs are passed through environment variables
+  rather than interpolated directly into shell command text in the inspected
+  workflow. This reduces direct shell-injection risk.
+- Target repository and branch values are quoted in shell use; the target
+  repository is format-validated in the Python token-mint step.
+- Action references are not immutable SHA pins (P3-01).
+- Detailed main protection settings remain unverified (P2-07).
+
+GitHub App and signed grants:
+- Installation token minting requests exactly one repository restriction and
+  verifies the returned repository scope.
+- App JWT and installation token checks are applied to /app/ and /repos/
+  endpoint families respectively.
+- Ed25519 signatures and grant expiry are implemented. The worker checks
+  route_id against AGENT_ROUTE when accepting a grant (run_agent.py:220-240).
+- The central supervisor token has the complete installed permission scope
+  for one repository (P1-02).
+- Token cleanup/retry paths exist in the control plane; the nonstandard
+  endpoint-family gap is recorded as P2-04.
+- No App private key or signing-key value was printed or inspected from
+  secret storage.
+
+Sandboxing and prompt-injection:
+- Local worker path resolution calls Path.resolve() and verifies the result
+  remains beneath ROOT (run_agent.py:273-290), mitigating ordinary ../ and
+  symlink escapes for local file access.
+- GitHub API path validation rejects absolute paths and .. components and
+  blocks common credential paths (github_tools.py:47-63).
+- Model-facing reads still permit workflow/engine paths (P2-05).
+- Reviewer instructions explicitly tell the model to treat source code and
+  comments as untrusted data (run_agent.py:869-880). This is a useful
+  mitigation, but it is not a substitute for treating issue/PR/file content
+  as tainted input in every model prompt and tool result.
+- Subprocess environments use a secret-name blacklist, not a strict allowlist
+  (P2-03). Fixed check commands reduce shell-injection exposure, but tests
+  still execute repository code.
+
+Budget, routing and resume:
+- The supervisor estimates tokens before control-loop requests and checks
+  route budgets before starting calls (supervisor_orchestrator.py:2194-2224).
+- ProviderQuotaLedger tracks request/token usage and rejects routes that
+  exceed route budgets (team_budget.py:104-188).
+- Task complexity and Tier ordering are deterministic in the supervisor;
+  this static review did not identify a direct Tier 3 ordering bypass in the
+  inspected routing functions.
+- Permanent route quarantine is persisted by route ID and model/provider
+  identity; a healthy sibling model can remain eligible. Cache integrity
+  still depends on the runner cache trust boundary.
+- Resume metadata is bound to repository/task/base SHA but is not
+  authenticated and does not verify file SHAs before skip (P2-02).
+- compact_pull_request_body has a hard 50,000-character ceiling in the
+  implementation path; no live workflow was run during this audit.
+
+======================================================================
+5. TEST GAPS AND DEAD-FILE REVIEW
+======================================================================
+
+Current main tree:
+- 37 files total: 3 workflow files, documentation/configuration, runtime
+  modules and 16 test modules.
+- The current main tree contains the Phase 8 regression test module.
+- No live tests or workflows were run as part of this audit.
+
+High-value missing adversarial test cases:
+1. Guard: sensitive-file rename to benign extension; content-based secret
+   detection; symlink entry and symlink target; case-only rename.
+2. Resume: forged COMPLETED row with correct public binding fields; absent or
+   mismatched file SHA; unknown subtask IDs; duplicate IDs; oversized JSON.
+3. Environment: unusual credential variable names absent from subprocess env.
+4. GitHub App: wrong token type on /installation/token and unknown endpoint
+   families rejected by default.
+5. Read policy: model-facing attempts to read .github/workflows and
+   .ai-team-engine are denied if that is the required policy.
+6. Cache: malformed/poisoned health cache, arbitrary permanent quarantine
+   reason, stale model identity and healthy sibling route behavior.
+7. Public outputs: ensure task prompt, raw provider exception, credentials,
+   private URLs and user identifiers are redacted before artifact/log upload.
+
+Dead/temporary files:
+- No obvious generated cache, .env, private-key file or build output was
+  present in the current main tree listing.
+- PHASE7_TIER_ROUTING_AND_FALLBACK_REPORT.txt is a retained engineering
+  report and is not a secret by filename/content pattern scan.
+- The Phase 8 report was not present in the current main tree snapshot.
+- 66 unprotected branches are candidates for owner-led stale-branch review;
+  this audit does not recommend blind deletion.
+- Artifacts are not source-tree files and need separate retention/privacy
+  management.
+
+======================================================================
+6. MINIMAL-DIFF REMEDIATION PLAN
+======================================================================
+
+Phase A — close high-severity exposure paths:
+A1. Harden guard rename/content/symlink handling and add mocked regression
+    tests. Keep the existing sensitive-name list; extend rather than replace.
+A2. Replace the full-scope supervisor App token with the smallest central
+    supervisor permission set; retain single-repository restriction.
+A3. Review App installation permissions in GitHub settings and revoke
+    unnecessary permission categories.
+
+Phase B — protect public outputs and task integrity:
+B1. Sanitize public report/artifact fields; separate public summaries from
+    private execution diagnostics.
+B2. Authenticate resume payloads and verify current file SHAs before skipping
+    completed subtasks.
+B3. Replace subprocess environment blacklists with positive allowlists.
+B4. Default-deny unclassified GitHub API paths and enforce token type for
+    every endpoint family.
+B5. Enforce model-facing read restrictions for workflow and engine paths.
+
+Phase C — repository governance and supply chain:
+C1. Review all non-main branches; delete only stale branches after owner
+    approval and dependency checks.
+C2. Verify main branch required checks, review requirements, force-push and
+    deletion protections in GitHub settings.
+C3. Pin Actions to immutable SHAs and add hash-locked dependencies/SBOM.
+C4. Configure noreply commit email for future commits.
+C5. Remove stale Lingua identifiers only after source-provenance review.
+
+Phase D — complete the residual audit:
+D1. Scan all 892 commit patches and all 67 branch-tip trees/blobs.
+D2. Retrieve and scan the two unavailable artifacts.
+D3. Inspect all retained workflow logs (1,660 runs, subject to retention).
+D4. Compare source provenance with the exact original Lingua-learning repo.
+D5. Run a separate dependency vulnerability audit with an explicitly
+    authorized vulnerability-data source.
+
+======================================================================
+7. AUDIT METHOD, COVERAGE AND SAFETY ATTESTATION
+======================================================================
+
+Read-only inspection performed:
+- Current main tree: all 37 files fetched and statically scanned.
+- Current workflows: all 3 files reviewed.
+- Branch metadata: 67 branch refs enumerated.
+- Commit metadata: 892 commits enumerated; full commit patches were not all
+  downloaded or scanned.
+- Workflow metadata: 1,660 total runs reported; 100 latest run records
+  inspected, not every log.
+- Artifacts: 38 non-expired listed; 36 archives downloaded and scanned;
+  2 downloads unavailable. 45 files / approximately 760 KB scanned.
+- Current source/artifact credential-pattern scan: no live credential
+  signature confirmed; test-only placeholders identified.
+- Branch-protection detail endpoint: unavailable (HTTP 403).
+- No source execution, unit-test execution, workflow dispatch, workflow
+  rerun, model call, provider preflight or external vulnerability lookup.
+
+Safety statement:
+- Zero code/workflow/configuration changes were made to the existing
+  repository files during the audit.
+- Zero live AI model calls were made.
+- Zero provider API calls or workflow runs were initiated.
+- GitHub's connected repository interface was used only to read repository
+  metadata/content and, as explicitly requested, create the audit branch
+  and add this single report file. These GitHub operations are distinct
+  from model/provider calls and did not execute a workflow.
+- Zero secret values, token values, private-key contents, email addresses
+  or other credential values were printed in this report.
+- The only intended branch change is this audit branch; the only file added
+  to it is FULL_PUBLIC_SECURITY_AND_SYSTEM_AUDIT.txt.
+- No changes were pushed to main and no merge was performed.
+
+FINAL VERDICT:
+The repository is not yet demonstrated ready for unrestricted public
+operation. No live credential was confirmed in the scanned current files or
+downloaded artifacts, but the Sensitive File Guard rename/content gap and
+the broad supervisor permission scope require priority remediation.
+The audit remains coverage-limited until the residual historical, branch,
+artifact and log scans listed above are completed.
