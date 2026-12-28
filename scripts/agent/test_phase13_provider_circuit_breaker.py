@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -30,10 +32,25 @@ def make_ledger() -> ProviderQuotaLedger:
 class ProviderDailyQuotaCircuitTests(unittest.TestCase):
     def test_one_xkiro_daily_quota_error_skips_every_xkiro_model(self):
         ledger = make_ledger()
-        ledger.record_call(
-            "xk-1", success=False, daily_quota_hit=True,
-            error_code="429_DAILY",
-        )
+        previous_ledger = supervisor.QUOTA_LEDGER
+        previous_audit = list(supervisor.ORCHESTRATION_AUDIT)
+        try:
+            supervisor.QUOTA_LEDGER = ledger
+            supervisor.ORCHESTRATION_AUDIT.clear()
+            with tempfile.TemporaryDirectory() as directory, patch.dict(
+                os.environ, {"AI_TEAM_CACHE_DIR": directory}
+            ):
+                supervisor._record_route_result(
+                    "xk-1", success=False,
+                    error=RuntimeError("429 free_token_quota_exceeded: You've reached today's free-model token quota"),
+                )
+                cached = json.loads(
+                    (Path(directory) / "provider_health_cache.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(cached["provider_daily_exhaustion"]["xkiro"], datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+        finally:
+            supervisor.QUOTA_LEDGER = previous_ledger
+            supervisor.ORCHESTRATION_AUDIT[:] = previous_audit
         self.assertTrue(ledger.is_provider_daily_exhausted("xKiro"))
         self.assertFalse(ledger.can_start_request("xk-2"))
         self.assertFalse(ledger.can_start_request("xk-3"))
