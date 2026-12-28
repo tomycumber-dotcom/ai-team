@@ -83,6 +83,20 @@ def classify_task_complexity(task: str, likely_files=None) -> tuple[str, str]:
     return "medium", "default conservative classification; insufficient evidence for simple"
 
 
+def _append_routing_event_once(event: dict[str, object]) -> bool:
+    """Deduplicate noisy Tier 3 routing notices by layer/stage/event within this run."""
+    event_name = str(event.get("event", ""))
+    if event_name in {"tier3_deferred", "tier3_skipped"}:
+        identity = (event.get("layer"), event.get("stage"), event_name)
+        if any(
+            (item.get("layer"), item.get("stage"), item.get("event")) == identity
+            for item in ORCHESTRATION_AUDIT
+        ):
+            return False
+    ORCHESTRATION_AUDIT.append(event)
+    return True
+
+
 def _rank_routes_for_task(
     layer: str, *, work_type: str = "planning",
     required_capabilities=None, avoid_provider: str | None = None,
@@ -115,7 +129,7 @@ def _rank_routes_for_task(
                 selected = deferred_tier3
                 tier_order[3] = 0
             elif deferred_tier3:
-                ORCHESTRATION_AUDIT.append({
+                _append_routing_event_once({
                     "event": "tier3_deferred",
                     "layer": layer, "stage": work_type,
                     "reason": "Tier 3 candidates are queued only after all suitable Tier 1/2 routes fail.",
@@ -124,7 +138,7 @@ def _rank_routes_for_task(
                 tier_order[3] = 2
     selected.sort(key=lambda state: (tier_order.get(state.quality_tier, 99), ranked.index(state)))
     if tier == "simple" and layer != "support_team" and any(state.quality_tier >= 3 for state in ranked):
-        ORCHESTRATION_AUDIT.append({
+        _append_routing_event_once({
             "event": "tier3_skipped",
             "layer": layer, "stage": work_type,
             "reason": "Simple task: healthy Tier 1/2 routes are preferred; Tier 3 is excluded unless all suitable Tier 1/2 routes fail.",
@@ -1245,17 +1259,28 @@ def validate_specialist_quality_report(work_type: str, report: str, expected_sha
             return False, "Independent reviewer requested changes."
         return True, "Reviewer approved the exact current HEAD SHA."
     if work_type == "testing":
-        verdict = re.search(r"(?m)^TEST_VERDICT:\s*(PASS|FAIL)\s*$", report)
-        tested_sha = re.search(r"(?m)^TESTED_SHA:\s*([0-9a-f]{7,40})\s*$", report, re.IGNORECASE)
+        trailer = re.search(
+            r"(?m)^TEST_VERDICT:\s*(PASS|FAIL)\s*\nTESTED_SHA:\s*([0-9a-f]{7,40})\s*\Z",
+            report,
+        )
         test_passed = re.search(r"(?mi)^- (?:test|python_tests): passed(?:\s|$)", report)
-        if not verdict or not tested_sha:
-            return False, "Testing report is missing the required verdict or tested SHA."
-        if tested_sha.group(1).lower() != expected_sha.lower():
+        if not trailer:
+            return False, "Testing report is missing the required verdict or tested SHA at the end."
+        if trailer.group(2).lower() != expected_sha.lower():
             return False, "Testing report refers to a different HEAD SHA."
-        if verdict.group(1) != "PASS" or not test_passed:
+        if trailer.group(1).upper() != "PASS" or not test_passed:
             return False, "Testing report lacks a successful recorded test check."
         return True, "Test check passed on the exact current HEAD SHA."
     return True, "No specialized verdict contract applies to this work type."
+
+
+def specialist_attempt_report_gate(
+    work_type: str, report: str, expected_sha: str
+) -> tuple[bool, str]:
+    """Reject narrative-only testing output so the caller can try the next route."""
+    if work_type != "testing":
+        return True, "No testing report gate applies."
+    return validate_specialist_quality_report(work_type, report, expected_sha)
 
 
 def issue_specialist_route_grant(
@@ -1377,6 +1402,7 @@ def run_delegated_specialist(
         print(f"DELEGATION STARTED — agent={agent_id}, role={role}, work_type={work_type}, primary={selected_route.provider}/{selected_route.model}, capabilities={sorted(capabilities)}")
         result = None
         route_failures: list[str] = []
+        accepted_report = ""
         dead_route_hops = 0
         selected_attempt_latency_ms: float | None = None
         for attempt_index, candidate_id in enumerate(candidate_ids):
@@ -1423,6 +1449,8 @@ def run_delegated_specialist(
                 "DELEGATED_GITHUB_TOKEN": control_plane.delegated_token(grant.grant_id),
                 "AGENT_ROLE": role,
                 "AGENT_WORK_TYPE": work_type,
+                "AGENT_MAX_CODER_TURNS": "8" if CURRENT_TASK_COMPLEXITY == "simple" else "",
+                "TASK_COMPLEXITY": CURRENT_TASK_COMPLEXITY,
                 "DELEGATED_SPECIALIST_MODE": "true",
                 "SUPERVISOR_PLAN": json.dumps({
                     "objective": subtask[:500],
@@ -1473,11 +1501,24 @@ def run_delegated_specialist(
                 attempt = None
             attempt_latency_ms = (time.monotonic() - attempt_started) * 1000.0
             if attempt is not None and attempt.returncode == 0:
-                result = attempt
-                selected_route = attempt_route
-                route = candidate_id
-                selected_attempt_latency_ms = attempt_latency_ms
-                break
+                try:
+                    candidate_report = read_specialist_report(report_path)
+                    if work_type == "testing":
+                        report_ok, report_reason = specialist_attempt_report_gate(
+                            work_type, candidate_report, before_agent_sha
+                        )
+                        if not report_ok:
+                            raise RuntimeError("Testing specialist report rejected: " + report_reason)
+                except Exception as report_error:
+                    errors = f"{type(report_error).__name__}: {report_error}"
+                    attempt = None
+                else:
+                    result = attempt
+                    accepted_report = candidate_report
+                    selected_route = attempt_route
+                    route = candidate_id
+                    selected_attempt_latency_ms = attempt_latency_ms
+                    break
             _record_route_result(candidate_id, success=False, error=RuntimeError(errors or output or "specialist process failed"), latency_ms=attempt_latency_ms)
             route_failures.append(
                 f"{candidate_id}: exit={attempt.returncode if attempt is not None else -1}; {redact_sensitive_text((errors or output)[-1200:])}"
@@ -1542,7 +1583,7 @@ def run_delegated_specialist(
             print(output)
         if errors:
             print(errors, file=sys.stderr)
-        report = read_specialist_report(report_path)
+        report = accepted_report or read_specialist_report(report_path)
         usage_rows = re.findall(
             r"(?mi)^-\s+([^/\n]+?)\s*/\s+(.+?):.*?=\s*(\d+)\s+total tokens\s*$",
             report,

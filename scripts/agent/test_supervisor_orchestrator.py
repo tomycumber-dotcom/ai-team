@@ -944,8 +944,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
     def test_testing_verdict_requires_real_passing_test_record(self):
         passed = (
-            "TEST_VERDICT: PASS\nTESTED_SHA: abcdef1234567890\n"
             "## Checks\n- test: passed\n"
+            "TEST_VERDICT: PASS\nTESTED_SHA: abcdef1234567890"
         )
         accepted, _ = orchestrator.validate_specialist_quality_report(
             "testing", passed, "abcdef1234567890"
