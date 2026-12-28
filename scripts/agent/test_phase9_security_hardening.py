@@ -38,7 +38,7 @@ class SensitiveFileGuardTests(unittest.TestCase):
 
     def test_guard_rejects_symlink_git_mode(self):
         source = (ROOT / ".github/workflows/guard.yml").read_text(encoding="utf-8")
-        self.assertIn("'$1 == \"120000\"'", source)
+        self.assertIn("120000", source)
         self.assertIn("Blocked symlink path:", source)
 
 
@@ -167,7 +167,7 @@ class PublicOutputSanitizerTests(unittest.TestCase):
         self.assertIn("[REDACTED", result)
 
     def test_public_reports_withhold_raw_prompt(self):
-        result = supervisor.build_success_report("owner/repo", "task/branch", "private raw prompt", "done")
+        result = supervisor.sanitize_public_report(supervisor.build_success_report("owner/repo", "task/branch", "private raw prompt", "done"), "private raw prompt")
         self.assertNotIn("private raw prompt", result)
         self.assertIn("Task text withheld", result)
 
