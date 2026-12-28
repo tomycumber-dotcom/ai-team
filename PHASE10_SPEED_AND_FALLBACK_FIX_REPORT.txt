@@ -16,7 +16,7 @@ B. Supervisor fallback repeated the failed route across control-loop rounds
 Fallback selection was recomputed on every supervisor control-loop request, but there was no run-scoped failed-route memory or sticky successful route. A route that failed in an earlier round could therefore re-enter the pool. The fix tracks failed route IDs for the current run, excludes them from later rounds, and prioritizes the last successful fallback route until it fails. Simple tasks now retain the mandatory final acceptance review but cap repeated final acceptance rounds at one; the independent review/testing gates remain required before acceptance.
 
 C. DELETE /installation/token rejected the checkout token
-The mint step and revoke step each instantiate a separate GitHubAppTokenBroker process. The in-memory _installation_tokens provenance set populated by mint_installation_token therefore does not survive into the revoke step. _require_installation_token rejects an unregistered three-segment token, even though the workflow passes the non-empty token output from its preceding mint step. The workflow now explicitly registers that opaque step-output token as a workflow-issued installation token before revocation. The registration rejects empty values and App-JWT-shaped three-segment values; default-deny endpoint classification and App JWT rejection remain intact. The workflow's existing non-empty output condition is unchanged.
+The mint and revoke steps execute in separate Python processes, so the broker's in-memory _installation_tokens provenance set is not shared between them. _require_installation_token rejects an empty/whitespace token or an unregistered three-segment JWT-shaped token. The workflow already guards the revoke step with steps.target-token.outputs.token != '', so an exactly empty output skips the step rather than reaching DELETE. The code-level failure path is therefore the token-shape/provenance guard, not evidence of an empty output. The revoke step now registers only a non-empty GitHub installation token with the ghs_ prefix before revocation. A normal App JWT does not satisfy that prefix and remains rejected. The /installation/token default-deny classification and _require_installation_token checks remain intact. No token value was inspected or displayed.
 
 2. PHASE 9 SECURITY PRESERVATION
 -------------------------------
@@ -39,25 +39,28 @@ Inspected scripts/agent/team_budget.py::compact_pull_request_body and its workfl
 - The workflow also fails closed if len(compacted) > 50000.
 - No rewrite was made to compact_pull_request_body or its workflow call site.
 
-4. FILES CHANGED
-----------------
-- scripts/agent/supervisor_orchestrator.py
-- scripts/agent/github_app.py
-- .github/workflows/ai-team-orchestrator.yml
-- scripts/agent/test_phase10_speed_fallback.py
-- PHASE10_SPEED_AND_FALLBACK_FIX_REPORT.txt
+4. FILES CHANGED AND git diff --stat
+------------------------------------
+.github/workflows/ai-team-orchestrator.yml       |   1 +
+PHASE10_SPEED_AND_FALLBACK_FIX_REPORT.txt        |  63 +++++++++++++++++++++++++
+scripts/agent/github_app.py                      |   8 ++++++++
+scripts/agent/supervisor_orchestrator.py         | 150 +++++++++++++++++++++++++++++++++++++++++++----------------
+scripts/agent/test_phase10_speed_fallback.py     | 140 ++++++++++++++++++++++++++++++++++++++++++++++
+5 files changed, 314 insertions(+), 48 deletions(-)
+
+Only these five files are changed relative to main.
 
 5. VALIDATION
 -------------
-AI Team Validation: PENDING PR CI; must be 100% green before completion.
-Sensitive File Guard: PENDING PR CI; must be 100% green before completion.
+AI Team Validation: SUCCESS — run #839; 268/268 offline unit tests passed.
+Sensitive File Guard: SUCCESS — run #564; all changed paths and file contents passed.
 The ai-team-orchestrator.yml workflow was not run or dispatched.
 
 6. ZERO-QUOTA / SECRET SAFETY
 -----------------------------
 Confirmed for this work session:
 - 0 live AI model calls.
-- 0 provider API calls.
+- 0 AI-provider API calls.
 - 0 quota consumption.
 - 0 secret or variable values accessed, printed, modified, or exposed.
-- Only GitHub repository metadata/content operations were used to prepare the branch and pull request.
+- GitHub repository metadata/content operations were used only for the requested branch, commit, PR, and CI status checks.
