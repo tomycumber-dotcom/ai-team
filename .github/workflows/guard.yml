@@ -29,11 +29,11 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            CHANGED_FILES="$(git diff --no-renames --name-only -z "$BASE_SHA...$HEAD_SHA")"
+            CHANGED_FILES="$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA")"
           elif [[ -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]]; then
-            CHANGED_FILES="$(git diff --no-renames --name-only -z "$BEFORE_SHA" "$AFTER_SHA")"
+            CHANGED_FILES="$(git diff --no-renames --name-only "$BEFORE_SHA" "$AFTER_SHA")"
           else
-            CHANGED_FILES="$(git diff-tree --no-commit-id --no-renames --name-only -z -r "$AFTER_SHA")"
+            CHANGED_FILES="$(git diff-tree --no-commit-id --no-renames --name-only -r "$AFTER_SHA")"
           fi
 
           if [[ -z "$CHANGED_FILES" ]]; then
@@ -41,7 +41,7 @@ jobs:
             exit 0
           fi
 
-          mapfile -d '' -t changed_paths <<< "$CHANGED_FILES"
+          mapfile -t changed_paths <<< "$CHANGED_FILES"
           for file in "${changed_paths[@]}"; do
             [[ -z "$file" ]] && continue
             lower_file="${file,,}"
