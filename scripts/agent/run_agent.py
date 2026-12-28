@@ -663,6 +663,27 @@ def _serialize_openai_tool_call(call: Any) -> dict[str, Any]:
     return {key: value for key, value in payload.items() if value is not None}
 
 
+def configured_max_coder_turns(value: str | None = None) -> int:
+    """Honor a lower per-task cap without ever raising the configured global limit."""
+    raw = os.environ.get("AGENT_MAX_CODER_TURNS", "") if value is None else str(value)
+    raw = raw.strip()
+    if not raw:
+        return MAX_CODER_TURNS
+    try:
+        return min(MAX_CODER_TURNS, max(1, int(raw)))
+    except ValueError:
+        return MAX_CODER_TURNS
+
+
+def require_successful_testing_check(check_audit: list[dict[str, Any]] | None = None) -> None:
+    """Require a real successful run_check invocation for testing specialists."""
+    records = CHECK_AUDIT if check_audit is None else check_audit
+    if not any(item.get("status") == "passed" for item in records):
+        raise RuntimeError(
+            "Testing specialist did not execute a successful run_check tool; narrative-only test reports are rejected."
+        )
+
+
 def run_coder(task: str, plan: str, review_notes: str = "") -> str:
     route_key = os.environ.get("AGENT_ROUTE", "coder").strip()
     route = selected_agent_route()
@@ -682,10 +703,13 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
     specialist_work_type = os.environ.get("AGENT_WORK_TYPE", "implementation").strip()
     if specialist_work_type == "testing":
         role_instructions = (
-            f"You are the {specialist_role} testing specialist. You MUST run python_tests for Python/supervisor work and test for frontend work; "
-            "run both when both apply. Report actual tool results and never claim PASS for failed or skipped checks. "
-            "Conclude with exact machine-readable lines TEST_VERDICT: PASS or TEST_VERDICT: FAIL, and "
-            "TESTED_SHA: followed by the current HEAD SHA supplied in the task. "
+            f"You are the {specialist_role} testing specialist. You MUST invoke the provided run_check tool (the checks.run capability) to execute python_tests for Python/supervisor work and test for frontend work; "
+            "run both when both apply. A written explanation or suggested command is NOT a test execution. "
+            "Wait for the actual run_check tool result, report its real status, and never claim PASS for failed or skipped checks. "
+            "Do not finish until the required run_check call has actually occurred and returned passed. "
+            "At the very end of your report, emit these exact machine-readable lines, with the real current HEAD SHA: "
+            "TEST_VERDICT: PASS or TEST_VERDICT: FAIL, then TESTED_SHA: followed by the current HEAD SHA supplied in the task. "
+            "Do not place any text after those two lines. "
             "Do not modify files unless repo.write is explicitly granted and the task requires it. "
         )
     elif specialist_work_type == "review":
@@ -730,7 +754,8 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
     ]
     client = model_client(route)
     final_text = ""
-    for _ in range(MAX_CODER_TURNS):
+    max_coder_turns = configured_max_coder_turns()
+    for _ in range(max_coder_turns):
         response = client.chat.completions.create(
             model=route.model,
             messages=messages,
@@ -781,6 +806,8 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
             })
     else:
         raise RuntimeError("Coder reached its maximum tool-call turns.")
+    if specialist_work_type == "testing":
+        require_successful_testing_check()
     if not final_text:
         raise RuntimeError("Coder did not return a completion summary.")
     return final_text
