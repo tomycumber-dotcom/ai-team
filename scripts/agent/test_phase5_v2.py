@@ -162,8 +162,8 @@ class Phase5ResumeTests(unittest.TestCase):
             "task_fingerprint": orchestrator.normalized_task_fingerprint("same task"),
             "base_sha": "f" * 40,
         }
-        tracked_file = "scripts/agent/test_phase5_v2.py"
-        current_blob_sha = "fec6705851f831b2680fa0306fe5b46367ea2157"
+        tracked_file = "scripts/agent/team_budget.py"
+        current_blob_sha = "eb063c49a42a069ced8be8598f517d40fc4b2ab8"
         completed = {
             "subtask_id": "done-1",
             "title": "Finished",
