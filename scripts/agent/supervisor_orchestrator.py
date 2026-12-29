@@ -3146,7 +3146,7 @@ Use tools until the work is actually complete. Review every specialist report an
     if CURRENT_TASK_COMPLEXITY == "simple":
         system += (
             "\n\nSIMPLE-TASK EXECUTION PRIORITY: Delegate the bounded implementation directly "
-            "to an implementation specialist, then run verification with run_check and complete "
+            "to an implementation specialist, then verify the result with the available check tools (`list_check_runs`) and complete "
             "without exploratory repository browsing. Use the available implementation, file, "
             "delegation, and check tools only as needed; the 12-call cap remains in force."
         )
