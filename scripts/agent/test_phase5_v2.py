@@ -176,7 +176,9 @@ class Phase5ResumeTests(unittest.TestCase):
 
         def parse(subtasks):
             raw = json.dumps({**binding, "subtasks": subtasks})
-            return orchestrator.parse_resume_status_json(raw, **binding)
+            # Keep this regression independent of unrelated source edits that change Git blob IDs.
+            with patch.object(orchestrator, "_current_blob_sha", return_value=current_blob_sha):
+                return orchestrator.parse_resume_status_json(raw, **binding)
 
         rows, ids, message = parse([completed, pending, blocked])
         self.assertEqual(ids, {"done-1"})
