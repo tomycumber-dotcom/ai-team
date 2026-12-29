@@ -1258,8 +1258,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
 
 class Phase15RegressionTests(unittest.TestCase):
-    def test_supervisor_call_cap_is_12_for_simple_and_45_otherwise(self):
-        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 12)
+    def test_supervisor_call_cap_is_16_for_simple_and_45_otherwise(self):
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 16)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("medium"), 45)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("complex"), 45)
 
@@ -1466,7 +1466,7 @@ class Phase16SimpleToolFocusTests(unittest.TestCase):
         names = {item["name"] for item in declarations}
         excluded = {
             "read_repository_settings", "read_branch_protection", "list_branches",
-            "list_pull_requests", "repository_overview",
+            "list_pull_requests", "repository_overview", "list_workflows",
         }
         self.assertTrue(excluded.isdisjoint(names))
         for required in (
