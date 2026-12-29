@@ -2117,6 +2117,11 @@ def create_or_reuse_task_branch(github: GitHubOperationBroker, branch: str) -> d
     if existing.returncode not in {1}:
         detail = (existing.stdout or "") + "\n" + (existing.stderr or "")
         raise RuntimeError("Could not verify whether task branch exists: " + detail[-1000:])
+    remote = github.execute("list_branches", {"per_page": 100})
+    branches = remote.get("branches", []) if isinstance(remote, dict) else []
+    if any(isinstance(item, dict) and item.get("name") == branch for item in branches):
+        ORCHESTRATION_AUDIT.append({"event": "task_branch_reused", "branch": branch, "reason": "remote branch already exists"})
+        return {"branch": branch, "status": "reused"}
     try:
         result = github.execute("create_task_branch", {"branch": branch, "base": "main"})
         ORCHESTRATION_AUDIT.append({
