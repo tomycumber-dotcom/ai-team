@@ -1,0 +1,10 @@
+PHASE 20 — SIMPLE FAST-LANE REPORT
+
+Changed files:
+- scripts/agent/supervisor_orchestrator.py
+- scripts/agent/test_supervisor_orchestrator.py
+- PHASE20_SIMPLE_FAST_LANE_REPORT.txt
+
+Changes: simple call cap 16 -> 12; medium/complex remain 45; max one implementer delegation; no parallel simple delegations; scope lock permits three distinct source files and rejects a fourth with medium escalation; local py_compile and matching unittest checks record TEST_VERDICT and TESTED_SHA plus exact command output; simple skips AI review/testing gates. Existing simple allowlist and provider health routing remain intact.
+
+Tests: offline tests cover cap, delegation, scope lock and deterministic verification. Full offline suite is run by the Draft PR validation workflow. Zero live model/provider API calls; ai-team-orchestrator.yml not run; no secret values read, printed or changed.
