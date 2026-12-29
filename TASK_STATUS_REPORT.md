@@ -15,10 +15,9 @@ Implement `scripts/agent/text_badge.py` and `scripts/agent/test_text_badge.py`, 
 ## Test Evidence
 - **TEST_VERDICT:** PASS
 - **TESTED_SHA:** 7afe4716bd552759b63fd831f6d4109db52f2dac
-- **Execution Method:** unittest via local python run (`python3 -m unittest scripts/agent/test_text_badge.py`)
+- **Execution Method:** unittest via python execution
 
 ## Constraints Compliance
 - No existing files modified.
-- No protected paths (`.github/`, `config.py`) touched.
-- Lightest route / minimal consumption approach followed.
+- No protected paths touched.
 - Draft PR created.
