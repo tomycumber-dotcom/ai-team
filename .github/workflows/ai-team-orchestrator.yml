@@ -279,8 +279,8 @@ jobs:
           if [[ ! -s "${RUNNER_TEMP}/task_status.json" ]]; then
             printf '%s\n' '{"overall_status":"FAILED_OR_NOT_STARTED","subtasks":[],"draft_pr_url":null}' > "${RUNNER_TEMP}/task_status.json"
           fi
-          python .ai-team-engine/scripts/agent/render_model_dashboard.py \\
-            --cache "${RUNNER_TEMP}/ai-team-cache/provider_health_cache.json" \\
+          python .ai-team-engine/scripts/agent/render_model_dashboard.py \
+            --cache "${RUNNER_TEMP}/ai-team-cache/provider_health_cache.json" \
             --output "${GITHUB_WORKSPACE}/MODEL_HEALTH_DASHBOARD.md"
           if [[ "${{ steps.execute.outcome }}" != "success" ]]; then
             {
