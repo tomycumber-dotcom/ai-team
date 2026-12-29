@@ -1,7 +1,6 @@
 """Tests for safe task-mode behavior in the multi-model agent."""
 import json
 import os
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
