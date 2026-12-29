@@ -1,6 +1,7 @@
 """Tests for safe task-mode behavior in the multi-model agent."""
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -58,6 +59,36 @@ class AgentTaskModeTests(unittest.TestCase):
                 "scripts/agent/run_agent.py",
             ],
         )
+
+    def test_staged_commit_succeeds_without_global_git_author_config(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            home = root / "home"
+            home.mkdir()
+            environment = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": str(home),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": str(root / "missing-global-gitconfig"),
+            }
+            with (
+                patch.object(run_agent, "ROOT", root),
+                patch.object(run_agent, "_subprocess_environment", return_value=environment),
+            ):
+                run_agent.git_output("init")
+                (root / "staged.txt").write_text("staged content", encoding="utf-8")
+                run_agent.git_output("add", "staged.txt")
+                run_agent.git_output(
+                    "-c", "user.name=ai-team-supervisor[bot]",
+                    "-c", "user.email=ai-team-supervisor[bot]@users.noreply.github.com",
+                    "commit", "-m", "test staged commit author",
+                )
+                author = run_agent.git_output("log", "-1", "--format=%an <%ae>")
+            self.assertEqual(
+                author,
+                "ai-team-supervisor[bot] <ai-team-supervisor[bot]@users.noreply.github.com>",
+            )
+            self.assertFalse((root / "missing-global-gitconfig").exists())
 
     def test_record_usage_prefers_provider_returned_model_name(self):
         route = ModelRoute(
