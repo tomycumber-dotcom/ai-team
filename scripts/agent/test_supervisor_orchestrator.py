@@ -1595,8 +1595,8 @@ class Phase17FinalSimplePolishTests(unittest.TestCase):
         original = orchestrator.CURRENT_TASK_COMPLEXITY
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "demo.py").write_text("value = 1\\n", encoding="utf-8")
-            (root / "test_demo.py").write_text("import unittest\\n", encoding="utf-8")
+            (root / "demo.py").write_text("value = 1\n", encoding="utf-8")
+            (root / "test_demo.py").write_text("import unittest\n", encoding="utf-8")
             calls = []
             def fake_run(command, **kwargs):
                 calls.append(command)

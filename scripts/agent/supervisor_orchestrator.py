@@ -90,7 +90,7 @@ def run_simple_local_verification(touched_paths=None, *, tested_sha: str = "") -
     for path in py_files:
         cmd = [sys.executable, "-m", "py_compile", path]
         result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False)
-        output.append("$ " + " ".join(cmd) + "\\n" + (result.stdout or "") + (result.stderr or ""))
+        output.append("$ " + " ".join(cmd) + "\n" + (result.stdout or "") + (result.stderr or ""))
         if result.returncode:
             failures.append("py_compile " + path)
     tests = {p for p in py_files if Path(p).name.startswith("test_")}
@@ -105,12 +105,12 @@ def run_simple_local_verification(touched_paths=None, *, tested_sha: str = "") -
         env["PYTHONPATH"] = str(directory) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
         cmd = [sys.executable, "-m", "unittest", Path(path).stem]
         result = subprocess.run(cmd, cwd=directory, env=env, capture_output=True, text=True, check=False)
-        output.append("$ PYTHONPATH=" + env["PYTHONPATH"] + " " + " ".join(cmd) + "\\n" + (result.stdout or "") + (result.stderr or ""))
+        output.append("$ PYTHONPATH=" + env["PYTHONPATH"] + " " + " ".join(cmd) + "\n" + (result.stdout or "") + (result.stderr or ""))
         if result.returncode:
             failures.append("unittest " + Path(path).stem)
     TESTED_SHA = str(tested_sha or current_head_sha())
     TEST_VERDICT = "FAIL" if failures else ("PASS" if py_files else "SKIPPED")
-    TEST_COMMAND_OUTPUT = "\\n".join(output) if output else "No touched Python files; deterministic checks skipped."
+    TEST_COMMAND_OUTPUT = "\n".join(output) if output else "No touched Python files; deterministic checks skipped."
     ORCHESTRATION_AUDIT.append({"event":"simple_local_verification","verdict":TEST_VERDICT,"tested_sha":TESTED_SHA,"commands":output,"failures":failures,"llm_calls":0})
     return {"verdict":TEST_VERDICT,"tested_sha":TESTED_SHA,"output":TEST_COMMAND_OUTPUT}
 
@@ -487,7 +487,7 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
     md_path.parent.mkdir(parents=True, exist_ok=True)
     json_path.parent.mkdir(parents=True, exist_ok=True)
     if CURRENT_TASK_COMPLEXITY == "simple":
-        markdown += "\\nTEST_VERDICT: " + TEST_VERDICT + "\\nTESTED_SHA: " + (TESTED_SHA or "unavailable") + "\\n" + TEST_COMMAND_OUTPUT + "\\n"
+        markdown += "\nTEST_VERDICT: " + TEST_VERDICT + "\nTESTED_SHA: " + (TESTED_SHA or "unavailable") + "\n" + TEST_COMMAND_OUTPUT + "\n"
     markdown = sanitize_public_text(markdown)
     md_path.write_text(markdown, encoding="utf-8")
     payload = {
@@ -3590,7 +3590,7 @@ def _main_impl() -> int:
         )
         full_report = sanitize_public_report(full_report, task)
         if CURRENT_TASK_COMPLEXITY == "simple":
-            full_report += "\\n\\nTEST_VERDICT: " + TEST_VERDICT + "\\nTESTED_SHA: " + TESTED_SHA + "\\n" + TEST_COMMAND_OUTPUT
+            full_report += "\n\nTEST_VERDICT: " + TEST_VERDICT + "\nTESTED_SHA: " + TESTED_SHA + "\n" + TEST_COMMAND_OUTPUT
         report_path.write_text(full_report, encoding="utf-8")
         summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
         if summary_path:
