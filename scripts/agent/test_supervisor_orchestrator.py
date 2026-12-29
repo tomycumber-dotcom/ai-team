@@ -1458,3 +1458,48 @@ class PhaseTwoQuotaAndLayerRoutingTests(unittest.TestCase):
                     self.assertEqual(payload["overall_status"], state)
                     self.assertIn(state, md.read_text(encoding="utf-8"))
                     self.assertEqual(payload["subtasks"][0]["state"], state)
+
+
+class Phase16SimpleToolFocusTests(unittest.TestCase):
+    def test_simple_supervisor_excludes_only_unrelated_read_admin_tools(self):
+        declarations = orchestrator._supervisor_tool_declarations("simple")
+        names = {item["name"] for item in declarations}
+        excluded = {
+            "read_repository_settings", "read_branch_protection", "list_branches",
+            "list_pull_requests", "repository_overview",
+        }
+        self.assertTrue(excluded.isdisjoint(names))
+        for required in (
+            "delegate_specialist", "read_repository_file", "write_repository_file",
+            "list_repository_files", "list_check_runs", "run_check",
+        ):
+            self.assertIn(required, names)
+        self.assertEqual(
+            names,
+            {item["name"] for item in [*TOOL_DECLARATIONS, orchestrator.DELEGATE_DECLARATION]}
+            - excluded,
+        )
+
+    def test_medium_and_complex_keep_the_full_supervisor_toolset(self):
+        full_names = {
+            item["name"] for item in [*TOOL_DECLARATIONS, orchestrator.DELEGATE_DECLARATION]
+        }
+        for complexity in ("medium", "complex"):
+            with self.subTest(complexity=complexity):
+                self.assertEqual(
+                    {item["name"] for item in orchestrator._supervisor_tool_declarations(complexity)},
+                    full_names,
+                )
+
+    def test_workflow_generates_and_uploads_model_health_dashboard(self):
+        workflow_path = (
+            Path(__file__).resolve().parents[2]
+            / ".github" / "workflows" / "ai-team-orchestrator.yml"
+        )
+        workflow = workflow_path.read_text(encoding="utf-8")
+        self.assertIn("render_model_dashboard.py", workflow)
+        self.assertIn("provider_health_cache.json", workflow)
+        upload_section = workflow.split(
+            "- name: Upload TASK_STATUS_REPORT.md and task_status.json", 1
+        )[1]
+        self.assertIn("MODEL_HEALTH_DASHBOARD.md", upload_section)
