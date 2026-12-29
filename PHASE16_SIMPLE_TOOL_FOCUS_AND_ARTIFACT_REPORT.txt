@@ -1,0 +1,59 @@
+PHASE 16 — SIMPLE TOOL FOCUS AND DASHBOARD ARTIFACT
+====================================================
+
+Branch: phase16/simple-tool-focus-artifact
+Base: main
+Pull request: https://github.com/tomycumber-dotcom/ai-team/pull/75
+PR state: Draft; not merged.
+
+FILES CHANGED
+-------------
+1. scripts/agent/supervisor_orchestrator.py
+   - Added a complexity-aware supervisor declaration selector.
+   - For simple tasks only, removes read_repository_settings, read_branch_protection,
+     list_branches, list_pull_requests, and repository_overview from the model tool list.
+   - Preserves delegation, implementation, file, and check declarations.
+   - Adds a concise simple-task instruction to delegate implementation directly and
+     verify without exploratory browsing. The 12-call cap is unchanged.
+   - Medium and complex tasks retain the complete declaration list.
+
+2. .github/workflows/ai-team-orchestrator.yml
+   - In the if: always() status/report preparation step, runs the local
+     render_model_dashboard.py against the local provider_health_cache.json.
+   - Adds MODEL_HEALTH_DASHBOARD.md to the status artifact upload paths.
+
+3. scripts/agent/test_supervisor_orchestrator.py
+   - Adds three offline tests covering simple tool exclusions and retained tools,
+     full medium/complex tool access, and dashboard generation/artifact wiring.
+
+4. PHASE16_SIMPLE_TOOL_FOCUS_AND_ARTIFACT_REPORT.txt
+   - This temporary phase report; remove before merging as requested.
+
+DIFF SUMMARY
+------------
+Functional files versus main: 3 modified files, 75 insertions, 2 deletions.
+The temporary report is an additional new root-level text file.
+
+TESTS AND VALIDATION
+-------------------
+- AI Team Validation: PASS (workflow run #902).
+- Python compileall: PASS.
+- Offline unit suite: PASS — 299 tests ran in 0.283 seconds; OK.
+- Sensitive File Guard: PASS (workflow run #619).
+- The 299 tests include the three new Phase 16 tests and the existing suite.
+
+SAFETY CONFIRMATION
+-------------------
+- ZERO live AI model or provider API calls were made.
+- ai-team-orchestrator.yml was edited only; it was NOT run or dispatched.
+- No secret values were read, printed, or modified.
+- Provider registrations, secret/variable names, guard.yml, github_app.py,
+  github_tools.py, run_agent.py, circuit breaker logic, and Smart Resume were
+  not changed.
+- No repository settings or branch protection rules were accessed or changed.
+- No direct main commit, force-push, auto-merge, or branch deletion occurred.
+
+REVIEW STATE
+------------
+PR #75 remains Draft and unmerged. The temporary report must be deleted before
+merging, following the owner's requested review process.
