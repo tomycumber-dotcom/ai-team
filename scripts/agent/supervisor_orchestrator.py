@@ -2597,7 +2597,7 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                 "max_tokens": output_token_limit if control_loop else 7000,
             }
             if stage == "supervisor control loop":
-                declarations = [*TOOL_DECLARATIONS, DELEGATE_DECLARATION]
+                declarations = _supervisor_tool_declarations(CURRENT_TASK_COMPLEXITY)
                 kwargs["tools"] = [{
                     "type": "function",
                     "function": {
@@ -3145,7 +3145,7 @@ Operating contract:
 Use tools until the work is actually complete. Review every specialist report and every material change against the original human task and every acceptance criterion. Reject unsupported, incomplete, incorrect, or out-of-scope work; issue a precise correction task to the same specialist or select a better fallback. Repeat review and correction until the evidence supports acceptance. Before finalizing, conduct a separate final acceptance review against the original task, initial plan, specialist reports, changed-file diff, and test evidence. A task is complete only when every criterion is PASS with concrete evidence, the final review confirms the result matches the original request, and no blocker remains. Do not treat process completion, a zero exit code, or a non-empty report as proof of quality.\n\nUse tools until the work is actually complete. Then return a concise but detailed execution report: task decomposition, selected models and why, capabilities granted and revoked, files changed, GitHub operations, tests and review outcomes, unresolved blockers, and precise human actions still required. Do not claim success for any unverified action."""
     if CURRENT_TASK_COMPLEXITY == "simple":
         system += (
-            "\\n\\nSIMPLE-TASK EXECUTION PRIORITY: Delegate the bounded implementation directly "
+            "\n\nSIMPLE-TASK EXECUTION PRIORITY: Delegate the bounded implementation directly "
             "to an implementation specialist, then run verification with run_check and complete "
             "without exploratory repository browsing. Use the available implementation, file, "
             "delegation, and check tools only as needed; the 12-call cap remains in force."
