@@ -22,12 +22,13 @@ Files changed:
 3. PHASE18_SIMPLE_TOOL_ALLOWLIST_REPORT.txt — this temporary report.
 
 Diff summary:
-- Minimal edits to the supervisor and its offline unit tests; one report file added.
+- Exact compare against main: 3 files changed, 84 additions, 34 deletions (report: +35; supervisor: +8/-13; tests: +41/-21).
 - No provider registrations, secret/variable names, guard.yml, github_app.py, run_agent.py, circuit breaker, Smart Resume, render_model_dashboard.py, settings, or branch protection changes.
 
 Validation:
-- Full offline unit test suite: pending.
-- Python compile check: pending.
+- Full offline unit test suite: NOT EXECUTED. The available GitHub connection exposes repository read/write and workflow-run inspection, but no workflow-dispatch or remote shell/test-execution action. No push or pull_request workflow run was returned for the final commit, and the commit has no check statuses.
+- Python compile check: NOT EXECUTED for the same execution limitation.
+- The test file contains 87 test methods after this change; this is not a full-suite pass count.
 - Live AI/provider API calls: ZERO.
 - ai-team-orchestrator.yml: NOT RUN.
 - Secret values: not read, printed, or modified.
