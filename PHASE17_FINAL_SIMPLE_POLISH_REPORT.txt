@@ -1,0 +1,61 @@
+PHASE 17 — FINAL SIMPLE POLISH REPORT
+======================================
+
+Repository: tomycumber-dotcom/ai-team
+Branch: phase17/final-simple-polish
+Base: main
+Draft PR: https://github.com/tomycumber-dotcom/ai-team/pull/77
+PR state: open, Draft, not merged.
+
+EXACT FILES CHANGED
+-------------------
+1. scripts/agent/supervisor_orchestrator.py
+   - The simple supervisor call cap is now 16; medium and complex remain 45.
+   - Added list_workflows to the simple-only tool exclusion set.
+   - Added argument normalization before GitHub broker dispatch:
+     omitted, null, empty, or whitespace-only write_repository_file messages
+     default to "chore: update <path>".
+
+2. scripts/agent/test_supervisor_orchestrator.py
+   - Added offline mocked coverage for omitted and blank commit messages.
+   - Added coverage for simple-task list_workflows exclusion and retained
+     delegation/write/file/check tools.
+   - Added explicit assertions for simple=16 and medium/complex=45.
+   - Updated stale Phase 15 and Phase 16 assertions to reflect the approved
+     Phase 17 behavior (old simple cap 12 and prior exclusion set).
+
+3. PHASE17_FINAL_SIMPLE_POLISH_REPORT.txt
+   - This temporary report; delete before merge as requested.
+
+DIFF SUMMARY
+------------
+Before adding this report, comparison against main showed:
+- supervisor_orchestrator.py: 13 insertions, 1 deletion.
+- test_supervisor_orchestrator.py: 43 insertions, 3 deletions.
+- Total: 56 insertions, 4 deletions across 2 existing files.
+The temporary report is the third changed file.
+
+TESTS AND VALIDATION
+-------------------
+- AI Team Validation workflow run #908: PASS.
+- Python compileall: PASS.
+- Full offline unit suite: PASS — 302 tests ran in 0.409 seconds; OK.
+- Sensitive File Guard workflow run #625: PASS.
+- The initial run exposed two outdated assertions (the previous cap=12 and
+  previous simple exclusion list); those assertions were updated to match
+  Phase 17, and the full suite then passed.
+
+SAFETY CONFIRMATION
+-------------------
+- ZERO live AI model or provider API calls were made.
+- ai-team-orchestrator.yml was not run or dispatched.
+- No secret values were read, printed, or modified.
+- Provider registrations, secret/variable names, guard.yml, github_app.py,
+  run_agent.py, circuit breaker logic, and Smart Resume were not changed.
+- No repository settings or branch protection rules were accessed or changed.
+- No direct main commit, force-push, auto-merge, or branch deletion occurred.
+
+REVIEW STATE
+------------
+PR #77 remains Draft and unmerged. Delete this temporary report before merging,
+after owner review and explicit approval.
