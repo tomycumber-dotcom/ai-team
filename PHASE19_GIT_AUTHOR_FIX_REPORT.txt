@@ -15,21 +15,20 @@ Files changed
    - No reliance on global Git configuration.
 
 2. scripts/agent/test_run_agent.py
-   - Added one offline unit test using a fresh temporary repository, isolated HOME, and no global Git config.
+   - Added an offline unit test using a fresh temporary repository, isolated HOME, and no global Git config.
    - The test stages a file, commits with the explicit author flags, and verifies the recorded author identity.
 
-Diff summary
-- scripts/agent/run_agent.py: 5 insertions, 1 deletion (staged commit invocation only).
-- scripts/agent/test_run_agent.py: 27 net added lines (offline regression test).
+Diff summary versus main
+- scripts/agent/run_agent.py: 5 insertions, 1 deletion.
+- scripts/agent/test_run_agent.py: 30 insertions.
 - PHASE19_GIT_AUTHOR_FIX_REPORT.txt: temporary report; delete before merge.
 
-Validation results
-- Isolated Git commit smoke test in a fresh temporary repository: PASS.
-- New repository commit author matched the requested bot name and noreply email.
-- Global Git config file was absent throughout the smoke test.
-- Full offline unit test suite: NOT RUN / NOT VERIFIED. The PR has no associated Actions run or status check available, and the execution environment cannot reach GitHub to clone the repository. Do not interpret this as a passing full suite.
-- Test count: one targeted smoke test executed successfully; full-suite test count/results remain unverified.
-- Compile check: NOT RUN / NOT VERIFIED.
+Validation
+- GitHub Actions workflow: AI Team Validation, run #923, completed SUCCESS on the exact code/report head commit 18ba74b3360053598ceab0c984fa9f3f8b2de3ee.
+- Python compile check: PASS (python -m compileall -q scripts/agent).
+- Full offline unit test suite: PASS — 306 tests ran, 0 failures, 0 errors.
+- The fresh temporary repository regression test is included in that full suite.
+- Sensitive File Guard run #640: SUCCESS.
 - Live model/provider API calls: zero.
 - ai-team-orchestrator.yml: not run.
 - Secrets: not read, printed, or modified.
