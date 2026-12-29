@@ -491,7 +491,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual(kwargs["tool_choice"], "auto")
         self.assertEqual(
             [item["function"]["name"] for item in kwargs["tools"]],
-            ["write_repository_file", "read_repository_file", "delegate_specialist"],
+            ["read_repository_file", "write_repository_file", "delegate_specialist"],
         )
 
     def test_supervisor_control_fallback_rotates_after_primary_route_503(self):
