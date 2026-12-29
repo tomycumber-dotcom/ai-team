@@ -12,7 +12,10 @@ Scope
 
 Offline validation
 - Added regression tests for 12/45 caps, no-op staged commit, actual staged commit, existing branch reuse, dashboard counts/status/UTC usage, no-network rendering, and missing cache.
-- Full repository offline suite must be run before merge; no test result is claimed by this report.
+- Full repository offline suite: PASS — 296 tests ran in 0.374 seconds (GitHub Actions run #898, 2026-12-29).
+- Python compileall step: PASS.
+- Sensitive File Guard: PASS (run #615).
+- An initial validation run exposed a stale hard-coded Git blob SHA fixture; the test was corrected to mock the current-blob lookup, and the subsequent complete suite passed.
 
 Safety
 - No live model/API calls.
