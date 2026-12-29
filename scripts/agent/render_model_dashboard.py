@@ -14,8 +14,10 @@ def _status(row: dict[str, Any]) -> str:
     value = str(row.get("status", "unused")).strip().lower()
     if "cool" in value or "backoff" in value:
         return "cooling"
-    if value in {"healthy", "success", "available"}:
+    if value in {"healthy", "success", "available", "ok"}:
         return "healthy"
+    if value in {"error", "cooldown", "cooling", "backoff"}:
+        return "cooling"
     if int(row.get("attempts", 0) or 0) > 0 and int(row.get("successes", 0) or 0) > 0:
         return "healthy"
     return value or "unused"
@@ -55,8 +57,8 @@ def build_dashboard(payload: dict[str, Any], *, now: datetime | None = None) -> 
             tier = int(row.get("quality_tier", 2) or 2)
             status = _status(row)
             last_run = str(row.get("last_updated_utc") or "—").replace("|", "\\|")
-            today = int(row.get("requests_day", 0) or 0)
-            month = int(row.get("requests_month", 0) or 0)
+            today = f"{int(row.get('requests_day', 0) or 0)} req / {int(row.get('tokens_day', 0) or 0)} tok"
+            month = f"{int(row.get('requests_month', 0) or 0)} req / {int(row.get('tokens_month', 0) or 0)} tok"
             notes = str(row.get("quarantine_reason") or row.get("last_error") or "—")
             notes = notes.replace("|", "\\|").replace("\n", " ")[:180]
             lines.append(f"| {route_id} | {provider} | {tier} | {status} | {last_run} | {today} | {month} | {notes} |")
