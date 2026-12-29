@@ -1104,7 +1104,11 @@ def main() -> int:
         raise RuntimeError("No staged application changes were produced.")
     for name in staged:
         resolve_write_path(name)
-    git_output("commit", "-m", "feat(agent): implement approved repository task")
+    git_output(
+        "-c", "user.name=ai-team-supervisor[bot]",
+        "-c", "user.email=ai-team-supervisor[bot]@users.noreply.github.com",
+        "commit", "-m", "feat(agent): implement approved repository task",
+    )
     changed = staged
     write_report(task, plan, coder_summary, checks, reviews, changed)
     print("5/5 — Changes committed. The workflow will publish a task branch and open a pull request.")
