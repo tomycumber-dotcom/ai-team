@@ -1,0 +1,35 @@
+PHASE 18 — SIMPLE TOOL POSITIVE ALLOWLIST
+Repository: tomycumber-dotcom/ai-team
+Branch: phase18/simple-tool-allowlist
+Base: main
+
+Exact simple-task allowlist:
+- write_repository_file
+- read_repository_file
+- delegate_specialist
+
+Declaration inspection:
+- No run_check declaration exists in TOOL_DECLARATIONS.
+- list_check_runs exists but is deliberately excluded from simple-task declarations.
+- No separate task-finish/submit declaration exists.
+- medium and complex retain the complete original declaration list.
+- Simple instruction is exactly two sentences.
+- Supervisor call caps remain simple=16, medium=45, complex=45.
+
+Files changed:
+1. scripts/agent/supervisor_orchestrator.py — positive allowlist and two-sentence simple instruction.
+2. scripts/agent/test_supervisor_orchestrator.py — strict allowlist, explicit forbidden-tool absence, medium/complex preservation, instruction and cap coverage.
+3. PHASE18_SIMPLE_TOOL_ALLOWLIST_REPORT.txt — this temporary report.
+
+Diff summary:
+- Minimal edits to the supervisor and its offline unit tests; one report file added.
+- No provider registrations, secret/variable names, guard.yml, github_app.py, run_agent.py, circuit breaker, Smart Resume, render_model_dashboard.py, settings, or branch protection changes.
+
+Validation:
+- Full offline unit test suite: pending.
+- Python compile check: pending.
+- Live AI/provider API calls: ZERO.
+- ai-team-orchestrator.yml: NOT RUN.
+- Secret values: not read, printed, or modified.
+
+This report is temporary and must be deleted before merge with explicit owner approval.
