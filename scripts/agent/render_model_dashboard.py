@@ -16,8 +16,10 @@ def _status(row: dict[str, Any]) -> str:
         return "cooling"
     if value in {"healthy", "success", "available", "ok"}:
         return "healthy"
-    if value in {"error", "cooldown", "cooling", "backoff"}:
+    if value in {"cooldown", "cooling", "backoff"}:
         return "cooling"
+    if value == "error":
+        return "error"
     if int(row.get("attempts", 0) or 0) > 0 and int(row.get("successes", 0) or 0) > 0:
         return "healthy"
     return value or "unused"
