@@ -639,6 +639,7 @@ def save_provider_health_cache(path: str | Path, ledger: ProviderQuotaLedger) ->
                 "route_id": route.route_id,
                 "provider": route.provider,
                 "model": route.model,
+                "quality_tier": route.quality_tier,
                 "quarantined": bool(route.quarantined),
                 "quarantine_reason": (
                     route.quarantine_reason

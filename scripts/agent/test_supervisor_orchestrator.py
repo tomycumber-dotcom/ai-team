@@ -269,6 +269,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
             def execute(self, name, arguments):
                 self.calls.append((name, arguments))
+                if name == "list_branches":
+                    return {"branches": []}
                 if self.error:
                     raise RuntimeError(self.error)
                 return {"branch": arguments["branch"], "sha": "abc123"}
@@ -291,6 +293,21 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 orchestrator.create_or_reuse_task_branch(invalid, "bad ref")
         finally:
             orchestrator.ORCHESTRATION_AUDIT[:] = previous
+
+    def test_existing_remote_task_branch_skips_create_operation(self):
+        class FakeGitHub:
+            def __init__(self):
+                self.calls = []
+            def execute(self, name, arguments):
+                self.calls.append((name, arguments))
+                if name == "list_branches":
+                    return {"branches": [{"name": "supervisor/existing", "commit": {"sha": "abc"}}]}
+                raise AssertionError("create_task_branch must not be called for an existing remote branch")
+        github = FakeGitHub()
+        with patch.object(orchestrator.subprocess, "run", return_value=SimpleNamespace(returncode=1, stdout="", stderr="")):
+            result = orchestrator.create_or_reuse_task_branch(github, "supervisor/existing")
+        self.assertEqual(result["status"], "reused")
+        self.assertEqual([name for name, _ in github.calls], ["list_branches"])
 
     def test_initial_repository_context_does_not_call_optional_settings_or_ruleset_endpoints(self):
         class FakeGitHub:
@@ -1236,6 +1253,38 @@ class SupervisorAuthorityTests(unittest.TestCase):
             orchestrator.RUN_TERMINAL_ERROR = previous_error
             orchestrator.TASK_OUTCOMES[:] = previous_outcomes
             orchestrator.ORCHESTRATION_AUDIT[:] = previous_audit
+
+
+
+
+class Phase15RegressionTests(unittest.TestCase):
+    def test_supervisor_call_cap_is_12_for_simple_and_45_otherwise(self):
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 12)
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("medium"), 45)
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("complex"), 45)
+
+    def test_no_staged_changes_skip_commit_without_exit_128(self):
+        clean = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with patch.object(orchestrator.subprocess, "run", return_value=clean) as run:
+            self.assertFalse(orchestrator._commit_staged_changes("offline-test", env={}))
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0], ["git", "diff", "--cached", "--quiet"])
+
+    def test_staged_changes_commit_once(self):
+        changed = SimpleNamespace(returncode=1, stdout="", stderr="")
+        committed = SimpleNamespace(returncode=0, stdout="ok", stderr="")
+        with patch.object(orchestrator.subprocess, "run", side_effect=[changed, committed]) as run:
+            self.assertTrue(orchestrator._commit_staged_changes("offline-test", env={}))
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args.args[0][0:3], ["git", "-c", "core.hooksPath=/dev/null"])
+
+    def test_existing_local_task_branch_skips_github_create(self):
+        github = Mock()
+        with patch.object(orchestrator.subprocess, "run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")):
+            result = orchestrator.create_or_reuse_task_branch(github, "phase15/existing")
+        self.assertEqual(result["status"], "reused")
+        github.execute.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
