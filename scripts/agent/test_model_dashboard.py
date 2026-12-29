@@ -26,6 +26,7 @@ class ModelDashboardTests(unittest.TestCase):
         self.assertIn("| r1 | Alpha | 1 | healthy |", text)
         self.assertIn("| r2 | Alpha | 3 | cooling |", text)
         self.assertIn("| r3 | Beta | 3 | quarantined |", text)
+        self.assertNotIn("| r1 | Alpha | 1 | cooling |", text)
         self.assertIn("| Today (UTC) | Month (UTC) |", text)
         self.assertIn("4 req / 1200 tok", text)
         self.assertIn("18 req / 5100 tok", text)
