@@ -1258,8 +1258,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
 
 class Phase15RegressionTests(unittest.TestCase):
-    def test_supervisor_call_cap_is_12_for_simple_and_45_otherwise(self):
-        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 12)
+    def test_supervisor_call_cap_is_16_for_simple_and_45_otherwise(self):
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 16)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("medium"), 45)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("complex"), 45)
 
@@ -1466,7 +1466,7 @@ class Phase16SimpleToolFocusTests(unittest.TestCase):
         names = {item["name"] for item in declarations}
         excluded = {
             "read_repository_settings", "read_branch_protection", "list_branches",
-            "list_pull_requests", "repository_overview",
+            "list_pull_requests", "repository_overview", "list_workflows",
         }
         self.assertTrue(excluded.isdisjoint(names))
         for required in (
@@ -1503,3 +1503,43 @@ class Phase16SimpleToolFocusTests(unittest.TestCase):
             "- name: Upload TASK_STATUS_REPORT.md and task_status.json", 1
         )[1]
         self.assertIn("MODEL_HEALTH_DASHBOARD.md", upload_section)
+
+
+class Phase17FinalSimplePolishTests(unittest.TestCase):
+    def test_write_repository_file_defaults_missing_or_blank_commit_message(self):
+        for supplied in (None, "", "   "):
+            with self.subTest(message=supplied):
+                arguments = {"path": "docs/quick-note.md", "branch": "task/phase17", "content": "sample"}
+                if supplied is not None:
+                    arguments["message"] = supplied
+                prepared = orchestrator._prepare_supervisor_tool_arguments(
+                    "write_repository_file", arguments
+                )
+                broker = Mock()
+                broker.execute("write_repository_file", prepared)
+                broker.execute.assert_called_once_with(
+                    "write_repository_file",
+                    {
+                        "path": "docs/quick-note.md",
+                        "branch": "task/phase17",
+                        "content": "sample",
+                        "message": "chore: update docs/quick-note.md",
+                    },
+                )
+                self.assertNotIn("message", arguments) if supplied is None else None
+
+    def test_simple_supervisor_excludes_list_workflows_and_keeps_write_tools(self):
+        names = {
+            item["name"] for item in orchestrator._supervisor_tool_declarations("simple")
+        }
+        self.assertNotIn("list_workflows", names)
+        for required in (
+            "delegate_specialist", "write_repository_file", "read_repository_file",
+            "list_repository_files", "list_check_runs",
+        ):
+            self.assertIn(required, names)
+
+    def test_simple_cap_is_16_and_medium_complex_remain_45(self):
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 16)
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("medium"), 45)
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("complex"), 45)
