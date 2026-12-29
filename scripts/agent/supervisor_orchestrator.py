@@ -21,6 +21,7 @@ from config import ROUTES, available_executable_model_routes, available_model_ro
 from acceptance_gate import FINAL_ACCEPTANCE_SCHEMA, validate_final_acceptance
 from permissions import SUPERVISOR_CAPABILITIES
 from team_budget import (ProviderQuotaLedger, RouteQuotaState, SubtaskOutcome, TaskStatusReport, load_provider_health_cache, save_provider_health_cache, expire_quarantines, save_repo_map_cache, load_repo_map_cache, repo_map_cache_path, classify_permanent_route_error)
+from render_model_dashboard import render_dashboard
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,6 +50,11 @@ RUN_TASK_FINGERPRINT = ""
 RUN_BASE_SHA = ""
 RUN_TARGET_REPO = ""
 CURRENT_TASK_COMPLEXITY = "simple"
+
+
+def _supervisor_tool_call_limit(complexity: str) -> int:
+    """Bound supervisor tool calls by the deterministic task complexity classification."""
+    return 12 if str(complexity).strip().lower() == "simple" else 45
 
 
 def classify_task_complexity(task: str, likely_files=None) -> tuple[str, str]:
@@ -364,6 +370,12 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
             blocker_or_error=RUN_TERMINAL_ERROR,
         ))
         report.subtasks = list(TASK_OUTCOMES)
+    cache_path = Path(os.environ.get("AI_TEAM_CACHE_DIR", "/tmp/ai-team-cache")) / "provider_health_cache.json"
+    dashboard_path = Path(os.environ.get("MODEL_HEALTH_DASHBOARD_PATH", str(ROOT / "MODEL_HEALTH_DASHBOARD.md")))
+    try:
+        render_dashboard(cache_path, dashboard_path)
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as dashboard_error:
+        print(f"Model health dashboard refresh skipped: {type(dashboard_error).__name__}: {dashboard_error}", file=sys.stderr)
     markdown = report.to_markdown(ledger)
     markdown = markdown.replace(
         f"- **Overall Status**: `{report.overall_state()}`",
@@ -1131,6 +1143,35 @@ def rollback_failed_specialist_attempt(
     return rollback_sha
 
 
+def _commit_staged_changes(agent_id: str, *, env: dict[str, str] | None = None) -> bool:
+    """Commit only when the index contains changes; distinguish Git errors from no-op."""
+    command_env = env if env is not None else os.environ.copy()
+    staged = subprocess.run(
+        ["git", "diff", "--cached", "--quiet"],
+        cwd=ROOT, env=command_env, capture_output=True, text=True, check=False,
+    )
+    if staged.returncode == 0:
+        return False
+    if staged.returncode != 1:
+        detail = (staged.stdout or "") + "\n" + (staged.stderr or "")
+        raise RuntimeError("Could not inspect staged changes before commit: " + detail[-2000:])
+    commit = subprocess.run(
+        ["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", f"feat: specialist task {agent_id}"],
+        cwd=ROOT, env=command_env, capture_output=True, text=True, check=False,
+    )
+    if commit.returncode != 0:
+        detail = (commit.stdout or "") + "\n" + (commit.stderr or "")
+        # Git's empty-commit race is a harmless no-op only when the index is now clean.
+        recheck = subprocess.run(
+            ["git", "diff", "--cached", "--quiet"],
+            cwd=ROOT, env=command_env, capture_output=True, text=True, check=False,
+        )
+        if recheck.returncode == 0:
+            return False
+        raise RuntimeError("Staged changes could not be committed: " + detail[-2000:])
+    return True
+
+
 def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str) -> None:
     """Commit trusted local edits and rebase them with any scoped GitHub API branch writes."""
     branch = os.environ.get("SUPERVISOR_BRANCH", "").strip()
@@ -1152,15 +1193,7 @@ def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str
     ).stdout.strip()
     if status:
         subprocess.run(["git", "add", "-A"], cwd=ROOT, env=env, check=True)
-        staged = subprocess.run(
-            ["git", "diff", "--cached", "--quiet"],
-            cwd=ROOT, env=env, check=False,
-        ).returncode
-        if staged != 0:
-            subprocess.run(
-                ["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", f"feat: specialist task {agent_id}"],
-                cwd=ROOT, env=env, capture_output=True, text=True, check=True,
-            )
+        _commit_staged_changes(agent_id, env=env)
     subprocess.run(
         ["git", "fetch", "origin", branch],
         cwd=ROOT, env=env, capture_output=True, text=True, check=True,
@@ -2073,7 +2106,17 @@ def build_function_response_content(types_module, responses: list[tuple[str, obj
 
 
 def create_or_reuse_task_branch(github: GitHubOperationBroker, branch: str) -> dict[str, object]:
-    """Reuse only a confirmed duplicate-ref response; propagate all other 422 errors."""
+    """Skip branch creation when the requested local branch already exists."""
+    existing = subprocess.run(
+        ["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    if existing.returncode == 0:
+        ORCHESTRATION_AUDIT.append({"event": "task_branch_reused", "branch": branch, "reason": "local branch already exists"})
+        return {"branch": branch, "status": "reused"}
+    if existing.returncode not in {1}:
+        detail = (existing.stdout or "") + "\n" + (existing.stderr or "")
+        raise RuntimeError("Could not verify whether task branch exists: " + detail[-1000:])
     try:
         result = github.execute("create_task_branch", {"branch": branch, "base": "main"})
         ORCHESTRATION_AUDIT.append({
@@ -3117,7 +3160,8 @@ Use tools until the work is actually complete. Review every specialist report an
     ]
     global REMOTE_FILE_WRITES, LAST_REVIEWED_SHA, LAST_TESTED_SHA
     tool_calls = 0
-    max_tool_calls = 45
+    max_tool_calls = _supervisor_tool_call_limit(CURRENT_TASK_COMPLEXITY)
+    delegation_failures: dict[str, int] = {}
     final_review_rounds = 0
     max_final_review_rounds = 1 if CURRENT_TASK_COMPLEXITY == "simple" else 3
     while tool_calls < max_tool_calls:
@@ -3306,6 +3350,31 @@ Return only the required structured decision. Every plan criterion must be liste
                     "error": f"{type(exc).__name__}: {str(exc)[:1000]}",
                 })
                 result = {"error": f"{type(exc).__name__}: {str(exc)[:3000]}"}
+            if name == "delegate_specialist":
+                identity = json.dumps(arguments, ensure_ascii=False, sort_keys=True, default=str)
+                failed = isinstance(result, dict) and bool(result.get("error"))
+                if failed:
+                    delegation_failures[identity] = delegation_failures.get(identity, 0) + 1
+                    ORCHESTRATION_AUDIT.append({
+                        "event": "delegation_repeated_failure",
+                        "attempts": delegation_failures[identity],
+                        "work_type": str(arguments.get("work_type", "unspecified")),
+                        "reason": str(result.get("error", ""))[:500],
+                    })
+                    if delegation_failures[identity] >= 2:
+                        summary = (
+                            "Supervisor stopped safely after the same specialist delegation failed twice. "
+                            f"Work type: {arguments.get('work_type', 'unspecified')}. "
+                            f"Reason: {str(result.get('error', 'unknown failure'))[:500]}. "
+                            "No further delegation attempts were made."
+                        )
+                        ORCHESTRATION_AUDIT.append({
+                            "event": "supervisor_stopped_repeated_delegation_failure",
+                            "summary": summary,
+                        })
+                        raise RuntimeError(summary)
+                else:
+                    delegation_failures.pop(identity, None)
             function_responses.append((name, result))
         if function_responses:
             history.append(build_function_response_content(types, function_responses))

@@ -1,0 +1,22 @@
+PHASE 15 — LOOP CAP, SAFE COMMIT, AND MODEL HEALTH DASHBOARD
+Branch: phase15/loop-cap-dashboard
+Base: main
+
+Scope
+- Simple tasks use a 12-call supervisor tool-call limit; medium and complex tasks use 45.
+- Repeated identical specialist delegation failures stop the supervisor after the second failure and record a concise audit summary.
+- Existing local task branches are reused without issuing create_task_branch.
+- Staged-commit handling distinguishes clean index (0), staged changes (1), and Git inspection errors (>1); an empty commit is not attempted.
+- Added a standard-library-only offline dashboard renderer reading provider_health_cache.json and writing MODEL_HEALTH_DASHBOARD.md.
+- Dashboard includes UTC update time, route/healthy/cooling-or-quarantined/Tier 3 counts, provider-grouped route rows, and local-estimate/non-billing disclaimer.
+
+Offline validation
+- Added regression tests for 12/45 caps, no-op staged commit, actual staged commit, existing branch reuse, dashboard counts/status/UTC usage, no-network rendering, and missing cache.
+- Full repository offline suite must be run before merge; no test result is claimed by this report.
+
+Safety
+- No live model/API calls.
+- No workflow dispatch or orchestrator workflow execution.
+- No secret values read, printed, or modified.
+- No provider registrations, provider secret/variable names, guard.yml, github_app.py, github_tools.py, circuit breaker, or Smart Resume changes.
+- No merge, force-push, or branch deletion.
