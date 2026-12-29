@@ -1286,6 +1286,36 @@ class Phase15RegressionTests(unittest.TestCase):
         github.execute.assert_not_called()
 
 
+
+class Phase18SimpleToolAllowlistTests(unittest.TestCase):
+    def test_simple_complexity_has_exact_positive_allowlist(self):
+        expected = {
+            "write_repository_file", "read_repository_file", "delegate_specialist",
+        }
+        declarations = orchestrator._supervisor_tool_declarations("simple")
+        self.assertEqual({item["name"] for item in declarations}, expected)
+        self.assertEqual(len(declarations), len(expected))
+
+    def test_medium_and_complex_keep_every_original_declaration(self):
+        full = {
+            item["name"] for item in [*TOOL_DECLARATIONS, orchestrator.DELEGATE_DECLARATION]
+        }
+        for complexity in ("medium", "complex"):
+            with self.subTest(complexity=complexity):
+                self.assertEqual(
+                    {item["name"] for item in orchestrator._supervisor_tool_declarations(complexity)},
+                    full,
+                )
+
+    def test_simple_instruction_is_two_sentences_and_call_cap_is_unchanged(self):
+        source = inspect.getsource(orchestrator.run_supervisor_control_loop)
+        self.assertIn("Create or update the requested files directly", source)
+        self.assertIn("Do not inspect CI history or unrelated files; finish immediately once checks pass.", source)
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 16)
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("medium"), 45)
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("complex"), 45)
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -1461,23 +1491,13 @@ class PhaseTwoQuotaAndLayerRoutingTests(unittest.TestCase):
 
 
 class Phase16SimpleToolFocusTests(unittest.TestCase):
-    def test_simple_supervisor_excludes_only_unrelated_read_admin_tools(self):
-        declarations = orchestrator._supervisor_tool_declarations("simple")
-        names = {item["name"] for item in declarations}
-        excluded = {
-            "read_repository_settings", "read_branch_protection", "list_branches",
-            "list_pull_requests", "repository_overview", "list_workflows",
+    def test_simple_supervisor_exposes_only_the_strict_allowlist(self):
+        names = {
+            item["name"] for item in orchestrator._supervisor_tool_declarations("simple")
         }
-        self.assertTrue(excluded.isdisjoint(names))
-        for required in (
-            "delegate_specialist", "read_repository_file", "write_repository_file",
-            "list_repository_files", "list_check_runs",
-        ):
-            self.assertIn(required, names)
         self.assertEqual(
             names,
-            {item["name"] for item in [*TOOL_DECLARATIONS, orchestrator.DELEGATE_DECLARATION]}
-            - excluded,
+            {"write_repository_file", "read_repository_file", "delegate_specialist"},
         )
 
     def test_medium_and_complex_keep_the_full_supervisor_toolset(self):
@@ -1528,16 +1548,16 @@ class Phase17FinalSimplePolishTests(unittest.TestCase):
                 )
                 self.assertNotIn("message", arguments) if supplied is None else None
 
-    def test_simple_supervisor_excludes_list_workflows_and_keeps_write_tools(self):
+    def test_simple_supervisor_does_not_expose_repository_or_ci_browsing_tools(self):
         names = {
             item["name"] for item in orchestrator._supervisor_tool_declarations("simple")
         }
-        self.assertNotIn("list_workflows", names)
-        for required in (
-            "delegate_specialist", "write_repository_file", "read_repository_file",
-            "list_repository_files", "list_check_runs",
-        ):
-            self.assertIn(required, names)
+        forbidden = {
+            "list_check_runs", "list_workflow_runs", "list_repository_files",
+            "list_workflows", "list_branches", "list_pull_requests",
+            "read_repository_settings", "read_branch_protection", "repository_overview",
+        }
+        self.assertTrue(forbidden.isdisjoint(names))
 
     def test_simple_cap_is_16_and_medium_complex_remain_45(self):
         self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 16)
