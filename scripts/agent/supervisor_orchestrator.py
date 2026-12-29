@@ -50,69 +50,11 @@ RUN_TASK_FINGERPRINT = ""
 RUN_BASE_SHA = ""
 RUN_TARGET_REPO = ""
 CURRENT_TASK_COMPLEXITY = "simple"
-SIMPLE_SCOPE_LOCK_PATHS: set[str] = set()
-TEST_VERDICT = "SKIPPED"
-TESTED_SHA = ""
-TEST_COMMAND_OUTPUT = ""
 
 
 def _supervisor_tool_call_limit(complexity: str) -> int:
     """Bound supervisor tool calls by the deterministic task complexity classification."""
-    return 12 if str(complexity).strip().lower() == "simple" else 45
-
-
-
-def _is_simple_status_artifact(path: str) -> bool:
-    return Path(str(path)).name.casefold() in {"task_status_report.md", "task_status.json", "model_health_dashboard.md"}
-
-
-def _simple_scope_lock_register(paths) -> set[str]:
-    if CURRENT_TASK_COMPLEXITY != "simple":
-        return set()
-    normalized = {str(path).replace(chr(92), "/").strip("/") for path in (paths or []) if str(path).strip()}
-    normalized = {path for path in normalized if not _is_simple_status_artifact(path)}
-    if len(SIMPLE_SCOPE_LOCK_PATHS | normalized) > 3:
-        raise PermissionError("Simple Scope Lock rejected the fourth distinct file. Re-run this task as medium to authorize a broader scope.")
-    SIMPLE_SCOPE_LOCK_PATHS.update(normalized)
-    return normalized
-
-
-def _enforce_simple_delegation_limit(count: int) -> None:
-    if CURRENT_TASK_COMPLEXITY == "simple" and int(count) >= 1:
-        raise RuntimeError("Simple Fast-Lane permits at most one focused implementer delegation.")
-
-
-def run_simple_local_verification(touched_paths=None, *, tested_sha: str = "") -> dict[str, str]:
-    global TEST_VERDICT, TESTED_SHA, TEST_COMMAND_OUTPUT
-    paths = sorted({str(p) for p in (touched_paths if touched_paths is not None else repository_changed_files()) if str(p).strip() and not _is_simple_status_artifact(str(p))})
-    py_files = [p for p in paths if p.endswith(".py") and (ROOT / p).is_file()]
-    output, failures = [], []
-    for path in py_files:
-        cmd = [sys.executable, "-m", "py_compile", path]
-        result = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False)
-        output.append("$ " + " ".join(cmd) + "\n" + (result.stdout or "") + (result.stderr or ""))
-        if result.returncode:
-            failures.append("py_compile " + path)
-    tests = {p for p in py_files if Path(p).name.startswith("test_")}
-    for path in py_files:
-        if not Path(path).name.startswith("test_"):
-            candidate = str(Path(path).with_name("test_" + Path(path).stem + ".py"))
-            if (ROOT / candidate).is_file():
-                tests.add(candidate)
-    for path in sorted(tests):
-        directory = (ROOT / path).parent
-        env = dict(os.environ)
-        env["PYTHONPATH"] = str(directory) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        cmd = [sys.executable, "-m", "unittest", Path(path).stem]
-        result = subprocess.run(cmd, cwd=directory, env=env, capture_output=True, text=True, check=False)
-        output.append("$ PYTHONPATH=" + env["PYTHONPATH"] + " " + " ".join(cmd) + "\n" + (result.stdout or "") + (result.stderr or ""))
-        if result.returncode:
-            failures.append("unittest " + Path(path).stem)
-    TESTED_SHA = str(tested_sha or current_head_sha())
-    TEST_VERDICT = "FAIL" if failures else ("PASS" if py_files else "SKIPPED")
-    TEST_COMMAND_OUTPUT = "\n".join(output) if output else "No touched Python files; deterministic checks skipped."
-    ORCHESTRATION_AUDIT.append({"event":"simple_local_verification","verdict":TEST_VERDICT,"tested_sha":TESTED_SHA,"commands":output,"failures":failures,"llm_calls":0})
-    return {"verdict":TEST_VERDICT,"tested_sha":TESTED_SHA,"output":TEST_COMMAND_OUTPUT}
+    return 16 if str(complexity).strip().lower() == "simple" else 45
 
 
 _SIMPLE_TASK_TOOL_ALLOWLIST = frozenset({
@@ -486,8 +428,6 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
     json_path = Path(os.environ.get("TASK_STATUS_JSON_PATH", "/tmp/task_status.json"))
     md_path.parent.mkdir(parents=True, exist_ok=True)
     json_path.parent.mkdir(parents=True, exist_ok=True)
-    if CURRENT_TASK_COMPLEXITY == "simple":
-        markdown += "\nTEST_VERDICT: " + TEST_VERDICT + "\nTESTED_SHA: " + (TESTED_SHA or "unavailable") + "\n" + TEST_COMMAND_OUTPUT + "\n"
     markdown = sanitize_public_text(markdown)
     md_path.write_text(markdown, encoding="utf-8")
     payload = {
@@ -513,9 +453,6 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         "routing_history": ORCHESTRATION_AUDIT,
         "terminal_error": RUN_TERMINAL_ERROR or None,
         "recommended_next_step": report.recommended_next_step,
-        "test_verdict": TEST_VERDICT if CURRENT_TASK_COMPLEXITY == "simple" else None,
-        "tested_sha": TESTED_SHA if CURRENT_TASK_COMPLEXITY == "simple" else None,
-        "test_command_output": TEST_COMMAND_OUTPUT if CURRENT_TASK_COMPLEXITY == "simple" else None,
     }
     public_json = sanitize_public_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
     json_path.write_text(public_json, encoding="utf-8")
@@ -3216,8 +3153,8 @@ Operating contract:
 Use tools until the work is actually complete. Review every specialist report and every material change against the original human task and every acceptance criterion. Reject unsupported, incomplete, incorrect, or out-of-scope work; issue a precise correction task to the same specialist or select a better fallback. Repeat review and correction until the evidence supports acceptance. Before finalizing, conduct a separate final acceptance review against the original task, initial plan, specialist reports, changed-file diff, and test evidence. A task is complete only when every criterion is PASS with concrete evidence, the final review confirms the result matches the original request, and no blocker remains. Do not treat process completion, a zero exit code, or a non-empty report as proof of quality.\n\nUse tools until the work is actually complete. Then return a concise but detailed execution report: task decomposition, selected models and why, capabilities granted and revoked, files changed, GitHub operations, tests and review outcomes, unresolved blockers, and precise human actions still required. Do not claim success for any unverified action."""
     if CURRENT_TASK_COMPLEXITY == "simple":
         system += (
-            "\n\nSIMPLE-TASK EXECUTION: Create or update files directly or delegate at most once for implementation. Never run scout, review-gate-1, review-gate-2, or an LLM testing-gate. "
-            "Keep scope to at most 3 distinct files; recommend re-running as medium if more are required. Verify locally with py_compile and unittest only."
+            "\n\nSIMPLE-TASK EXECUTION: Create or update the requested files directly, or delegate once for implementation and once for test verification. "
+            "Do not inspect CI history or unrelated files; finish immediately once checks pass."
         )
     # The trusted supervisor loads only essential repository context. Settings, rulesets,
     # and branch-protection endpoints are task-specific optional capabilities, not boot gates.
@@ -3290,9 +3227,6 @@ Use tools until the work is actually complete. Review every specialist report an
             final_text = response.text or ""
             if not final_text.strip():
                 raise RuntimeError("Primary supervisor ended without a final execution report.")
-            if CURRENT_TASK_COMPLEXITY == "simple":
-                ORCHESTRATION_AUDIT.append({"event":"simple_fast_lane_finalization","review_gate":"SKIPPED","testing_gate":"LOCAL_DETERMINISTIC_ONLY"})
-                return final_text
             code_changes = bool(repository_changed_files()) or REMOTE_FILE_WRITES > 0
             current_sha = current_head_sha()
             missing_roles = []
@@ -3394,7 +3328,7 @@ Return only the required structured decision. Every plan criterion must be liste
             if call.name == "delegate_specialist"
         ]
         parallel_args = [item for _index, item in delegate_items]
-        if CURRENT_TASK_COMPLEXITY != "simple" and len(parallel_args) >= 2 and can_parallelize_subtasks(parallel_args):
+        if len(parallel_args) >= 2 and can_parallelize_subtasks(parallel_args):
             def _parallel_worker(arguments):
                 try:
                     worker_arguments = dict(arguments)
@@ -3423,17 +3357,12 @@ Return only the required structured decision. Every plan criterion must be liste
             arguments = dict(function_call.args or {})
             try:
                 if name == "delegate_specialist":
-                    if CURRENT_TASK_COMPLEXITY == "simple":
-                        _enforce_simple_delegation_limit(DELEGATION_COUNT)
-                        _simple_scope_lock_register(arguments.get("target_files", []))
                     result: object = (
                         parallel_results[call_index]
                         if call_index in parallel_results
                         else run_delegated_specialist(control_plane, task, arguments)
                     )
                 else:
-                    if CURRENT_TASK_COMPLEXITY == "simple" and name == "write_repository_file":
-                        _simple_scope_lock_register([arguments.get("path", "")])
                     arguments = _prepare_supervisor_tool_arguments(name, arguments)
                     result = github.execute(name, arguments)
                     if name in {"write_repository_file", "delete_repository_file"}:
@@ -3576,10 +3505,6 @@ def _main_impl() -> int:
         github_env = os.environ.get("GITHUB_ENV", "").strip()
         if not changed and REMOTE_FILE_WRITES == 0 and github_env:
             write_no_changes_flag(github_env)
-        if CURRENT_TASK_COMPLEXITY == "simple":
-            verification = run_simple_local_verification(changed, tested_sha=current_head_sha())
-            if verification["verdict"] == "FAIL":
-                raise RuntimeError("Simple Fast-Lane deterministic checks failed; see TASK_STATUS_REPORT.md.")
         report_path = Path(os.environ.get("AGENT_REPORT_PATH", "/tmp/TASK_STATUS_REPORT.md"))
         report_path.parent.mkdir(parents=True, exist_ok=True)
         full_report = build_success_report(
@@ -3589,8 +3514,6 @@ def _main_impl() -> int:
             report,
         )
         full_report = sanitize_public_report(full_report, task)
-        if CURRENT_TASK_COMPLEXITY == "simple":
-            full_report += "\n\nTEST_VERDICT: " + TEST_VERDICT + "\nTESTED_SHA: " + TESTED_SHA + "\n" + TEST_COMMAND_OUTPUT
         report_path.write_text(full_report, encoding="utf-8")
         summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
         if summary_path:
@@ -3608,9 +3531,7 @@ def _main_impl() -> int:
 
 
 def main() -> int:
-    global RUN_TERMINAL_STATE, RUN_TERMINAL_ERROR, TEST_VERDICT, TESTED_SHA, TEST_COMMAND_OUTPUT
-    SIMPLE_SCOPE_LOCK_PATHS.clear()
-    TEST_VERDICT, TESTED_SHA, TEST_COMMAND_OUTPUT = "SKIPPED", "", ""
+    global RUN_TERMINAL_STATE, RUN_TERMINAL_ERROR
     repository = os.environ.get("GITHUB_REPOSITORY", "unknown")
     task = os.environ.get("TASK_TEXT", "Unavailable")
     try:

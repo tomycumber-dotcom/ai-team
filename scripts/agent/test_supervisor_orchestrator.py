@@ -1261,8 +1261,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
 
 class Phase15RegressionTests(unittest.TestCase):
-    def test_supervisor_call_cap_is_16_for_simple_and_45_otherwise(self):
-        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 16)
+    def test_supervisor_call_cap_is_12_for_simple_and_45_otherwise(self):
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 12)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("medium"), 45)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("complex"), 45)
 
@@ -1310,11 +1310,13 @@ class Phase18SimpleToolAllowlistTests(unittest.TestCase):
                     full,
                 )
 
-    def test_simple_instruction_is_two_sentences_and_call_cap_is_unchanged(self):
+    def test_simple_instruction_enforces_fast_lane_and_preserves_other_caps(self):
         source = inspect.getsource(orchestrator.run_gemini_supervisor)
-        self.assertIn("Create or update the requested files directly", source)
-        self.assertIn("Do not inspect CI history or unrelated files; finish immediately once checks pass.", source)
-        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 16)
+        self.assertIn("delegate at most once for implementation", source)
+        self.assertIn("Never run scout, review-gate-1, review-gate-2, or an LLM testing-gate.", source)
+        self.assertIn("at most 3 distinct files", source)
+        self.assertIn("py_compile and unittest only", source)
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 12)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("medium"), 45)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("complex"), 45)
 
