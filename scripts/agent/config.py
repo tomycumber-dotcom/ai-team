@@ -225,7 +225,7 @@ def _environment_provider_routes() -> dict[str, ModelRoute]:
         # must be present before any route is registered.
         ("Agnes", "AGNES_BASE_URL", "AGNES_MODELS", "AGNES_API_KEY", True),
         ("Clod", "CLOD_BASE_URL", "CLOD_MODELS", "CLOD_API_KEY", True),
-        ("Cloudflare AI", "CLOUDFLARE_AI_BASE_URL", "CLOUDFLARE_AI_MODELS", "CLOUDFLARE_AI_API_KEY", True),
+        ("Cloudflare_AI", "CLOUDFLARE_AI_BASE_URL", "CLOUDFLARE_AI_MODELS", "CLOUDFLARE_AI_API_KEY", True),
         ("Gonka", "GONKA_BASE_URL", "GONKA_MODELS", "GONKA_API_KEY", True),
         ("SambaNova", "SAMBANOVA_BASE_URL", "SAMBANOVA_MODELS", "SAMBANOVA_API_KEY", True),
     )
