@@ -162,6 +162,21 @@ jobs:
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           XKIRO_BASE_URL: ${{ vars.XKIRO_BASE_URL }}
           XKIRO_MODELS: ${{ vars.XKIRO_MODELS }}
+          AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
+          AGNES_BASE_URL: ${{ vars.AGNES_BASE_URL }}
+          AGNES_MODELS: ${{ vars.AGNES_MODELS }}
+          CLOD_API_KEY: ${{ secrets.CLOD_API_KEY }}
+          CLOD_BASE_URL: ${{ vars.CLOD_BASE_URL }}
+          CLOD_MODELS: ${{ vars.CLOD_MODELS }}
+          CLOUDFLARE_AI_API_KEY: ${{ secrets.CLOUDFLARE_AI_API_KEY }}
+          CLOUDFLARE_AI_BASE_URL: ${{ vars.CLOUDFLARE_AI_BASE_URL }}
+          CLOUDFLARE_AI_MODELS: ${{ vars.CLOUDFLARE_AI_MODELS }}
+          GONKA_API_KEY: ${{ secrets.GONKA_API_KEY }}
+          GONKA_BASE_URL: ${{ vars.GONKA_BASE_URL }}
+          GONKA_MODELS: ${{ vars.GONKA_MODELS }}
+          SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
+          SAMBANOVA_BASE_URL: ${{ vars.SAMBANOVA_BASE_URL }}
+          SAMBANOVA_MODELS: ${{ vars.SAMBANOVA_MODELS }}
           XKIRO_QWEN3_CODE_PLUS: ${{ vars.XKIRO_QWEN3_CODE_PLUS }}
           MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
           MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
@@ -213,6 +228,21 @@ jobs:
           XKIRO_API_KEY: ${{ secrets.XKIRO_API_KEY }}
           XKIRO_BASE_URL: ${{ vars.XKIRO_BASE_URL }}
           XKIRO_MODELS: ${{ vars.XKIRO_MODELS }}
+          AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
+          AGNES_BASE_URL: ${{ vars.AGNES_BASE_URL }}
+          AGNES_MODELS: ${{ vars.AGNES_MODELS }}
+          CLOD_API_KEY: ${{ secrets.CLOD_API_KEY }}
+          CLOD_BASE_URL: ${{ vars.CLOD_BASE_URL }}
+          CLOD_MODELS: ${{ vars.CLOD_MODELS }}
+          CLOUDFLARE_AI_API_KEY: ${{ secrets.CLOUDFLARE_AI_API_KEY }}
+          CLOUDFLARE_AI_BASE_URL: ${{ vars.CLOUDFLARE_AI_BASE_URL }}
+          CLOUDFLARE_AI_MODELS: ${{ vars.CLOUDFLARE_AI_MODELS }}
+          GONKA_API_KEY: ${{ secrets.GONKA_API_KEY }}
+          GONKA_BASE_URL: ${{ vars.GONKA_BASE_URL }}
+          GONKA_MODELS: ${{ vars.GONKA_MODELS }}
+          SAMBANOVA_API_KEY: ${{ secrets.SAMBANOVA_API_KEY }}
+          SAMBANOVA_BASE_URL: ${{ vars.SAMBANOVA_BASE_URL }}
+          SAMBANOVA_MODELS: ${{ vars.SAMBANOVA_MODELS }}
           XKIRO_QWEN3_CODE_PLUS: ${{ vars.XKIRO_QWEN3_CODE_PLUS }}
           MODEL_ROUTES_JSON: ${{ vars.MODEL_ROUTES_JSON }}
           MODEL_PROVIDER_KEYS_JSON: ${{ secrets.MODEL_PROVIDER_KEYS_JSON }}
