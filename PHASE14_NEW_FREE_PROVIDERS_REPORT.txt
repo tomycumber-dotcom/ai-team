@@ -34,10 +34,17 @@ Offline tests added:
 - Existing invisible-Unicode/whitespace model-list parsing remains covered.
 
 Validation:
-- Full offline unit suite: pending PR CI.
-- Expected test count: 288 (existing 283 + 5 Phase 14 tests).
-- AI Team Validation: pending.
-- Sensitive File Guard: pending.
+- Full offline unit suite: SUCCESS — 288 tests passed, 0 failed (0.400 seconds).
+- Existing baseline: 283 tests; Phase 14 adds five focused offline tests.
+- AI Team Validation: SUCCESS — PR run #888 (run ID 52558030648).
+- Sensitive File Guard: SUCCESS — PR run #605 (run ID 52558030646).
+
+Final git diff --stat against main:
+.github/workflows/ai-team-orchestrator.yml              | 30 ++++++++++++++++++++++++++++++
+PHASE14_NEW_FREE_PROVIDERS_REPORT.txt                   | 51 +++++++++++++++++++++++++++++++++++++++++++++++++++
+scripts/agent/config.py                                 | 14 +++++++++++++-
+scripts/agent/test_phase14_optional_providers.py        | 92 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+4 files changed, 186 insertions(+), 1 deletion(-)
 
 Safety:
 - 0 live AI model/provider API calls.
