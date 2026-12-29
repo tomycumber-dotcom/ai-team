@@ -221,12 +221,24 @@ def _environment_provider_routes() -> dict[str, ModelRoute]:
         ("NVIDIA", "NVIDIA_BASE_URL", "NVIDIA_MODELS", "NVIDIA_API_KEY"),
         ("OpenRouter", "OPENROUTER_BASE_URL", "OPENROUTER_MODELS", "OPENROUTER_API_KEY"),
         ("xKiro", "XKIRO_BASE_URL", "XKIRO_MODELS", "XKIRO_API_KEY"),
+        # Phase 14 providers are fully optional: all three dedicated env values
+        # must be present before any route is registered.
+        ("Agnes", "AGNES_BASE_URL", "AGNES_MODELS", "AGNES_API_KEY", True),
+        ("Clod", "CLOD_BASE_URL", "CLOD_MODELS", "CLOD_API_KEY", True),
+        ("Cloudflare AI", "CLOUDFLARE_AI_BASE_URL", "CLOUDFLARE_AI_MODELS", "CLOUDFLARE_AI_API_KEY", True),
+        ("Gonka", "GONKA_BASE_URL", "GONKA_MODELS", "GONKA_API_KEY", True),
+        ("SambaNova", "SAMBANOVA_BASE_URL", "SAMBANOVA_MODELS", "SAMBANOVA_API_KEY", True),
     )
     routes: dict[str, ModelRoute] = {}
-    for provider, base_name, models_name, secret_name in providers:
+    for provider_entry in providers:
+        provider, base_name, models_name, secret_name = provider_entry[:4]
+        optional_provider = len(provider_entry) > 4 and provider_entry[4]
         base_url = os.environ.get(base_name, "").strip()
         raw_models = os.environ.get(models_name or "", "").strip()
+        api_key_configured = bool(os.environ.get(secret_name, "").strip())
         models_variable = models_name or ""
+        if optional_provider and (not api_key_configured or not base_url or not raw_models):
+            continue
         if provider == "xKiro" and not raw_models:
             raw_models = os.environ.get("XKIRO_QWEN3_CODE_PLUS", "").strip()
             models_variable = "XKIRO_MODELS or XKIRO_QWEN3_CODE_PLUS"
