@@ -269,6 +269,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
             def execute(self, name, arguments):
                 self.calls.append((name, arguments))
+                if name == "list_branches":
+                    return {"branches": []}
                 if self.error:
                     raise RuntimeError(self.error)
                 return {"branch": arguments["branch"], "sha": "abc123"}
@@ -291,6 +293,21 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 orchestrator.create_or_reuse_task_branch(invalid, "bad ref")
         finally:
             orchestrator.ORCHESTRATION_AUDIT[:] = previous
+
+    def test_existing_remote_task_branch_skips_create_operation(self):
+        class FakeGitHub:
+            def __init__(self):
+                self.calls = []
+            def execute(self, name, arguments):
+                self.calls.append((name, arguments))
+                if name == "list_branches":
+                    return {"branches": [{"name": "supervisor/existing", "commit": {"sha": "abc"}}]}
+                raise AssertionError("create_task_branch must not be called for an existing remote branch")
+        github = FakeGitHub()
+        with patch.object(orchestrator.subprocess, "run", return_value=SimpleNamespace(returncode=1, stdout="", stderr="")):
+            result = orchestrator.create_or_reuse_task_branch(github, "supervisor/existing")
+        self.assertEqual(result["status"], "reused")
+        self.assertEqual([name for name, _ in github.calls], ["list_branches"])
 
     def test_initial_repository_context_does_not_call_optional_settings_or_ruleset_endpoints(self):
         class FakeGitHub:
