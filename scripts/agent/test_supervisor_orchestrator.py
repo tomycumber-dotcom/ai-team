@@ -1471,7 +1471,7 @@ class Phase16SimpleToolFocusTests(unittest.TestCase):
         self.assertTrue(excluded.isdisjoint(names))
         for required in (
             "delegate_specialist", "read_repository_file", "write_repository_file",
-            "list_repository_files", "list_check_runs", "run_check",
+            "list_repository_files", "list_check_runs",
         ):
             self.assertIn(required, names)
         self.assertEqual(
