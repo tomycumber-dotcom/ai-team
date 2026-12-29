@@ -54,7 +54,7 @@ CURRENT_TASK_COMPLEXITY = "simple"
 
 def _supervisor_tool_call_limit(complexity: str) -> int:
     """Bound supervisor tool calls by the deterministic task complexity classification."""
-    return 12 if str(complexity).strip().lower() == "simple" else 45
+    return 16 if str(complexity).strip().lower() == "simple" else 45
 
 
 _SIMPLE_TASK_EXCLUDED_TOOLS = frozenset({
@@ -63,6 +63,7 @@ _SIMPLE_TASK_EXCLUDED_TOOLS = frozenset({
     "list_branches",
     "list_pull_requests",
     "repository_overview",
+    "list_workflows",
 })
 
 
@@ -72,6 +73,16 @@ def _supervisor_tool_declarations(complexity: str) -> list[dict[str, object]]:
     if str(complexity).strip().lower() != "simple":
         return declarations
     return [item for item in declarations if item["name"] not in _SIMPLE_TASK_EXCLUDED_TOOLS]
+
+
+def _prepare_supervisor_tool_arguments(name: str, arguments: dict[str, object]) -> dict[str, object]:
+    """Apply safe defaults to supervisor tool arguments before broker dispatch."""
+    prepared = dict(arguments)
+    if name == "write_repository_file":
+        path = str(prepared.get("path", "")).strip()
+        if not str(prepared.get("message", "") or "").strip():
+            prepared["message"] = f"chore: update {path}"
+    return prepared
 
 
 def classify_task_complexity(task: str, likely_files=None) -> tuple[str, str]:
@@ -3357,6 +3368,7 @@ Return only the required structured decision. Every plan criterion must be liste
                         else run_delegated_specialist(control_plane, task, arguments)
                     )
                 else:
+                    arguments = _prepare_supervisor_tool_arguments(name, arguments)
                     result = github.execute(name, arguments)
                     if name in {"write_repository_file", "delete_repository_file"}:
                         REMOTE_FILE_WRITES += 1
