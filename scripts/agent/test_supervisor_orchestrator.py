@@ -489,7 +489,10 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertEqual(dict(function_call.args), {"path": "README.md"})
         kwargs = fake_client.chat.completions.create.call_args.kwargs
         self.assertEqual(kwargs["tool_choice"], "auto")
-        self.assertGreater(len(kwargs["tools"]), 10)
+        self.assertEqual(
+            [item["function"]["name"] for item in kwargs["tools"]],
+            ["write_repository_file", "read_repository_file", "delegate_specialist"],
+        )
 
     def test_supervisor_control_fallback_rotates_after_primary_route_503(self):
         from types import SimpleNamespace
@@ -1308,7 +1311,7 @@ class Phase18SimpleToolAllowlistTests(unittest.TestCase):
                 )
 
     def test_simple_instruction_is_two_sentences_and_call_cap_is_unchanged(self):
-        source = inspect.getsource(orchestrator.run_supervisor_control_loop)
+        source = inspect.getsource(orchestrator.run_gemini_supervisor)
         self.assertIn("Create or update the requested files directly", source)
         self.assertIn("Do not inspect CI history or unrelated files; finish immediately once checks pass.", source)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 16)
