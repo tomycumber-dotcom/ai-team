@@ -18,17 +18,22 @@ Declaration inspection:
 
 Files changed:
 1. scripts/agent/supervisor_orchestrator.py — positive allowlist and two-sentence simple instruction.
-2. scripts/agent/test_supervisor_orchestrator.py — strict allowlist, explicit forbidden-tool absence, medium/complex preservation, instruction and cap coverage.
+2. scripts/agent/test_supervisor_orchestrator.py — strict allowlist, explicit forbidden-tool absence, medium/complex preservation, instruction and cap coverage, and updated OpenAI fallback expectations.
 3. PHASE18_SIMPLE_TOOL_ALLOWLIST_REPORT.txt — this temporary report.
 
-Diff summary:
-- Exact compare against main: 3 files changed, 84 additions, 34 deletions (report: +35; supervisor: +8/-13; tests: +41/-21).
+Diff summary against main:
+- 3 files changed, 89 insertions, 35 deletions.
+- Report: +36; supervisor: +8/-13; tests: +45/-22.
+- Branch is 6 commits ahead of main and 0 behind.
 - No provider registrations, secret/variable names, guard.yml, github_app.py, run_agent.py, circuit breaker, Smart Resume, render_model_dashboard.py, settings, or branch protection changes.
 
-Validation:
-- Full offline unit test suite: NOT EXECUTED. The available GitHub connection exposes repository read/write and workflow-run inspection, but no workflow-dispatch or remote shell/test-execution action. No push or pull_request workflow run was returned for the final commit, and the commit has no check statuses.
-- Python compile check: NOT EXECUTED for the same execution limitation.
-- The test file contains 87 test methods after this change; this is not a full-suite pass count.
+Validation on final code commit 11ee7eeefbe1409bc93934f4140580d9f2e795cd:
+- AI Team Validation run #916: SUCCESS.
+- AI Team Validation run #917: SUCCESS.
+- Python compileall: PASS.
+- Full offline unit suite: 305 tests ran; PASS (0 failures, 0 errors).
+- Sensitive File Guard run #634: SUCCESS.
+- An earlier run found two test expectation issues; both were corrected and the final runs above passed.
 - Live AI/provider API calls: ZERO.
 - ai-team-orchestrator.yml: NOT RUN.
 - Secret values: not read, printed, or modified.
