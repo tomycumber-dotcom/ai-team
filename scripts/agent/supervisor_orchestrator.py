@@ -51,6 +51,15 @@ RUN_TERMINAL_ERROR = ""
 RUN_TASK_FINGERPRINT = ""
 RUN_BASE_SHA = ""
 RUN_TARGET_REPO = ""
+
+
+def _target_repository(default: str = "") -> str:
+    """Prefer the explicit target repo; GITHUB_REPOSITORY is only the host fallback."""
+    return (
+        os.environ.get("TARGET_REPO", "").strip()
+        or _target_repository()
+        or default
+    )
 CURRENT_TASK_COMPLEXITY = "simple"
 SIMPLE_SCOPE_LOCK_PATHS: set[str] = set()
 TEST_VERDICT = "SKIPPED"
@@ -408,7 +417,7 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         except (OSError, ValueError, TypeError) as cache_error:
             print(f"Provider health cache save skipped: {type(cache_error).__name__}: {cache_error}", file=sys.stderr)
     report = TaskStatusReport(
-        target_repo=repository or os.environ.get("GITHUB_REPOSITORY", "unknown"),
+        target_repo=repository or _target_repository("unknown"),
         branch=os.environ.get("SUPERVISOR_BRANCH", "unknown"),
         prompt_summary=(task or os.environ.get("TASK_TEXT", "Unavailable"))[:8000],
         supervisor_route=next(
@@ -1652,7 +1661,7 @@ def run_delegated_specialist(
                     "risks_and_gates": ["Capabilities are limited to the signed task grant."],
                 }),
                 "AGENT_REPORT_PATH": str(report_path),
-                "GITHUB_REPOSITORY": control_plane.repository,
+                "TARGET_REPO": control_plane.repository,
             })
             attempt_env = env.copy()
             attempt_env[attempt_route.secret_name] = route_key_value
@@ -3616,7 +3625,7 @@ def _main_impl() -> int:
         validate_task_length(task)
     except ValueError as exc:
         raise RuntimeError(str(exc)) from exc
-    repository = required_env("GITHUB_REPOSITORY")
+    repository = _target_repository()
     control_plane = SupervisorControlPlane(repository)
     try:
         access = control_plane.initialize()
