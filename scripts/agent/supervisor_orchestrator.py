@@ -104,7 +104,8 @@ def run_simple_local_verification(touched_paths=None, *, tested_sha: str = "") -
     for path in sorted(tests):
         directory = (ROOT / path).parent
         env = dict(os.environ)
-        env["PYTHONPATH"] = str(directory) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        pythonpath_entries = [str(ROOT), str(directory), *(env.get("PYTHONPATH", "").split(os.pathsep) if env.get("PYTHONPATH") else [])]
+        env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(entry for entry in pythonpath_entries if entry))
         cmd = [sys.executable, "-m", "unittest", Path(path).stem]
         result = subprocess.run(cmd, cwd=directory, env=env, capture_output=True, text=True, check=False)
         output.append("$ PYTHONPATH=" + env["PYTHONPATH"] + " " + " ".join(cmd) + "\n" + (result.stdout or "") + (result.stderr or ""))
