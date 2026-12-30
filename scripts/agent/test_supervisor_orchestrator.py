@@ -1771,3 +1771,64 @@ class TargetRepositoryPassthroughTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("TARGET_REPO: ${{ env.TARGET_REPO }}", workflow)
         self.assertNotIn("GITHUB_REPOSITORY: ${{ env.TARGET_REPO }}", workflow)
+
+class TaskBranchFetchFailureTests(unittest.TestCase):
+    def test_sync_task_branch_skips_when_remote_ref_missing(self):
+        control_plane = SimpleNamespace(supervisor_token="<TOK>")
+        fetch_error = subprocess.CalledProcessError(
+            128,
+            ["git", "fetch", "origin", "ai-team/run-1-1"],
+            stderr="fatal: couldn't find remote ref ai-team/run-1-1",
+        )
+        with (
+            patch.object(orchestrator, "ROOT", Path("/offline-test-repo")),
+            patch.dict(os.environ, {"SUPERVISOR_BRANCH": "ai-team/run-1-1"}, clear=False),
+            patch.object(
+                orchestrator.subprocess,
+                "run",
+                side_effect=[SimpleNamespace(stdout="", stderr=""), fetch_error],
+            ) as run,
+        ):
+            orchestrator.synchronize_task_branch(control_plane, "agent-1")
+
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(run.call_args_list[1].args[0], [
+            "git", "fetch", "origin", "ai-team/run-1-1"
+        ])
+        self.assertFalse(any(
+            call.args and isinstance(call.args[0], list) and "rebase" in call.args[0]
+            for call in run.call_args_list
+        ))
+
+    def test_sync_task_branch_surfaces_redacted_fetch_error(self):
+        control_plane = SimpleNamespace(supervisor_token="<TOK>")
+        fetch_error = subprocess.CalledProcessError(
+            128,
+            ["git", "fetch", "origin", "ai-team/run-1-1"],
+            stderr=(
+                "fatal: repository error token=<TOK> auth=<AUTH> "
+                "AUTHORIZATION: basic <HDR>"
+            ),
+        )
+        with (
+            patch.object(orchestrator, "ROOT", Path("/offline-test-repo")),
+            patch.dict(os.environ, {"SUPERVISOR_BRANCH": "ai-team/run-1-1"}, clear=False),
+            patch.object(
+                orchestrator.subprocess,
+                "run",
+                side_effect=[SimpleNamespace(stdout="", stderr=""), fetch_error],
+            ) as run,
+        ):
+            with self.assertRaises(RuntimeError) as raised:
+                orchestrator.synchronize_task_branch(control_plane, "agent-1")
+
+        message = str(raised.exception)
+        self.assertIn("Task branch fetch failed:", message)
+        self.assertIn("repository error", message)
+        for secret_marker in ("<TOK>", "<AUTH>", "<HDR>"):
+            self.assertNotIn(secret_marker, message)
+        self.assertEqual(run.call_count, 2)
+        self.assertFalse(any(
+            call.args and isinstance(call.args[0], list) and "rebase" in call.args[0]
+            for call in run.call_args_list
+        ))
