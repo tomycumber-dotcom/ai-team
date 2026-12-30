@@ -1312,13 +1312,13 @@ def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str
             if sensitive_value:
                 details = details.replace(sensitive_value, "[REDACTED]")
         details = re.sub(
-            r"(?i)AUTHORIZATION:\\s*basic\\s+\\S+",
+            r"(?i)AUTHORIZATION:\s*basic\s+\S+",
             "AUTHORIZATION: basic [REDACTED]",
             details,
         )
         details = re.sub(
-            r"(?i)(\\bauth\\s*=\\s*)\\S+",
-            r"\\1[REDACTED]",
+            r"(?i)(\bauth\s*=\s*)\S+",
+            r"\1[REDACTED]",
             details,
         )
         if "couldn't find remote ref" in details.lower():
