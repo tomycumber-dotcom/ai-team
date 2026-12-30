@@ -1247,7 +1247,7 @@ def _commit_staged_changes(agent_id: str, *, env: dict[str, str] | None = None) 
         detail = (staged.stdout or "") + "\n" + (staged.stderr or "")
         raise RuntimeError("Could not inspect staged changes before commit: " + detail[-2000:])
     commit = subprocess.run(
-        ["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", f"feat: specialist task {agent_id}"],
+        ["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=ai-team-supervisor[bot]", "-c", "user.email=ai-team-supervisor[bot]@users.noreply.github.com", "commit", "-m", f"feat: specialist task {agent_id}"],
         cwd=ROOT, env=command_env, capture_output=True, text=True, check=False,
     )
     if commit.returncode != 0:

@@ -815,8 +815,15 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
 
 def git_output(*args: str) -> str:
     safe_env = _subprocess_environment()
+    command = ["git", "-c", "core.hooksPath=/dev/null"]
+    if "commit" in args:
+        command.extend([
+            "-c", "user.name=ai-team-supervisor[bot]",
+            "-c", "user.email=ai-team-supervisor[bot]@users.noreply.github.com",
+        ])
+    command.extend(args)
     result = subprocess.run(
-        ["git", "-c", "core.hooksPath=/dev/null", *args],
+        command,
         cwd=ROOT,
         env=safe_env,
         text=True,

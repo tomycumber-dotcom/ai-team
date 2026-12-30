@@ -77,11 +77,7 @@ class AgentTaskModeTests(unittest.TestCase):
                 run_agent.git_output("init")
                 (root / "staged.txt").write_text("staged content", encoding="utf-8")
                 run_agent.git_output("add", "staged.txt")
-                run_agent.git_output(
-                    "-c", "user.name=ai-team-supervisor[bot]",
-                    "-c", "user.email=ai-team-supervisor[bot]@users.noreply.github.com",
-                    "commit", "-m", "test staged commit author",
-                )
+                run_agent.git_output("commit", "-m", "test staged commit author")
                 author = run_agent.git_output("log", "-1", "--format=%an <%ae>")
             self.assertEqual(
                 author,
