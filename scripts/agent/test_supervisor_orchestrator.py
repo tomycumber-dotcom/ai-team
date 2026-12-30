@@ -1613,3 +1613,42 @@ class Phase17FinalSimplePolishTests(unittest.TestCase):
                 self.assertEqual(llm.call_count, 0)
             finally:
                 orchestrator.CURRENT_TASK_COMPLEXITY = original
+
+class Phase21SimplePythonPathTests(unittest.TestCase):
+    def test_simple_runner_supports_package_qualified_import_and_preserves_pythonpath(self):
+        original = orchestrator.CURRENT_TASK_COMPLEXITY
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            demo = root / "demo"
+            demo.mkdir()
+            existing = root / "existing-pythonpath"
+            existing.mkdir()
+            (demo / "__init__.py").write_text("", encoding="utf-8")
+            (demo / "sample.py").write_text("VALUE = 42\\n", encoding="utf-8")
+            (demo / "test_sample.py").write_text(
+                "import unittest\\nfrom demo.sample import VALUE\\n"
+                "class PackageImportTests(unittest.TestCase):\\n"
+                "    def test_value(self):\\n"
+                "        self.assertEqual(VALUE, 42)\\n",
+                encoding="utf-8",
+            )
+            try:
+                orchestrator.CURRENT_TASK_COMPLEXITY = "simple"
+                with (
+                    patch.object(orchestrator, "ROOT", root),
+                    patch.object(orchestrator, "current_head_sha", return_value="phase21-test-sha"),
+                    patch.dict(os.environ, {"PYTHONPATH": str(existing)}, clear=False),
+                    patch.object(orchestrator, "generate_gemini_with_retries") as llm,
+                ):
+                    result = orchestrator.run_simple_local_verification(
+                        ["demo/sample.py", "demo/test_sample.py"],
+                        tested_sha="phase21-test-sha",
+                    )
+                self.assertEqual(result["verdict"], "PASS", result["output"])
+                self.assertIn(str(root), result["output"])
+                self.assertIn(str(demo), result["output"])
+                self.assertIn(str(existing), result["output"])
+                self.assertIn("Ran 1 test", result["output"])
+                self.assertEqual(llm.call_count, 0)
+            finally:
+                orchestrator.CURRENT_TASK_COMPLEXITY = original
