@@ -1,7 +1,6 @@
 {
   "task_id": "52649691277-1",
   "classification": "simple",
-  "status": "completed",
   "tier_3_used": false,
   "files_created": [
     "demo/text_badge.py",
@@ -10,7 +9,8 @@
     "task_status.json",
     "MODEL_HEALTH_DASHBOARD.md"
   ],
-  "files_modified": [],
+  "existing_files_modified": false,
+  "restricted_paths_touched": false,
   "test_verdict": "PASS",
-  "tested_sha": "6e6174b490b0f319190c6fd884d34394e1369c99"
+  "tested_sha": "29c3103a6785895f1240f585bf9ec3486e22af4c"
 }
