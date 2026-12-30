@@ -307,6 +307,47 @@ class PreflightRetryTests(unittest.TestCase):
         self.assertFalse(is_transient_preflight_failure("unknown model name"))
 
     @patch("time.sleep")
+    def test_model_maintenance_and_scheduled_503_fail_without_retry_or_sleep(self, sleep):
+        for detail in ("model_maintenance: scheduled maintenance", "503 scheduled maintenance"):
+            with self.subTest(detail=detail):
+                probe = unittest.mock.Mock(return_value=(False, detail))
+                self.assertEqual(probe_with_retries(probe), (False, detail))
+                probe.assert_called_once()
+        sleep.assert_not_called()
+
+    @patch("time.sleep")
+    def test_http_400_404_and_410_are_never_retried(self, sleep):
+        for status in (400, 404, 410):
+            with self.subTest(status=status):
+                detail = f"HTTP {status} invalid model or endpoint"
+                probe = unittest.mock.Mock(return_value=(False, detail))
+                self.assertEqual(probe_with_retries(probe), (False, detail))
+                probe.assert_called_once()
+        sleep.assert_not_called()
+
+    @patch("time.sleep")
+    def test_full_mode_uses_one_immediate_attempt_without_backoff(self, sleep):
+        route = SimpleNamespace(
+            provider="xKiro", model="coder", base_url="https://xkiro.invalid/v1",
+            secret_name="XKIRO_API_KEY", supports_tools=True,
+            capabilities=("planning", "reasoning", "tool_calling"),
+            task_types=("planning",), context_window=32000,
+        )
+        output = io.StringIO()
+        with (
+            patch.dict("os.environ", {"MODEL_PREFLIGHT_DISCOVERED_LIMIT": "0"}, clear=True),
+            patch("smoke_test.configured_model_routes", return_value={"xkiro": route}),
+            patch("smoke_test.available_model_routes", return_value={"xkiro": route}),
+            patch("smoke_test.provider_secret_value", return_value="mock-secret"),
+            patch("smoke_test.probe_specialist", return_value=(False, "503 UNAVAILABLE")) as probe,
+            redirect_stdout(output),
+        ):
+            self.assertEqual(main("full"), 1)
+        probe.assert_called_once()
+        sleep.assert_not_called()
+        self.assertIn("FAIL | xkiro |", output.getvalue())
+
+    @patch("time.sleep")
     def test_retries_transient_failure_then_accepts_success(self, sleep):
         probe = unittest.mock.Mock(
             side_effect=[
