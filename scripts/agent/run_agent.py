@@ -239,7 +239,7 @@ def ask_role(role: str, messages: list[dict[str, Any]], max_tokens: int = 2500) 
 
 def _target_repository() -> str:
     """Prefer the delegated target repository over the workflow host repository."""
-    return os.environ.get("TARGET_REPO", "").strip() or _target_repository()
+    return os.environ.get("TARGET_REPO", "").strip() or os.environ.get("GITHUB_REPOSITORY", "").strip()
 
 
 def load_task_grant() -> None:
@@ -265,7 +265,7 @@ def load_task_grant() -> None:
         raise RuntimeError("The signed task grant route_id does not match the active worker route.")
     PERMISSION_AUDIT.append({"event": "worker_grant_accepted", **ACTIVE_GRANT.public_record()})
     delegated_token = os.environ.get("DELEGATED_GITHUB_TOKEN", "").strip()
-    repository = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    repository = _target_repository()
     if not delegated_token or not repository:
         raise RuntimeError("The supervisor did not provide a scoped GitHub token and repository identity.")
     GITHUB_OPERATION_BROKER = GitHubOperationBroker(
