@@ -1296,10 +1296,40 @@ def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str
     if status:
         subprocess.run(["git", "add", "-A"], cwd=ROOT, env=env, check=True)
         _commit_staged_changes(agent_id, env=env)
-    subprocess.run(
-        ["git", "fetch", "origin", branch],
-        cwd=ROOT, env=env, capture_output=True, text=True, check=True,
-    )
+    try:
+        subprocess.run(
+            ["git", "fetch", "origin", branch],
+            cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        def _output_text(value: object) -> str:
+            if isinstance(value, bytes):
+                return value.decode("utf-8", errors="replace")
+            return str(value or "")
+
+        details = _output_text(exc.stdout) + "\n" + _output_text(exc.stderr)
+        for sensitive_value in (str(token), auth):
+            if sensitive_value:
+                details = details.replace(sensitive_value, "[REDACTED]")
+        details = re.sub(
+            r"(?i)AUTHORIZATION:\\s*basic\\s+\\S+",
+            "AUTHORIZATION: basic [REDACTED]",
+            details,
+        )
+        details = re.sub(
+            r"(?i)(\\bauth\\s*=\\s*)\\S+",
+            r"\\1[REDACTED]",
+            details,
+        )
+        if "couldn't find remote ref" in details.lower():
+            print(
+                "TASK BRANCH SYNC SKIPPED — remote branch not found yet; "
+                f"agent={agent_id}, branch={branch}"
+            )
+            return
+        raise RuntimeError(
+            "Task branch fetch failed: " + details.strip()[-4000:]
+        ) from exc
     try:
         subprocess.run(
             ["git", "-c", "core.hooksPath=/dev/null", "rebase", "FETCH_HEAD"],
