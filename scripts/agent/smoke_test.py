@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from collections import defaultdict
 from typing import Any
@@ -50,9 +51,26 @@ def is_daily_quota_exhaustion(detail: str) -> bool:
     return any(marker in message for marker in markers)
 
 
+def is_non_retryable_preflight_failure(detail: str) -> bool:
+    """Identify maintenance and permanent request/model incompatibilities."""
+    message = detail.upper()
+    if "MODEL_MAINTENANCE" in message or "SCHEDULED MAINTENANCE" in message:
+        return True
+    if re.search(r"\b(?:HTTP\s*)?(?:400|401|402|403|404|410)\b", message):
+        return True
+    permanent_markers = (
+        "INVALID MODEL ID", "INVALID MODEL_ID", "UNKNOWN MODEL", "MODEL NOT FOUND",
+        "UNSUPPORTED MODEL", "UNSUPPORTED ENDPOINT", "ENDPOINT NOT SUPPORTED",
+        "NOT A SUPPORTED ENDPOINT", "INVALID MODEL NAME",
+    )
+    return any(marker in message for marker in permanent_markers)
+
+
 def is_transient_preflight_failure(detail: str) -> bool:
     message = detail.upper()
-    return any(marker in message for marker in TRANSIENT_FAILURE_MARKERS)
+    return not is_non_retryable_preflight_failure(message) and any(
+        marker in message for marker in TRANSIENT_FAILURE_MARKERS
+    )
 
 
 def is_provider_unavailable_failure(detail: str) -> bool:
@@ -258,9 +276,15 @@ def main(preflight_mode: str | None = None) -> int:
             continue
 
         secret = provider_secret_value(route.secret_name)
-        ok, detail = probe_with_retries(probe_specialist, route, secret)
+        # Full preflight is a fast health snapshot: one immediate attempt per
+        # unique route, with no retry backoff. Minimal mode retains its retry policy.
+        retry_delays = () if mode == "full" else PREFLIGHT_RETRY_DELAYS
+        ok, detail = probe_with_retries(
+            probe_specialist, route, secret, retry_delays=retry_delays
+        )
         for route_id in route_ids:
-            print(("PASS" if ok else "UNAVAILABLE") + f" | {route_id} | {route.provider}/{route.model} | {detail}")
+            status = "PASS" if ok else ("FAIL" if mode == "full" else "UNAVAILABLE")
+            print(status + f" | {route_id} | {route.provider}/{route.model} | {detail}")
             if ok:
                 healthy.append(route_id)
         if not ok:
