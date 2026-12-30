@@ -51,6 +51,15 @@ RUN_TERMINAL_ERROR = ""
 RUN_TASK_FINGERPRINT = ""
 RUN_BASE_SHA = ""
 RUN_TARGET_REPO = ""
+
+
+def _target_repository(default: str = "") -> str:
+    """Prefer the explicit target repo; GITHUB_REPOSITORY is only the host fallback."""
+    return (
+        os.environ.get("TARGET_REPO", "").strip()
+        or os.environ.get("GITHUB_REPOSITORY", "").strip()
+        or default
+    )
 CURRENT_TASK_COMPLEXITY = "simple"
 SIMPLE_SCOPE_LOCK_PATHS: set[str] = set()
 TEST_VERDICT = "SKIPPED"
@@ -408,7 +417,7 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         except (OSError, ValueError, TypeError) as cache_error:
             print(f"Provider health cache save skipped: {type(cache_error).__name__}: {cache_error}", file=sys.stderr)
     report = TaskStatusReport(
-        target_repo=repository or os.environ.get("GITHUB_REPOSITORY", "unknown"),
+        target_repo=repository or _target_repository("unknown"),
         branch=os.environ.get("SUPERVISOR_BRANCH", "unknown"),
         prompt_summary=(task or os.environ.get("TASK_TEXT", "Unavailable"))[:8000],
         supervisor_route=next(
@@ -1652,7 +1661,7 @@ def run_delegated_specialist(
                     "risks_and_gates": ["Capabilities are limited to the signed task grant."],
                 }),
                 "AGENT_REPORT_PATH": str(report_path),
-                "GITHUB_REPOSITORY": control_plane.repository,
+                "TARGET_REPO": control_plane.repository,
             })
             attempt_env = env.copy()
             attempt_env[attempt_route.secret_name] = route_key_value
@@ -2234,7 +2243,7 @@ def load_initial_repository_context(github: GitHubOperationBroker) -> dict[str, 
     """Load essential repository context, reusing only an exact repo+commit map cache."""
     overview = github.execute("repository_overview", {})
     cache_dir = Path(os.environ.get("AI_TEAM_CACHE_DIR", "/tmp/ai-team-cache"))
-    target_repo = os.environ.get("GITHUB_REPOSITORY", "unknown")
+    target_repo = _target_repository("unknown")
     base_branch = os.environ.get("BASE_BRANCH", "main").strip() or "main"
     commit_sha = os.environ.get("TARGET_REPO_COMMIT_SHA", "").strip()
     if not commit_sha:
@@ -3171,7 +3180,7 @@ def run_gemini_supervisor(
         preflight_route_ids=set(preflight_route_catalog),
     )
     global RESUMED_SUBTASK_IDS, RUN_TASK_FINGERPRINT, RUN_BASE_SHA, RUN_TARGET_REPO
-    RUN_TARGET_REPO = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    RUN_TARGET_REPO = _target_repository()
     RUN_TASK_FINGERPRINT = normalized_task_fingerprint(task)
     RUN_BASE_SHA = os.environ.get("TARGET_REPO_COMMIT_SHA", "").strip()
     if not RUN_BASE_SHA:
@@ -3616,7 +3625,7 @@ def _main_impl() -> int:
         validate_task_length(task)
     except ValueError as exc:
         raise RuntimeError(str(exc)) from exc
-    repository = required_env("GITHUB_REPOSITORY")
+    repository = _target_repository()
     control_plane = SupervisorControlPlane(repository)
     try:
         access = control_plane.initialize()
@@ -3675,7 +3684,7 @@ def main() -> int:
     global RUN_TERMINAL_STATE, RUN_TERMINAL_ERROR, TEST_VERDICT, TESTED_SHA, TEST_COMMAND_OUTPUT
     SIMPLE_SCOPE_LOCK_PATHS.clear()
     TEST_VERDICT, TESTED_SHA, TEST_COMMAND_OUTPUT = "SKIPPED", "", ""
-    repository = os.environ.get("GITHUB_REPOSITORY", "unknown")
+    repository = _target_repository("unknown")
     task = os.environ.get("TASK_TEXT", "Unavailable")
     try:
         result = _main_impl()

@@ -1747,3 +1747,27 @@ class Phase22GitAuthorIdentityTests(unittest.TestCase):
                 "ai-team-supervisor[bot] <ai-team-supervisor[bot]@users.noreply.github.com>",
             )
             self.assertFalse(global_config.exists())
+
+
+class TargetRepositoryPassthroughTests(unittest.TestCase):
+    def test_explicit_target_repo_wins_over_workflow_host_repository(self):
+        with patch.dict(os.environ, {
+            "TARGET_REPO": "owner/external-repo",
+            "GITHUB_REPOSITORY": "tomycumber-dotcom/ai-team",
+        }, clear=True):
+            self.assertEqual(orchestrator._target_repository(), "owner/external-repo")
+
+    def test_empty_target_repo_falls_back_to_workflow_host_repository(self):
+        with patch.dict(os.environ, {
+            "TARGET_REPO": "",
+            "GITHUB_REPOSITORY": "tomycumber-dotcom/ai-team",
+        }, clear=True):
+            self.assertEqual(orchestrator._target_repository(), "tomycumber-dotcom/ai-team")
+
+    def test_workflow_passes_target_repo_without_overwriting_reserved_github_repository(self):
+        workflow = (
+            Path(__file__).resolve().parents[2]
+            / ".github" / "workflows" / "ai-team-orchestrator.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("TARGET_REPO: ${{ env.TARGET_REPO }}", workflow)
+        self.assertNotIn("GITHUB_REPOSITORY: ${{ env.TARGET_REPO }}", workflow)

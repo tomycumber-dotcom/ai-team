@@ -338,3 +338,19 @@ class AgentTaskModeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TargetRepositoryPassthroughTests(unittest.TestCase):
+    def test_explicit_target_repo_wins_over_workflow_host_repository(self):
+        with patch.dict(os.environ, {
+            "TARGET_REPO": "owner/external-repo",
+            "GITHUB_REPOSITORY": "tomycumber-dotcom/ai-team",
+        }, clear=True):
+            self.assertEqual(run_agent._target_repository(), "owner/external-repo")
+
+    def test_empty_target_repo_falls_back_to_workflow_host_repository(self):
+        with patch.dict(os.environ, {
+            "TARGET_REPO": "",
+            "GITHUB_REPOSITORY": "tomycumber-dotcom/ai-team",
+        }, clear=True):
+            self.assertEqual(run_agent._target_repository(), "tomycumber-dotcom/ai-team")
