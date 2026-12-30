@@ -1652,3 +1652,40 @@ class Phase21SimplePythonPathTests(unittest.TestCase):
                 self.assertEqual(llm.call_count, 0)
             finally:
                 orchestrator.CURRENT_TASK_COMPLEXITY = original
+
+class Phase22GitAuthorIdentityTests(unittest.TestCase):
+    def test_staged_specialist_commit_succeeds_without_global_git_author_config(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            home = root / "home"
+            home.mkdir()
+            global_config = root / "missing-global-gitconfig"
+            environment = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": str(home),
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": str(global_config),
+            }
+            subprocess.run(
+                ["git", "init"], cwd=root, env=environment,
+                capture_output=True, text=True, check=True,
+            )
+            staged_file = root / "specialist-change.txt"
+            staged_file.write_text("offline staged specialist change", encoding="utf-8")
+            subprocess.run(
+                ["git", "add", "specialist-change.txt"], cwd=root, env=environment,
+                capture_output=True, text=True, check=True,
+            )
+            with patch.object(orchestrator, "ROOT", root):
+                self.assertTrue(
+                    orchestrator._commit_staged_changes("phase22-offline", env=environment)
+                )
+            author = subprocess.run(
+                ["git", "log", "-1", "--format=%an <%ae>"],
+                cwd=root, env=environment, capture_output=True, text=True, check=True,
+            ).stdout.strip()
+            self.assertEqual(
+                author,
+                "ai-team-supervisor[bot] <ai-team-supervisor[bot]@users.noreply.github.com>",
+            )
+            self.assertFalse(global_config.exists())
