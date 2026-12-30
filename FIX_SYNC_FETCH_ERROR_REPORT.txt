@@ -14,6 +14,7 @@ FILES AND LINE NUMBERS MODIFIED
    - The in-memory auth header setup and existing git rebase/abort handling were left unchanged.
 
 2. scripts/agent/test_supervisor_orchestrator.py — lines 1776–1834
+3. FIX_SYNC_FETCH_ERROR_REPORT.txt — created at repository root (report file).
    - Added test_sync_task_branch_skips_when_remote_ref_missing.
    - Added test_sync_task_branch_surfaces_redacted_fetch_error (starts at line 1803).
 
