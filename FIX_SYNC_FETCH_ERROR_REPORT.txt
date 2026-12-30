@@ -13,7 +13,7 @@ FILES AND LINE NUMBERS MODIFIED
    - Other fetch failures now raise RuntimeError with the final redacted error text.
    - The in-memory auth header setup and existing git rebase/abort handling were left unchanged.
 
-2. scripts/agent/test_supervisor_orchestrator.py — lines 1776–1801
+2. scripts/agent/test_supervisor_orchestrator.py — lines 1776–1834
    - Added test_sync_task_branch_skips_when_remote_ref_missing.
    - Added test_sync_task_branch_surfaces_redacted_fetch_error (starts at line 1803).
 
