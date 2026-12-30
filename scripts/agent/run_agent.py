@@ -237,6 +237,11 @@ def ask_role(role: str, messages: list[dict[str, Any]], max_tokens: int = 2500) 
     raise RuntimeError(f"No free model route is available for {role}. " + " | ".join(failures))
 
 
+def _target_repository() -> str:
+    """Prefer the delegated target repository over the workflow host repository."""
+    return os.environ.get("TARGET_REPO", "").strip() or _target_repository()
+
+
 def load_task_grant() -> None:
     """Verify a supervisor-signed grant using a public key; workers cannot mint grants."""
     global ACTIVE_GRANT, TASK_AGENT_ID, PERMISSION_AUDIT, PERMISSION_PUBLIC_KEY, GITHUB_OPERATION_BROKER
