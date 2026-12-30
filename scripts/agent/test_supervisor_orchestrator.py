@@ -1261,8 +1261,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
 
 
 class Phase15RegressionTests(unittest.TestCase):
-    def test_supervisor_call_cap_is_16_for_simple_and_45_otherwise(self):
-        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 16)
+    def test_supervisor_call_cap_is_12_for_simple_and_45_otherwise(self):
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 12)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("medium"), 45)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("complex"), 45)
 
@@ -1310,11 +1310,13 @@ class Phase18SimpleToolAllowlistTests(unittest.TestCase):
                     full,
                 )
 
-    def test_simple_instruction_is_two_sentences_and_call_cap_is_unchanged(self):
+    def test_simple_instruction_enforces_fast_lane_and_preserves_other_caps(self):
         source = inspect.getsource(orchestrator.run_gemini_supervisor)
-        self.assertIn("Create or update the requested files directly", source)
-        self.assertIn("Do not inspect CI history or unrelated files; finish immediately once checks pass.", source)
-        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 16)
+        self.assertIn("delegate at most once for implementation", source)
+        self.assertIn("Never run scout, review-gate-1, review-gate-2, or an LLM testing-gate.", source)
+        self.assertIn("at most 3 distinct files", source)
+        self.assertIn("py_compile and unittest only", source)
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 12)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("medium"), 45)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("complex"), 45)
 
@@ -1562,7 +1564,52 @@ class Phase17FinalSimplePolishTests(unittest.TestCase):
         }
         self.assertTrue(forbidden.isdisjoint(names))
 
-    def test_simple_cap_is_16_and_medium_complex_remain_45(self):
-        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 16)
+    def test_simple_cap_is_12_and_medium_complex_remain_45(self):
+        self.assertEqual(orchestrator._supervisor_tool_call_limit("simple"), 12)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("medium"), 45)
         self.assertEqual(orchestrator._supervisor_tool_call_limit("complex"), 45)
+
+    def test_simple_delegation_limit(self):
+        original = orchestrator.CURRENT_TASK_COMPLEXITY
+        try:
+            orchestrator.CURRENT_TASK_COMPLEXITY = "simple"
+            orchestrator._enforce_simple_delegation_limit(0)
+            with self.assertRaisesRegex(RuntimeError, "at most one"):
+                orchestrator._enforce_simple_delegation_limit(1)
+        finally:
+            orchestrator.CURRENT_TASK_COMPLEXITY = original
+
+    def test_simple_scope_lock(self):
+        original = orchestrator.CURRENT_TASK_COMPLEXITY
+        saved = set(orchestrator.SIMPLE_SCOPE_LOCK_PATHS)
+        try:
+            orchestrator.CURRENT_TASK_COMPLEXITY = "simple"
+            orchestrator.SIMPLE_SCOPE_LOCK_PATHS.clear()
+            orchestrator._simple_scope_lock_register(["a.py", "b.py", "c.py"])
+            with self.assertRaisesRegex(PermissionError, "Re-run.*medium"):
+                orchestrator._simple_scope_lock_register(["d.py"])
+        finally:
+            orchestrator.CURRENT_TASK_COMPLEXITY = original
+            orchestrator.SIMPLE_SCOPE_LOCK_PATHS.clear()
+            orchestrator.SIMPLE_SCOPE_LOCK_PATHS.update(saved)
+
+    def test_simple_local_verification_zero_llm(self):
+        original = orchestrator.CURRENT_TASK_COMPLEXITY
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "demo.py").write_text("value = 1\n", encoding="utf-8")
+            (root / "test_demo.py").write_text("import unittest\n", encoding="utf-8")
+            calls = []
+            def fake_run(command, **kwargs):
+                calls.append(command)
+                return SimpleNamespace(returncode=0, stdout="OK", stderr="")
+            try:
+                orchestrator.CURRENT_TASK_COMPLEXITY = "simple"
+                with patch.object(orchestrator, "ROOT", root), patch.object(orchestrator.subprocess, "run", side_effect=fake_run), patch.object(orchestrator, "current_head_sha", return_value="testsha"), patch.object(orchestrator, "generate_gemini_with_retries") as llm:
+                    result = orchestrator.run_simple_local_verification(["demo.py", "test_demo.py"], tested_sha="testsha")
+                self.assertEqual(result["verdict"], "PASS")
+                self.assertEqual(result["tested_sha"], "testsha")
+                self.assertEqual(len(calls), 3)
+                self.assertEqual(llm.call_count, 0)
+            finally:
+                orchestrator.CURRENT_TASK_COMPLEXITY = original
