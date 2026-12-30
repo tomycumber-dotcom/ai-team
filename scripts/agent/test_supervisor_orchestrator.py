@@ -1322,6 +1322,63 @@ class Phase18SimpleToolAllowlistTests(unittest.TestCase):
         self.assertEqual(orchestrator._supervisor_tool_call_limit("complex"), 45)
 
 
+
+class Phase24SupervisorArgsAndLoopGuardTests(unittest.TestCase):
+    def test_json_object_string_tool_args_are_coerced_to_dict(self):
+        raw = json.dumps({"path": "demo/math_utils.py", "content": "VALUE = 1"})
+        result = orchestrator._coerce_function_call_args(raw)
+        self.assertEqual(result, {"path": "demo/math_utils.py", "content": "VALUE = 1"})
+        self.assertIsInstance(result, dict)
+        part = types.Part.from_function_call(name="write_repository_file", args=result)
+        self.assertEqual(dict(part.function_call.args), result)
+
+    def test_malformed_json_tool_args_remain_invalid_for_function_call_validation(self):
+        malformed = '{"path": '
+        result = orchestrator._coerce_function_call_args(malformed)
+        self.assertEqual(result, malformed)
+        with self.assertRaises(Exception):
+            types.Part.from_function_call(name="write_repository_file", args=result)
+
+    def test_repeated_simple_tool_call_rotates_to_next_healthy_supervisor_route(self):
+        original_complexity = orchestrator.CURRENT_TASK_COMPLEXITY
+        original_active = orchestrator.ACTIVE_SUPERVISOR_ROUTE_ID
+        original_failed = set(orchestrator.FAILED_SUPERVISOR_ROUTE_IDS)
+        original_last = orchestrator.SIMPLE_SUPERVISOR_LAST_CALL
+        original_count = orchestrator.SIMPLE_SUPERVISOR_REPEAT_COUNT
+        original_audit = list(orchestrator.ORCHESTRATION_AUDIT)
+        route_a = SimpleNamespace(provider="provider-a", model="model-a")
+        route_b = SimpleNamespace(provider="provider-b", model="model-b")
+        try:
+            orchestrator.CURRENT_TASK_COMPLEXITY = "simple"
+            orchestrator.ACTIVE_SUPERVISOR_ROUTE_ID = "route-a"
+            orchestrator.FAILED_SUPERVISOR_ROUTE_IDS.clear()
+            orchestrator.SIMPLE_SUPERVISOR_LAST_CALL = None
+            orchestrator.SIMPLE_SUPERVISOR_REPEAT_COUNT = 0
+            orchestrator.ORCHESTRATION_AUDIT.clear()
+            args = {"path": "demo/math_utils.py", "content": "VALUE = 1"}
+            with patch.object(
+                orchestrator, "_fallback_supervisor_routes",
+                return_value=[("route-a", route_a), ("route-b", route_b)],
+            ):
+                self.assertFalse(orchestrator._record_simple_supervisor_tool_call("write_repository_file", args))
+                self.assertTrue(orchestrator._record_simple_supervisor_tool_call("write_repository_file", dict(reversed(list(args.items())))))
+            self.assertIn("route-a", orchestrator.FAILED_SUPERVISOR_ROUTE_IDS)
+            self.assertIsNone(orchestrator.ACTIVE_SUPERVISOR_ROUTE_ID)
+            event = next(
+                item for item in orchestrator.ORCHESTRATION_AUDIT
+                if item.get("event") == "simple_supervisor_stuck_route_rotation"
+            )
+            self.assertEqual(event["from_route"], "route-a")
+            self.assertEqual(event["to_route"], "route-b")
+        finally:
+            orchestrator.CURRENT_TASK_COMPLEXITY = original_complexity
+            orchestrator.ACTIVE_SUPERVISOR_ROUTE_ID = original_active
+            orchestrator.FAILED_SUPERVISOR_ROUTE_IDS.clear()
+            orchestrator.FAILED_SUPERVISOR_ROUTE_IDS.update(original_failed)
+            orchestrator.SIMPLE_SUPERVISOR_LAST_CALL = original_last
+            orchestrator.SIMPLE_SUPERVISOR_REPEAT_COUNT = original_count
+            orchestrator.ORCHESTRATION_AUDIT[:] = original_audit
+
 if __name__ == "__main__":
     unittest.main()
 

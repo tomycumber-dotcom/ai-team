@@ -42,6 +42,8 @@ QUOTA_ROUTE_CATALOG: dict[str, Any] = {}
 PREFLIGHTED_ROUTE_IDS: set[str] = set()
 SUPERVISOR_FAILED_PROVIDERS: set[str] = set()
 ACTIVE_SUPERVISOR_ROUTE_ID: str | None = None
+SIMPLE_SUPERVISOR_LAST_CALL: tuple[str, str, str] | None = None
+SIMPLE_SUPERVISOR_REPEAT_COUNT = 0
 FAILED_SUPERVISOR_ROUTE_IDS: set[str] = set()
 TASK_OUTCOMES: list[SubtaskOutcome] = []
 RUN_TERMINAL_STATE = "PENDING"
@@ -2572,6 +2574,61 @@ def _fallback_messages(contents):
     return messages
 
 
+def _coerce_function_call_args(arguments: object) -> object:
+    """Decode JSON-string tool arguments only when the decoded value is an object."""
+    if isinstance(arguments, str):
+        try:
+            decoded = json.loads(arguments)
+        except json.JSONDecodeError:
+            return arguments
+        return decoded if isinstance(decoded, dict) else arguments
+    return arguments
+
+
+def _record_simple_supervisor_tool_call(name: str, arguments: dict[str, object]) -> bool:
+    """Rotate a simple-task supervisor after two identical calls when a healthy route exists."""
+    global ACTIVE_SUPERVISOR_ROUTE_ID, SIMPLE_SUPERVISOR_LAST_CALL, SIMPLE_SUPERVISOR_REPEAT_COUNT
+    if CURRENT_TASK_COMPLEXITY != "simple" or not ACTIVE_SUPERVISOR_ROUTE_ID:
+        return False
+    route_id = ACTIVE_SUPERVISOR_ROUTE_ID
+    identity = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    current = (route_id, str(name), identity)
+    if current == SIMPLE_SUPERVISOR_LAST_CALL:
+        SIMPLE_SUPERVISOR_REPEAT_COUNT += 1
+    else:
+        SIMPLE_SUPERVISOR_LAST_CALL = current
+        SIMPLE_SUPERVISOR_REPEAT_COUNT = 1
+    if SIMPLE_SUPERVISOR_REPEAT_COUNT < 2:
+        return False
+    try:
+        alternatives = [
+            item for item in _fallback_supervisor_routes(include_lazy=True)
+            if item[0] != route_id
+        ]
+    except RuntimeError:
+        alternatives = []
+    if not alternatives:
+        SIMPLE_SUPERVISOR_LAST_CALL = None
+        SIMPLE_SUPERVISOR_REPEAT_COUNT = 0
+        return False
+    next_id, next_route = alternatives[0]
+    FAILED_SUPERVISOR_ROUTE_IDS.add(route_id)
+    ACTIVE_SUPERVISOR_ROUTE_ID = None
+    SIMPLE_SUPERVISOR_LAST_CALL = None
+    SIMPLE_SUPERVISOR_REPEAT_COUNT = 0
+    ORCHESTRATION_AUDIT.append({
+        "event": "simple_supervisor_stuck_route_rotation",
+        "from_route": route_id,
+        "to_route": next_id,
+        "to_provider": next_route.provider,
+        "to_model": next_route.model,
+        "tool": str(name),
+        "repeat_count": 2,
+    })
+    print(f"SIMPLE SUPERVISOR STUCK-ROUTE ROTATION | {route_id} repeated {name}; next route={next_id}.")
+    return True
+
+
 def _generate_with_openai_fallback(contents, config, stage, acceptance_context=None):
     """Rotate through every healthy tool-capable route for any supervisor stage."""
     global ACTIVE_SUPERVISOR_ROUTE_ID
@@ -2715,7 +2772,7 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
 
             parts = [types.Part.from_text(text=text)] if text else []
             for call in calls:
-                arguments = json.loads(call.function.arguments or "{}")
+                arguments = _coerce_function_call_args(call.function.arguments or "{}")
                 parts.append(types.Part.from_function_call(name=call.function.name, args=arguments))
             content = types.Content(role="model", parts=parts)
             _record_route_result(
@@ -3087,7 +3144,9 @@ def run_gemini_supervisor(
     github: GitHubOperationBroker,
 ) -> str:
     """The best currently available supervisor route runs the tool-gated control loop."""
-    global CURRENT_TASK_COMPLEXITY
+    global CURRENT_TASK_COMPLEXITY, SIMPLE_SUPERVISOR_LAST_CALL, SIMPLE_SUPERVISOR_REPEAT_COUNT
+    SIMPLE_SUPERVISOR_LAST_CALL = None
+    SIMPLE_SUPERVISOR_REPEAT_COUNT = 0
     CURRENT_TASK_COMPLEXITY, complexity_reason = classify_task_complexity(task)
     ORCHESTRATION_AUDIT.append({
         "event": "task_complexity_selected",
@@ -3485,6 +3544,8 @@ Return only the required structured decision. Every plan criterion must be liste
                         raise RuntimeError(summary)
                 else:
                     delegation_failures.pop(identity, None)
+            if CURRENT_TASK_COMPLEXITY == "simple":
+                _record_simple_supervisor_tool_call(name, arguments)
             function_responses.append((name, result))
         if function_responses:
             history.append(build_function_response_content(types, function_responses))
