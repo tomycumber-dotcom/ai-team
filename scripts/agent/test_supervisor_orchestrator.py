@@ -392,7 +392,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
             self.assertIn("# Dynamic Central Supervisor — Execution Report\n\n", report)
             self.assertIn("- Repository: owner/repo\n", report)
             self.assertIn("## Human task\n\nInspect the repository.", report)
-            self.assertNotIn("\n", report)
+            self.assertNotIn("\\n", report)
         finally:
             orchestrator.ORCHESTRATION_AUDIT[:] = previous
 
