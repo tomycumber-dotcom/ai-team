@@ -1,0 +1,307 @@
+AI TEAM — FULL SYSTEM INVENTORY & USAGE AUDIT
+Repository: tomycumber-dotcom/ai-team
+Audit baseline: main (tree SHA 7d661d57b2ef4c072354709d03a2c4cfa544423b)
+Audit date: 2026-12-30
+Method: GitHub repository contents / Git tree / source inspection only. No workflow was dispatched; no model/provider endpoint was contacted; no secret-value endpoint was accessed.
+
+IMPORTANT EVIDENCE LIMITS
+- This report distinguishes repository facts from items that could not be verified.
+- Secret and variable VALUES were not accessed. Only names referenced in source/workflows are listed.
+- GitHub code-search returned no excerpts for the targeted identifiers during this audit. Where an exact rule or line could not be confirmed from retrieved source, it is marked NOT FOUND rather than inferred.
+- Offline tests were NOT RUN. No test count is claimed.
+- The audit branch is based on main; all implementation observations refer to main, not this report branch.
+
+1. REPOSITORY & ARCHITECTURE OVERVIEW
+
+1.1 Repository
+- Visibility: public.
+- Default branch: main.
+- Root tree SHA: 7d661d57b2ef4c072354709d03a2c4cfa544423b.
+- Repository file inventory (tracked files returned by recursive Git tree):
+
+.ai/
+  MODEL_CAPABILITY_SCHEMA.md
+  TEAM_RULES.md
+.github/
+  workflows/
+    ai-team-orchestrator.yml
+    guard.yml
+    supervisor-validation.yml
+.gitignore
+AGENTS.md
+README.md
+docs/
+  agent-setup.md
+  caller-example.yml.example
+scripts/
+  agent/
+    acceptance_gate.py
+    config.py
+    control_plane.py
+    github_app.py
+    github_tools.py
+    model_classification.py
+    permissions.py
+    render_model_dashboard.py
+    requirements.txt
+    run_agent.py
+    smoke_test.py
+    supervisor_orchestrator.py
+    team_budget.py
+    test_acceptance_gate.py
+    test_control_plane.py
+    test_dynamic_registry.py
+    test_github_app.py
+    test_github_tools.py
+    test_model_dashboard.py
+    test_permissions.py
+    test_phase10_speed_fallback.py
+    test_phase11_quota_and_speed.py
+    test_phase12_final_polish.py
+    test_phase13_provider_circuit_breaker.py
+    test_phase14_optional_providers.py
+    test_phase5_v2.py
+    test_phase6b_regressions.py
+    test_phase7_tier_routing.py
+    test_phase8_pr_body_and_eol_quarantine.py
+    test_phase9_security_hardening.py
+    test_retry_classification.py
+    test_run_agent.py
+    test_smoke_test.py
+    test_supervisor_orchestrator.py
+
+1.2 Three-layer architecture (documented and implemented components)
+- Layer 1 — Supervisor: scripts/agent/supervisor_orchestrator.py. README describes planning, bounded assignment, acceptance gates. docs/agent-setup.md assigns routing, coordination, review and reporting here.
+- Layer 2 — Support Team: Context Scout and Patch Integrator are described in README/AGENTS.md. The scout summarizes repository context; integrator consolidates accepted changes and runs available checks.
+- Layer 3 — Worker Team: specialists execute implementation, review, testing and documentation tasks using task-scoped grants.
+- Runtime modules: config.py (model registry), team_budget.py (quota/health/ranking/cache), control_plane.py (delegation/token lifecycle), permissions.py (signed grants), github_app.py (App auth), github_tools.py (typed GitHub operations), run_agent.py (specialist runtime), acceptance_gate.py (acceptance), smoke_test.py (preflight), render_model_dashboard.py (dashboard).
+- Architectural caveat: README and docs describe the three roles, but the precise dispatch graph and every agent role are defined in supervisor_orchestrator.py; any behavior not independently extracted below is NOT FOUND in this report.
+
+2. WORKFLOW TRIGGERS, INPUTS, OUTPUTS & REUSABLE USAGE
+
+2.1 .github/workflows/ai-team-orchestrator.yml
+Triggers:
+- workflow_dispatch
+- workflow_call
+
+workflow_dispatch inputs:
+- target_repo: string, optional, default ""; description: target repository owner/repo; blank means current repository.
+- base_branch: string, optional, default "main"; description: base branch in target repository.
+- prompt: string, required; description: task prompt for the 3-layer team.
+- preflight_mode: choice, required, default "minimal"; options: skip, minimal, full; description says skip conserves quota and minimal is recommended.
+- resume_status_json: string, optional, default ""; description: optional prior task_status.json content; completed subtasks are resumed.
+
+workflow_call inputs:
+- target_repo: string, optional; no explicit default.
+- base_branch: string, optional, default "main".
+- prompt: string, required.
+- preflight_mode: string, optional, default "minimal". Unlike workflow_dispatch, workflow_call does not declare choice options in YAML.
+- resume_status_json: string, optional, default "".
+
+workflow_call secrets:
+- No explicit secrets block or individually declared secrets are present in the workflow_call interface. The example caller uses secrets: inherit.
+- Runtime workflow references the following secret names: SUPERVISOR_APP_ID, SUPERVISOR_APP_PRIVATE_KEY, SUPERVISOR_APP_INSTALLATION_ID, PERMISSION_SIGNING_KEY, EXPLABS_API_KEY, FREEMODELIN_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, NVIDIA_API_KEY, OPENROUTER_API_KEY, XKIRO_API_KEY, AGNES_API_KEY, CLOD_API_KEY, CLOUDFLARE_AI_API_KEY, GONKA_API_KEY, SAMBANOVA_API_KEY, MODEL_PROVIDER_KEYS_JSON.
+- The caller must make these credentials available to the called workflow (README and docs/caller-example.yml.example recommend secrets: inherit). No secret values were inspected.
+
+Permissions:
+permissions:
+  contents: read
+
+Other workflow settings:
+- concurrency group: ai-team-${{ inputs.target_repo || github.repository }}-${{ inputs.base_branch || 'main' }}
+- cancel-in-progress: false
+- runner: ubuntu-latest
+- job timeout: 50 minutes
+- Python: 3.12
+- engine checkout uses actions/checkout@v4 with path .ai-team-engine and persist-credentials: false.
+- target checkout uses actions/checkout@v4, fetch-depth: 0, persist-credentials: false.
+
+Artifacts:
+- actions/upload-artifact@v4
+- name: ai-team-status-report-${{ github.run_id }}
+- paths: runner.temp/TASK_STATUS_REPORT.md; runner.temp/task_status.json; github.workspace/MODEL_HEALTH_DASHBOARD.md
+- if-no-files-found: error
+- retention-days: 7.
+- PR body also points to the workflow artifact for the full unabridged TASK_STATUS_REPORT.md.
+
+Target repo access / caller requirements:
+- The workflow mints a GitHub App installation token for repo.read, repo.write and pull_request.create, restricted to one repository name.
+- GitHub App secrets are SUPERVISOR_APP_ID, SUPERVISOR_APP_PRIVATE_KEY, SUPERVISOR_APP_INSTALLATION_ID.
+- A caller example exists at docs/caller-example.yml.example and uses uses: tomycumber-dotcom/ai-team/.github/workflows/ai-team-orchestrator.yml@main plus secrets: inherit.
+- docs/agent-setup.md says install the GitHub App on the target repository, grant only needed repository permissions, and verify branch protection/required checks before production.
+- Exact external-caller GitHub App installation setup and permissions beyond these documented requirements: NOT FOUND as a complete checklist.
+- Branch protection/ruleset settings on the repository: NOT VERIFIED by this source audit.
+
+2.2 .github/workflows/guard.yml
+Triggers:
+- pull_request targeting main
+- push targeting main
+Permissions:
+permissions:
+  contents: read
+Job: protect-sensitive-files, ubuntu-latest.
+No workflow inputs, workflow_call, or artifact upload are declared.
+
+2.3 .github/workflows/supervisor-validation.yml
+Triggers:
+- workflow_dispatch
+- pull_request targeting main, filtered to workflow files, .ai/**, scripts/agent/**, docs/**, AGENTS.md, README.md
+- push targeting main and fix/** with the same path filters
+Permissions:
+permissions:
+  contents: read
+Job: validate, ubuntu-latest, timeout-minutes: 10.
+Python 3.12; installs scripts/agent/requirements.txt; runs:
+- python -m compileall -q scripts/agent
+- python -m unittest discover -s scripts/agent -p "test_*.py" -v
+No artifact upload declared.
+
+3. EXACT PROVIDER SECRETS & VARIABLES REFERENCE (NAMES ONLY)
+
+3.1 Provider environment registry in config.py
+Each provider uses the listed names:
+- Explabs: EXPLABS_API_KEY; EXPLABS_BASE_URL; EXPLABS_MODELS
+- FreeModelIn: FREEMODELIN_API_KEY; FREEMODELIN_BASE_URL; FREEMODELIN_MODELS
+- Gemini: GEMINI_API_KEY; GEMINI_BASE_URL; GEMINI_MODELS
+- Groq: GROQ_API_KEY; GROQ_BASE_URL; GROQ_MODELS
+- NVIDIA: NVIDIA_API_KEY; NVIDIA_BASE_URL; NVIDIA_MODELS
+- OpenRouter: OPENROUTER_API_KEY; OPENROUTER_BASE_URL; OPENROUTER_MODELS
+- xKiro: XKIRO_API_KEY; XKIRO_BASE_URL; XKIRO_MODELS
+- Agnes: AGNES_API_KEY; AGNES_BASE_URL; AGNES_MODELS
+- Clod: CLOD_API_KEY; CLOD_BASE_URL; CLOD_MODELS
+- Cloudflare AI: CLOUDFLARE_AI_API_KEY; CLOUDFLARE_AI_BASE_URL; CLOUDFLARE_AI_MODELS
+- Gonka: GONKA_API_KEY; GONKA_BASE_URL; GONKA_MODELS
+- SambaNova: SAMBANOVA_API_KEY; SAMBANOVA_BASE_URL; SAMBANOVA_MODELS
+
+Additional configuration names referenced:
+- XKIRO_QWEN3_CODE_PLUS (xKiro fallback model-list variable when XKIRO_MODELS is empty)
+- MODEL_ROUTES_JSON (advanced route metadata)
+- MODEL_PROVIDER_KEYS_JSON (secret-backed provider-key mapping)
+- MODEL_PREFLIGHT_DISCOVERED_LIMIT (workflow sets it to "8")
+- MODEL_ROUTE_HEALTH_JSON and SUPERVISOR_FALLBACK_ROUTE_IDS (workflow runtime environment handoff)
+- PREFLIGHT_MODE
+- AI_TEAM_CACHE_DIR
+- TARGET_REPO_COMMIT_SHA
+- TASK_TEXT
+- RESUME_STATUS_JSON
+- GITHUB_REPOSITORY
+- BASE_BRANCH
+- SUPERVISOR_BRANCH
+- AGENT_REPORT_PATH
+- TASK_STATUS_JSON_PATH
+- PYTHONDONTWRITEBYTECODE
+
+3.2 Provider registration and deduplication
+- config.py registers routes from environment variables. The five Phase 14 providers Agnes, Clod, Cloudflare AI, Gonka and SambaNova are optional and are skipped unless API key, base URL and model-list variable are all present.
+- Model lists are comma/semicolon/newline separated; duplicate model IDs within one list are removed in order.
+- When an explicitly configured provider has environment routes, built-in routes for that same provider are removed before environment routes are added. This prevents same-provider built-in/environment duplicate routing.
+- Cross-provider routing: route IDs are built from provider and model; provider-aware route ranking/selection is in team_budget.py and supervisor_orchestrator.py. Exact weighting coefficients and every cross-provider tie-breaker: NOT FOUND in this report.
+- NVIDIA_BASE_URL workflow fallback: https://integrate.api.nvidia.com/v1. Other provider base URL defaults in workflow: NOT FOUND.
+
+4. TASK COMPLEXITY ROUTING & EXECUTION MODES
+
+- model_classification.py excludes model IDs containing audio, tts, whisper, orpheus, voice, transcribe, live-translate, embedding, rerank, guard, safeguard, pii, or decider from tool-capable routes.
+- config.py built-in route roles include planner, coder, architect, code_reviewer and ux_reviewer. Default route constants include MAX_CODER_TURNS=12, MAX_REPAIR_ROUNDS=1, MAX_FILE_BYTES=120000, MAX_REVIEW_DIFF_CHARS=45000, MAX_TASK_CHARS=24000.
+- Exact deterministic simple/medium/complex task-classification function, Arabic and English keyword list, file-count thresholds, and threshold boundaries: NOT FOUND in the retrieved source excerpts. Do not rely on a guessed classification.
+- Exact per-complexity supervisor call caps and tool allowlists: NOT FOUND.
+- Simple Fast-Lane delegation cap, Scope Lock file limit, automatic py_compile/unittest behavior and PYTHONPATH handling: NOT FOUND.
+- medium/complex scout, cross-provider review gates, AI testing gate and Tier 3 unlock rules: NOT FOUND.
+- Phase 24 JSON-string function-call argument coercion and repeated-call route-rotation guard on main: NOT FOUND. (The audit did not assume an unmerged branch change was part of main.)
+
+5. PREFLIGHT MODES (skip / minimal / full)
+
+- Workflow: preflight step is skipped when inputs.preflight_mode == 'skip'. Otherwise it runs scripts/agent/smoke_test.py with PREFLIGHT_MODE set to selected mode (default minimal).
+- smoke_test.py declares PREFLIGHT_RETRY_DELAYS = (5, 15, 30). TRANSIENT_FAILURE_MARKERS include HTTP/status strings 429, 408, 500, 502, 503, 504, 529 and text markers RESOURCE_EXHAUSTED, UNAVAILABLE, DEADLINE_EXCEEDED, TOO MANY REQUESTS, RATE_LIMIT, RATE-LIMITED, TIMED OUT, TIMEOUT, CONNECTION RESET, TEMPORARILY UNAVAILABLE.
+- Authentication, model-name, schema and permission errors are explicitly described in source comments as immediate failures rather than retryable transient errors.
+- Daily quota exhaustion has a separate marker classifier; source comments state it cannot recover through short retries.
+- README describes minimal as one ranked specialist route, full as all configured routes plus bounded catalogue discovery, skip as no preflight provider requests. README also states 16-token output cap and daily-quota early stop.
+- Exact per-mode retry_delays behavior (including whether minimal uses zero retries and full uses all delays), exact non-retryable status/message table, and complete per-mode probe counts: NOT FOUND in the retrieved excerpt. Do not infer them from constants alone.
+
+6. SAFETY, SECURITY & CONTROL PLANE
+
+6.1 GitHub App / root token
+- github_app.py defines a broad App permission ceiling, but actual installation tokens are minted with a narrower requested permission set.
+- control_plane.py initialize() mints a supervisor installation token for contents:write and metadata:read, restricted to exactly one repository; returned scope is verified.
+- Workflow bootstrap token requests repo.read, repo.write and pull_request.create and is restricted to the named target repository.
+- The App private key and supervisor token remain in the trusted supervisor process; docs state they are not passed to specialists.
+
+6.2 Task-scoped grants
+- permissions.py uses Ed25519 signatures. Grant record binds grant_id, task_id, agent_id, role, capabilities, expires_at and route_id.
+- Default TTL is 1800 seconds; allowed TTL range is 1–3600 seconds.
+- Grant authorization checks signature, agent identity, expiry, capability membership and revocation.
+- Work-type ceilings for review, security_audit, inspection, research and testing block write/delete, branch operations, workflow dispatch, selected settings/collaborator operations; checks.run is also blocked except for testing.
+- control_plane.py delegates a GitHub installation token based on granted capabilities. Failed mint revokes the grant. revoke() revokes grant and token; close() attempts cleanup of all delegations, supervisor token and pending token revocations.
+
+6.3 Protected paths and guard
+- guard.yml blocks sensitive path patterns including .env variants, .dev.vars, .netrc, .npmrc, .pypirc, credentials.json, secrets.json, SSH private/public trust files, *.pem, *.key, *.p12, *.pfx, *.keystore, *.tfstate, *.tfvars, *.asc, *.gpg, *.p8, names containing secret or credential, and .git paths.
+- It also rejects symlinks (Git mode 120000).
+- Content scanner detects PEM private keys, GitHub token patterns, credential-like assignments, and selected provider API-key formats. Test/fixture placeholder exceptions require both a test/fixture path and placeholder marker on the matching line.
+- github_tools.py also applies sensitive-path filtering. Exact complete protected-path list and all PermissionError branches in github_tools.py: NOT FOUND in this report.
+- Branch naming in the workflow is ai-team/run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.
+- Git author is github-actions[bot], email 41898282+github-actions[bot]@users.noreply.github.com.
+- The orchestrator creates a task branch and Draft PR. It does not merge automatically. The root workflow has permissions: contents: read; the target repository is changed through a scoped App token. No main-branch direct commit is part of the intended workflow. Exact branch-protection enforcement configuration was not verified.
+
+6.4 Quotas, circuit breaker and quarantine
+- team_budget.py implements provider/route telemetry, usage ledgers and persistent provider health cache.
+- Cache schema version 3 stores route_id, provider, model, attempts, successes, json_errors, avg_latency_ms, avg_tokens, daily/monthly token and request usage, UTC period keys, status, last_error, last_updated_utc, quarantine flag/reason/expiry; also provider_daily_exhaustion.
+- Per-run counters tokens_run/requests_run intentionally restart at zero for each process/run.
+- Cache restore retains only current UTC daily/monthly counters, matching route identity, permanent-unavailable quarantine and unexpired daily-quota quarantine.
+- Exact per-run/daily/monthly quota ceilings, soft 70% threshold behavior, 429 and 503 cooldown durations, and quarantine expiry values: NOT FOUND in the retrieved excerpt.
+
+7. SMART RESUME, CACHING & OUTPUT ARTIFACTS
+
+7.1 Smart Resume
+- Input: resume_status_json (workflow_dispatch optional string, workflow_call optional string); passed to runtime as RESUME_STATUS_JSON.
+- Description says completed subtasks are resumed from prior task_status.json content.
+- Exact JSON schema, validation rules, commit SHA binding and SHA mismatch behavior: NOT FOUND in the retrieved excerpt. TARGET_REPO_COMMIT_SHA is set from git rev-parse HEAD and passed to the orchestrator, but exact resume SHA verification could not be confirmed here.
+
+7.2 Cross-run cache
+- Workflow cache path: runner.temp/ai-team-cache.
+- Cache key includes runner OS, hash of team_budget.py, target repository, checked-out target commit, workflow run_id and run_attempt; restore prefix omits run-specific suffix.
+- Provider health cache: provider_health_cache.json (route health, quota telemetry and selected quarantine data).
+- Repository map cache: repo_map_cache/<sha256-key>.json; stores repository name, base branch, commit SHA and bounded directory/file lists (up to 200 directories and 1000 files).
+- Cache files are non-secret by design; no credentials are included in the described cache schema.
+- Workflow saves cache with actions/cache/save@v4 even on failure (if: always()).
+
+7.3 Outputs
+- TASK_STATUS_REPORT.md: generated in runner.temp; fallback report is created if missing/empty and states orchestration did not produce a report, no merge performed, and directs user to workflow logs.
+- task_status.json: fallback payload is {"overall_status":"FAILED_OR_NOT_STARTED","subtasks":[],"draft_pr_url":null}.
+- Exact complete successful task_status.json schema and TASK_STATUS_REPORT.md section schema: NOT FOUND in retrieved excerpts.
+- MODEL_HEALTH_DASHBOARD.md: generated by render_model_dashboard.py from provider_health_cache.json and uploaded as artifact.
+- TEST_VERDICT: exact literal field/schema: NOT FOUND.
+- The workflow artifact contains the two status files and model health dashboard, retained for 7 days.
+
+8. CURRENT REPO HYGIENE & PRACTICAL LIMITATIONS
+
+8.1 Demo and temporary reports on main
+- No demo/ directory appeared in the recursive Git tree: NOT FOUND.
+- No root temporary .txt report file appeared in the recursive Git tree: NOT FOUND.
+- The only root docs/config files found were .gitignore, AGENTS.md and README.md; docs/ contains agent-setup.md and caller-example.yml.example.
+- Note: the report file created by this audit exists only on audit/full-system-inventory, not on main.
+
+8.2 Offline tests
+- Exact documented offline command:
+  python -m unittest discover -s scripts/agent -p "test_*.py" -v
+- Validation workflow also runs:
+  python -m compileall -q scripts/agent
+- Test suite was NOT RUN during this audit. Current passing test count: NOT VERIFIED / NOT RUN.
+
+8.3 Practical prerequisites and limitations
+- Public repository visibility is confirmed for this engine repository. Target repository may be public or private only if the GitHub App is installed there and its installation token has required access; private-target behavior was not live-tested.
+- Required GitHub App secret names: SUPERVISOR_APP_ID, SUPERVISOR_APP_PRIVATE_KEY, SUPERVISOR_APP_INSTALLATION_ID.
+- Required permission-signing secret name: PERMISSION_SIGNING_KEY (docs require at least 32 characters).
+- Provider keys are needed only for configured routes selected for live model execution; base URL and model-list variables must be configured consistently.
+- Workflow installs Python dependencies from scripts/agent/requirements.txt and uses Python 3.12.
+- Validation workflow uses unittest discovery with test_*.py; project-specific target-repository test-runner detection/assumptions: NOT FOUND.
+- Live preflight is a provider operation; skip is the only mode that avoids preflight provider requests. This audit did not run any preflight.
+- A successful offline test run would not prove live credentials, GitHub App permissions, token revocation, or provider readiness (docs/agent-setup.md).
+- Caller example uses secrets: inherit; callers must consciously expose required secrets/variables to the reusable workflow.
+- Branch protection and required CI checks must be configured/reviewed by the target repository owner; exact current settings were not verified.
+
+FINAL AUDIT ASSERTIONS
+Live AI/provider API calls: 0
+Modified existing files: 0
+Only permitted new repository file on this audit branch: AI_TEAM_FULL_SYSTEM_INVENTORY_REPORT.txt
+No secrets or variable values were read, printed, or guessed.
+No orchestrator workflow, smoke_test.py, or live provider request was run.
+No main-branch commit, force-push, merge, or branch deletion was performed.
