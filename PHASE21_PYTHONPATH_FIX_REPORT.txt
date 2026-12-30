@@ -1,0 +1,54 @@
+PHASE 21 — SIMPLE FAST-LANE PYTHONPATH FIX
+===========================================
+
+Repository: tomycumber-dotcom/ai-team
+Base branch: main
+Working branch: phase21/pythonpath-root-and-test-dir
+Pull request: https://github.com/tomycumber-dotcom/ai-team/pull/84
+Status: Draft / Open / Not merged
+
+EXACT FILES CHANGED
+-------------------
+1. scripts/agent/supervisor_orchestrator.py
+2. scripts/agent/test_supervisor_orchestrator.py
+3. PHASE21_PYTHONPATH_FIX_REPORT.txt (temporary report; delete before merge)
+
+DIFF SUMMARY
+------------
+- The Simple Fast-Lane deterministic unittest runner now builds PYTHONPATH from:
+  repository root, test file directory, and pre-existing PYTHONPATH entries.
+- Entries are deduplicated in order using os.pathsep; existing entries are preserved.
+- Added an offline regression test proving that a package-qualified import
+  (from demo.sample import VALUE) succeeds when executed by the Simple Fast-Lane runner.
+- The regression test also verifies that the repository root, test directory,
+  and pre-existing PYTHONPATH entry are present in the runner environment.
+- Corrected an existing contradictory test assertion so it checks for a literal
+  escaped "\\n" sequence rather than rejecting the real newline characters
+  that the same test explicitly requires. No production behavior was changed by
+  this assertion correction.
+- No medium or complex execution behavior was changed.
+
+VALIDATION
+----------
+GitHub Actions run: 52648996644 (AI Team Validation, run #939)
+- Compile agent modules: PASS
+- Full offline unit test suite: PASS
+- Test count: 310
+- Result: Ran 310 tests; OK; zero failures and zero errors.
+
+Sensitive-file guard:
+- Run 52648995278: PASS
+- Run 52648996394: PASS
+
+SAFETY CONFIRMATION
+-------------------
+- Zero live AI model or provider API calls were made.
+- ai-team-orchestrator.yml was not run.
+- No secret values were read, printed, or modified.
+- Provider registrations and secret/variable names were not touched.
+- guard.yml, github_app.py, run_agent.py, circuit breaker, Smart Resume,
+  render_model_dashboard.py, and medium/complex behavior were not modified.
+- No direct commits to main, no force-push, no auto-merge, and no branch deletion.
+- PR #84 remains Draft and unmerged.
+
+END OF REPORT
