@@ -1,0 +1,20 @@
+Phase 23 — Smoke-test fast-fail report
+
+Repository: tomycumber-dotcom/ai-team
+Branch: phase23/smoke-test-fast-fail
+
+Exact smoke_test.py changed lines (current branch):
+- Line 6: import re.
+- Lines 54–66: add is_non_retryable_preflight_failure(), covering model_maintenance / scheduled maintenance, HTTP 400/401/402/403/404/410, and explicit invalid-model / unsupported-endpoint messages.
+- Lines 69–73: make non-retryable classification take precedence over transient markers.
+- Lines 279–286: full mode passes retry_delays=() (one immediate attempt and no 5s/15s/30s sleeps); minimal mode keeps PREFLIGHT_RETRY_DELAYS; full-mode failures print FAIL | <route> | <reason>. Existing route health telemetry and GITHUB_ENV writes remain in place.
+
+New offline unit tests in scripts/agent/test_smoke_test.py:
+- test_model_maintenance_and_scheduled_503_fail_without_retry_or_sleep
+- test_http_400_404_and_410_are_never_retried
+- test_full_mode_uses_one_immediate_attempt_without_backoff
+
+Offline test suite result: NOT RUN in this session; no test count or pass status is claimed. The baseline is 311 tests; the branch adds 3 focused tests. Full offline validation is still required before merge.
+Live AI/provider API calls: 0. Neither smoke_test.py nor ai-team-orchestrator.yml was run.
+
+TEMPORARY FILE: Delete PHASE23_SMOKE_TEST_FAST_FAIL_REPORT.txt before merging the Draft PR.
