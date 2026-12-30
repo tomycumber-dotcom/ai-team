@@ -56,7 +56,7 @@ def is_non_retryable_preflight_failure(detail: str) -> bool:
     message = detail.upper()
     if "MODEL_MAINTENANCE" in message or "SCHEDULED MAINTENANCE" in message:
         return True
-    if re.search(r"\\b(?:HTTP\\s*)?(?:400|401|402|403|404|410)\\b", message):
+    if re.search(r"\b(?:HTTP\s*)?(?:400|401|402|403|404|410)\b", message):
         return True
     permanent_markers = (
         "INVALID MODEL ID", "INVALID MODEL_ID", "UNKNOWN MODEL", "MODEL NOT FOUND",
