@@ -26,7 +26,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         minimal_permissions = {"contents": "write", "metadata": "read"}
         broker = GitHubAppTokenBroker(
             app_id="123456",
-            private_key="-----BEGIN PRIVATE KEY-----\\nexample\\n-----END PRIVATE KEY-----",  # TEST_FIXTURE: dummy PEM key only
+            private_key="-----BEGIN PRIVATE KEY-----\nexample\n-----END PRIVATE KEY-----",  # TEST_FIXTURE: dummy PEM key only
             installation_id="987654",
         )
         requests = []
@@ -392,7 +392,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
             self.assertIn("# Dynamic Central Supervisor — Execution Report\n\n", report)
             self.assertIn("- Repository: owner/repo\n", report)
             self.assertIn("## Human task\n\nInspect the repository.", report)
-            self.assertNotIn("\\n", report)
+            self.assertNotIn("\n", report)
         finally:
             orchestrator.ORCHESTRATION_AUDIT[:] = previous
 
@@ -1624,12 +1624,12 @@ class Phase21SimplePythonPathTests(unittest.TestCase):
             existing = root / "existing-pythonpath"
             existing.mkdir()
             (demo / "__init__.py").write_text("", encoding="utf-8")
-            (demo / "sample.py").write_text("VALUE = 42\\n", encoding="utf-8")
+            (demo / "sample.py").write_text("VALUE = 42\n", encoding="utf-8")
             (demo / "test_sample.py").write_text(
-                "import unittest\\nfrom demo.sample import VALUE\\n"
-                "class PackageImportTests(unittest.TestCase):\\n"
-                "    def test_value(self):\\n"
-                "        self.assertEqual(VALUE, 42)\\n",
+                "import unittest\nfrom demo.sample import VALUE\n"
+                "class PackageImportTests(unittest.TestCase):\n"
+                "    def test_value(self):\n"
+                "        self.assertEqual(VALUE, 42)\n",
                 encoding="utf-8",
             )
             try:
