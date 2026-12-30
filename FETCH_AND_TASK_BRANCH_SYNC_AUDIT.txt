@@ -1,0 +1,228 @@
+AI TEAM — FETCH / TASK BRANCH SYNCHRONIZATION AUDIT
+=====================================================
+
+Repository: tomycumber-dotcom/ai-team
+Audited ref: main
+Audited main commit: 2e6e9eda0ec472ed3611a2cb493ed55a8ae7cf84
+Audit date: 2026-12-30
+Purpose: Read-only source inspection of "fetch" and "TASK BRANCH SYNCHRONIZED",
+with focus on the git fetch implementation.
+
+IMPORTANT SCOPE AND CONFIDENCE NOTE
+----------------------------------
+This report records exact source locations and implementation details directly
+retrieved and verified. The GitHub code-search endpoint returned zero results
+with incomplete_results=true for the broad search terms. Therefore, it did not
+provide an exhaustive repository-wide inventory.
+
+Files directly retrieved and inspected:
+- scripts/agent/supervisor_orchestrator.py
+- scripts/agent/run_agent.py
+- scripts/agent/control_plane.py
+- scripts/agent/github_tools.py
+
+The exact matching lines confirmed in those retrieved files are listed below.
+This must not be interpreted as proof that no additional "fetch" occurrences
+exist elsewhere under scripts/agent/. A complete exhaustive inventory requires
+a successful full-content scan of every file in that directory.
+
+1. VERIFIED MATCHING LOCATIONS
+------------------------------
+
+scripts/agent/supervisor_orchestrator.py:1300
+        ["git", "fetch", "origin", branch],
+
+scripts/agent/supervisor_orchestrator.py:1315
+    print(f"TASK BRANCH SYNCHRONIZED — agent={agent_id}, branch={branch}")
+
+These are the two matching lines confirmed in the directly inspected files.
+No other matching file/line was confirmed during this inspection. Due to the
+incomplete code-search response, this is not an exhaustive negative finding
+for every file in scripts/agent/.
+
+2. COMPLETE FUNCTION EXECUTING GIT FETCH
+----------------------------------------
+
+File: scripts/agent/supervisor_orchestrator.py
+Function: synchronize_task_branch
+
+The function body below is transcribed from main:
+
+1277: def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str) -> None:
+1278:     """Commit trusted local edits and rebase them with any scoped GitHub API branch writes."""
+1279:     branch = os.environ.get("SUPERVISOR_BRANCH", "").strip()
+1280:     token = control_plane.supervisor_token
+1281:     if not branch or not token:
+1282:         raise RuntimeError("Cannot synchronize the task branch without its name and supervisor token.")
+1283:     env = {
+1284:         key: value for key, value in os.environ.items()
+1285:         if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY"))
+1286:         and key.upper() not in {"PERMISSION_SIGNING_KEY", "GITHUB_APP_PRIVATE_KEY"}
+1287:     }
+1288:     auth = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+1289:     env["GIT_CONFIG_COUNT"] = "1"
+1290:     env["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader"
+1291:     env["GIT_CONFIG_VALUE_0"] = f"AUTHORIZATION: basic {auth}"
+1292:     status = subprocess.run(
+1293:         ["git", "status", "--porcelain"],
+1294:         cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+1295:     ).stdout.strip()
+1296:     if status:
+1297:         subprocess.run(["git", "add", "-A"], cwd=ROOT, env=env, check=True)
+1298:         _commit_staged_changes(agent_id, env=env)
+1299:     subprocess.run(
+1300:         ["git", "fetch", "origin", branch],
+1301:         cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+1302:     )
+1303:     try:
+1304:         subprocess.run(
+1305:             ["git", "-c", "core.hooksPath=/dev/null", "rebase", "FETCH_HEAD"],
+1306:             cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+1307:         )
+1308:     except subprocess.CalledProcessError as exc:
+1309:         subprocess.run(
+1310:             ["git", "-c", "core.hooksPath=/dev/null", "rebase", "--abort"],
+1311:             cwd=ROOT, env=env, capture_output=True, text=False, check=False,
+1312:         )
+1313:         details = (exc.stdout or "") + "\n" + (exc.stderr or "")
+1314:         raise RuntimeError("Task branch synchronization/rebase failed: " + details[-4000:]) from exc
+1315:     print(f"TASK BRANCH SYNCHRONIZED — agent={agent_id}, branch={branch}")
+
+3. STDOUT / STDERR HANDLING
+---------------------------
+
+For git fetch at lines 1299–1302:
+
+    subprocess.run(
+        ["git", "fetch", "origin", branch],
+        cwd=ROOT, env=env, capture_output=True, text=True, check=True,
+    )
+
+Verified:
+- capture_output=True is explicitly passed.
+- subprocess.run therefore captures both stdout and stderr.
+- stderr is not discarded by this invocation.
+- The captured fetch output is not printed by this function.
+- check=True raises subprocess.CalledProcessError for a non-zero exit status.
+- No check_output call is used for this git fetch invocation.
+- The following exception handler is for rebase, not fetch. The function does
+  not explicitly format or report fetch stderr if fetch itself fails.
+
+Other subprocess calls in the same function:
+- git status: capture_output=True, text=True, check=True.
+- git add: no capture_output argument; output is not captured by this call.
+- git fetch: capture_output=True, text=True, check=True.
+- git rebase: capture_output=True, text=True, check=True.
+- git rebase --abort: capture_output=True, text=False, check=False.
+
+4. REMOTE NAME, REMOTE URL, AND AUTHENTICATION
+----------------------------------------------
+
+The fetch command uses the remote name "origin":
+
+    ["git", "fetch", "origin", branch]
+
+The function itself does not execute git remote -v, git remote get-url origin,
+or git config --get remote.origin.url. Thus, the literal runtime value of
+origin's URL is not read or printed by this function.
+
+Workflow checkout context verified in
+.github/workflows/ai-team-orchestrator.yml:
+- The target repository is checked out using actions/checkout@v4.
+- The repository is selected through TARGET_REPO.
+- The target checkout uses path: target-repo.
+- It sets fetch-depth: 0.
+- It sets persist-credentials: false.
+- It receives a short-lived target checkout token through
+  steps.target-token.outputs.token.
+- The checkout configuration does not ask actions/checkout to persist that
+  checkout token as Git credentials in the local repository.
+
+Authentication added by synchronize_task_branch:
+- control_plane.supervisor_token is read into local variable token.
+- scripts/agent/control_plane.py assigns this field from the token returned by
+  github.mint_supervisor_token(...).
+- The function creates a Basic-auth payload using username x-access-token and
+  the supervisor token.
+- It adds the following temporary Git environment configuration:
+
+    GIT_CONFIG_COUNT=1
+    GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+    GIT_CONFIG_VALUE_0=AUTHORIZATION: basic <base64-encoded x-access-token:token>
+
+- This configuration is passed to the child process via env=env. The token is
+  not embedded literally in the git fetch command arguments.
+- The token value is not reproduced in this report.
+
+Important distinction:
+The workflow and source indicate an HTTPS GitHub authentication mechanism.
+They do not independently prove the exact runtime string stored in
+remote.origin.url at the instant fetch executes. The expected checkout remote
+is normally an HTTPS GitHub URL corresponding to TARGET_REPO, but that exact
+configured value was not obtained by executing or reading git remote get-url
+origin. Treat that URL form as an inference from checkout configuration, not
+as a directly observed runtime fact.
+
+5. ORDER OF OPERATIONS
+----------------------
+
+The function performs this sequence:
+1. Reads SUPERVISOR_BRANCH and the supervisor token.
+2. Stops if either is missing.
+3. Builds a filtered child-process environment, excluding environment variable
+   names containing API_KEY, TOKEN, SECRET, PASSWORD, or PRIVATE_KEY, and
+   explicitly excluding PERMISSION_SIGNING_KEY and GITHUB_APP_PRIVATE_KEY.
+4. Constructs a temporary GitHub HTTP Authorization extraheader.
+5. Checks local changes using git status --porcelain.
+6. If changes exist, stages all changes and calls _commit_staged_changes.
+7. Runs git fetch origin <branch>.
+8. Rebases the local branch onto FETCH_HEAD.
+9. If rebase fails, attempts rebase --abort and raises RuntimeError with the
+   captured rebase output.
+10. Prints TASK BRANCH SYNCHRONIZED only after the rebase succeeds.
+
+The synchronization marker therefore indicates that fetch and the subsequent
+rebase reached the successful end of this function. It is not printed merely
+because fetch started.
+
+6. WHAT THIS AUDIT DID NOT DO
+-----------------------------
+
+- No workflow was run.
+- No git fetch, git push, or git rebase command was executed.
+- No AI model or provider API was called.
+- No secret value was read, displayed, or copied.
+- No live runtime environment was inspected.
+- No local Git remote configuration was queried.
+- No unit tests or smoke tests were run.
+- The report is the only intended repository change on the audit branch.
+
+7. FINAL FINDINGS
+-----------------
+
+Confirmed:
+- One git fetch command was located in the directly inspected source:
+  scripts/agent/supervisor_orchestrator.py:1300.
+- The TASK BRANCH SYNCHRONIZED marker was located at:
+  scripts/agent/supervisor_orchestrator.py:1315.
+- The fetch call uses subprocess.run with capture_output=True and check=True.
+- stderr is captured, not discarded.
+- The command fetches from remote name origin and the branch in SUPERVISOR_BRANCH.
+- A temporary Git HTTP Authorization extraheader is passed to the subprocess,
+  built from control_plane.supervisor_token.
+- The target checkout workflow sets persist-credentials: false.
+
+Not established:
+- An exhaustive list of every "fetch" occurrence in all files under
+  scripts/agent/, because the code-search response was incomplete and not all
+  directory files were successfully retrieved for direct scanning.
+- The exact runtime value of remote.origin.url at fetch time.
+- The exact permissions and expiry metadata of the particular supervisor token
+  at runtime; no token value or live token operation was inspected.
+
+Recommended next read-only verification, if an exhaustive answer is required:
+Retrieve every file in scripts/agent/ from the same main commit and perform a
+literal scan for "fetch" and "TASK BRANCH SYNCHRONIZED", then inspect any
+additional git-fetch functions. For the remote URL question, inspect the
+configured origin URL in a controlled runtime context without printing
+credential-bearing URLs or token material.
