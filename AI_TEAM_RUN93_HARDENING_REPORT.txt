@@ -52,10 +52,12 @@ FOCUSED OFFLINE TESTS ADDED
 
 VALIDATION
 ----------
-- Offline tests were added but have NOT been executed in this environment.
-- No live model/provider API calls were made.
-- GitHub Actions CI results are pending and must be reviewed on the Draft PR before considering this work validated.
-- No claim is made that tests passed.
+- GitHub Actions AI Team Validation run #1067 (run ID 52896934605): SUCCESS.
+- Python module compilation: SUCCESS.
+- Offline unit-test suite: SUCCESS — 353 tests ran; no failures or errors.
+- GitHub Actions Sensitive File Guard run #726 (run ID 52896934627): SUCCESS.
+- No live model/provider API calls were made; validation used offline tests and mocks.
+- CI validation applies to head commit 1ec719b93e8c861e9b889dd10c74cc23781670c7.
 
 SECURITY INVARIANTS
 -------------------
