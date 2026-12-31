@@ -1029,6 +1029,24 @@ def build_plan_with_gemini(task: str) -> str:
     return validated
 
 
+def route_input_token_cap(route) -> int | None:
+    """Return conservative per-request input caps for known constrained free routes."""
+    provider = str(getattr(route, "provider", "")).casefold()
+    known_caps = {"clod": 8000, "groq": 8000}
+    cap = known_caps.get(provider)
+    context = getattr(route, "context_window", None)
+    if isinstance(context, int) and context > 0:
+        cap = min(cap, context) if cap else context
+    return cap
+
+
+def route_request_fits(route, messages, *, max_output_tokens: int = 1200) -> tuple[bool, int, int | None]:
+    """Reject oversized requests before provider invocation, retaining a 20% safety margin."""
+    estimate = estimate_request_tokens(messages, max_output_tokens=max_output_tokens)
+    cap = route_input_token_cap(route)
+    return (cap is None or estimate <= int(cap * 0.80), estimate, cap)
+
+
 def _generate_plan_with_openai_fallback(task: str) -> str:
     """Try every currently executable supervisor route in ranked order."""
     from openai import OpenAI
@@ -1036,8 +1054,17 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
     failures: list[str] = []
     dead_route_hops = 0
     routes = _fallback_supervisor_routes(include_lazy=True)
+    plan_messages = [
+        {"role": "system", "content": "You are the AI Team central engineering supervisor. Return only JSON matching this exact schema, including every required field and type: " + json.dumps(PLAN_SCHEMA, ensure_ascii=False) + ". Never request credentials or propose direct main-branch writes, force pushes, or automatic merges."},
+        {"role": "user", "content": plan_prompt(task)},
+    ]
     for index, (route_id, route) in enumerate(routes):
         if QUOTA_LEDGER is not None and route_id in QUOTA_LEDGER.routes and not QUOTA_LEDGER.can_start_request(route_id):
+            continue
+        fits, estimate, cap = route_request_fits(route, plan_messages, max_output_tokens=5000)
+        if not fits:
+            RUN_FAILED_ROUTE_IDS.add(route_id)
+            ORCHESTRATION_AUDIT.append({"event":"route_input_budget_skipped","route_id":route_id,"provider":route.provider,"estimated_tokens":estimate,"input_cap":cap,"safety_margin":0.20})
             continue
         try:
             client = OpenAI(
@@ -1049,10 +1076,7 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
             record_provider_use(route.provider)
             response = client.chat.completions.create(
                 model=route.model,
-                messages=[
-                    {"role": "system", "content": "You are the AI Team central engineering supervisor. Return only JSON matching this exact schema, including every required field and type: " + json.dumps(PLAN_SCHEMA, ensure_ascii=False) + ". Never request credentials or propose direct main-branch writes, force pushes, or automatic merges."},
-                    {"role": "user", "content": plan_prompt(task)},
-                ],
+                messages=plan_messages,
                 response_format={"type": "json_object"},
                 max_tokens=5000,
             )
@@ -1731,7 +1755,17 @@ def run_delegated_specialist(
             if QUOTA_LEDGER is not None and candidate_id in QUOTA_LEDGER.routes and not QUOTA_LEDGER.can_start_request(candidate_id):
                 route_failures.append(f"{candidate_id}: skipped because route is quarantined or unavailable")
                 continue
+            if candidate_id in RUN_FAILED_ROUTE_IDS:
+                route_failures.append(f"{candidate_id}: skipped by the in-run circuit breaker")
+                continue
             attempt_route = available_routes[candidate_id]
+            worker_messages = [{"role":"user","content":build_delegated_worker_task(subtask, task)}]
+            fits, estimate, cap = route_request_fits(attempt_route, worker_messages, max_output_tokens=1800)
+            if not fits:
+                RUN_FAILED_ROUTE_IDS.add(candidate_id)
+                route_failures.append(f"{candidate_id}: skipped before call; estimated {estimate} tokens exceeds safe input budget {int(cap * 0.80)}")
+                ORCHESTRATION_AUDIT.append({"event":"route_input_budget_skipped","route_id":candidate_id,"provider":attempt_route.provider,"estimated_tokens":estimate,"input_cap":cap,"safety_margin":0.20,"agent_id":agent_id})
+                continue
             route_key_value = provider_secret_value(attempt_route.secret_name)
             if not route_key_value:
                 route_failures.append(f"{candidate_id}: missing credential {attempt_route.secret_name}")
@@ -1792,6 +1826,10 @@ def run_delegated_specialist(
             })
             attempt_env = env.copy()
             attempt_env[attempt_route.secret_name] = route_key_value
+            with BRANCH_SYNC_LOCK:
+                synchronize_task_branch(control_plane, agent_id + "-" + candidate_id + "-pre")
+                before_agent_sha = current_head_sha()
+            attempt_env["SUPERVISOR_HEAD_SHA"] = before_agent_sha
             attempt_env["AGENT_ROUTE"] = candidate_id
             attempt_env["AGENT_ROUTE_JSON"] = json.dumps({
                 "role": attempt_route.role,
