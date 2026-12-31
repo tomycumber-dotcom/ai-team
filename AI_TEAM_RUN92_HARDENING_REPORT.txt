@@ -66,8 +66,10 @@ VALIDATION
 ----------
 
 - No live model/provider API calls are part of the added tests.
-- CI validation is pending until the Draft PR workflow completes.
-- This report will be updated with the exact offline test count and CI run URLs after the branch checks finish.
+- Added 11 focused offline regression test methods across the three test modules.
+- Execution attempt: the GitHub connector returned no workflow runs for the PR head commit and no commit status checks; a local clone attempt was unavailable because this runtime could not resolve github.com.
+- Therefore the full unittest suite has NOT been executed in this session, and no passing test count is claimed. CI execution remains required before merge or production use.
+- No live model/provider API calls were made by this implementation or its tests.
 
 SECURITY INVARIANTS
 -------------------
