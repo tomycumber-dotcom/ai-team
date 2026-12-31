@@ -1531,6 +1531,29 @@ def issue_specialist_route_grant(
     )
 
 
+def _coerce_fallback_route_ids(value: object) -> list[str]:
+    """Normalize model-produced fallback route IDs while rejecting invalid values."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return []
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, list):
+            value = parsed
+        else:
+            value = [item.strip() for item in raw.split(",")] if "," in raw else [raw]
+    if not isinstance(value, list) or not all(
+        isinstance(item, str) and item.strip() for item in value
+    ):
+        raise ValueError("fallback_routes must be a list of route IDs.")
+    return [item.strip() for item in value]
+
+
 def run_delegated_specialist(
     control_plane: SupervisorControlPlane,
     task: str,
@@ -1561,9 +1584,7 @@ def run_delegated_specialist(
         with QUOTA_LEDGER.lock:
             QUOTA_LEDGER.last_provider = QUOTA_LEDGER.routes[route].provider
             QUOTA_LEDGER.last_model = QUOTA_LEDGER.routes[route].model
-    fallback_ids = arguments.get("fallback_routes", [])
-    if not isinstance(fallback_ids, list) or not all(isinstance(item, str) for item in fallback_ids):
-        raise ValueError("fallback_routes must be a list of route IDs.")
+    fallback_ids = _coerce_fallback_route_ids(arguments.get("fallback_routes"))
     if not subtask or len(subtask) > 6000:
         raise ValueError("A bounded specialist task of 1–6000 characters is required.")
     if not isinstance(raw_capabilities, list) or not all(isinstance(item, str) and item.strip() for item in raw_capabilities):
