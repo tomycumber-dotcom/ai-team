@@ -1887,3 +1887,21 @@ class DeprecatedCloudflareRouteTests(unittest.TestCase):
         registered_models = {route.model for route in routes.values()}
         self.assertTrue(deprecated.isdisjoint(registered_models))
         self.assertIn("@cf/meta/llama-3.3-70b-instruct", registered_models)
+
+    def test_deprecated_cloudflare_models_are_filtered_from_custom_registry(self):
+        deprecated = [
+            "@cf/deepseek-ai/deepseek-v4-pro-0813",
+            "@cf/moonshotai/kimi-k2.7-code",
+        ]
+        records = {
+            f"custom:{index}": {
+                "provider": "Cloudflare_AI",
+                "base_url": "https://api.cloudflare.com/client/v4/accounts/test/ai/v1",
+                "model": model,
+                "secret_name": "CLOUDFLARE_AI_API_KEY",
+            }
+            for index, model in enumerate(deprecated)
+        }
+        with patch.dict(os.environ, {"MODEL_ROUTES_JSON": json.dumps(records)}, clear=True):
+            routes = config.configured_model_routes()
+        self.assertTrue(deprecated.isdisjoint(route.model for route in routes.values()))
