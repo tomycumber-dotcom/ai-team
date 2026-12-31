@@ -1115,7 +1115,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
             {"only-route": exhausted},
             preflight_route_ids={"only-route"},
         )
-        ledger.routes["only-route"].tokens_used = 218678
+        ledger.routes["only-route"].requests_used = ledger.routes["only-route"].request_budget
         with (
             patch("openai.OpenAI") as openai_client,
             self.assertRaisesRegex(RuntimeError, "budget_exhausted_no_backup_route"),
@@ -1126,7 +1126,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
                 "supervisor control loop",
             )
         openai_client.assert_not_called()
-        self.assertGreater(ledger.routes["only-route"].tokens_used, ledger.routes["only-route"].token_budget)
+        self.assertEqual(ledger.routes["only-route"].requests_used, ledger.routes["only-route"].request_budget)
 
     def test_history_compaction_bounds_native_genai_context_and_keeps_summary(self):
         history = [
@@ -1143,7 +1143,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         self.assertIn("COMPACTED PRIOR EXECUTION HISTORY", history[1].parts[0].text)
         self.assertIn("Round 11", history[-1].parts[0].text)
 
-    def test_budget_gate_prevents_request_that_would_exceed_route_cap(self):
+    def test_synthetic_token_telemetry_does_not_block_healthy_route(self):
         route_a = replace(orchestrator.ROUTES["planner"], provider="ProviderA", model="large-context", token_budget=60000)
         route_b = replace(orchestrator.ROUTES["planner"], provider="ProviderB", model="backup", token_budget=60000)
         ledger = orchestrator.initialize_quota_ledger(
@@ -1164,10 +1164,9 @@ class SupervisorAuthorityTests(unittest.TestCase):
         ):
             result = orchestrator._generate_with_openai_fallback(contents, {}, "supervisor control loop")
         self.assertIn("backup completed", result.text)
-        self.assertEqual(ledger.routes["route-a"].tokens_used, 50000)
-        self.assertLessEqual(ledger.routes["route-a"].tokens_used, 60000)
-        self.assertEqual(ledger.routes["route-a"].requests_used, 0)
-        self.assertEqual(ledger.routes["route-b"].requests_used, 1)
+        self.assertEqual(ledger.routes["route-a"].tokens_used, 51000)
+        self.assertEqual(ledger.routes["route-a"].requests_used, 1)
+        self.assertEqual(ledger.routes["route-b"].requests_used, 0)
         self.assertEqual(openai_client.call_count, 1)
 
     def test_timeout_rotates_to_another_provider_without_retrying_same_provider(self):
@@ -2153,7 +2152,7 @@ class Run92OrchestrationHardeningTests(unittest.TestCase):
             token_budget=60_000, request_budget=20, capabilities=("tool_calling",),
         )
         ledger = ProviderQuotaLedger([route])
-        ledger.record_result(route.route_id, tokens_used=48_000, success=True)
+        ledger.record_tokens(route.route_id, tokens_used=48_000)
         self.assertTrue(route.is_available())
         self.assertTrue(ledger.can_start_request(route.route_id, estimated_tokens=20_000))
         self.assertFalse(route.quarantined)
