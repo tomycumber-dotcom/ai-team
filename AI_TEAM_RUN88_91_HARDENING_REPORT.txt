@@ -74,6 +74,9 @@ FILES CHANGED
 - scripts/agent/test_run_agent.py
   Tests for exact available-tool error messages and provider tool-name recovery retry.
 
+- scripts/agent/test_phase7_tier_routing.py
+  Updated the prior complex-routing expectation to assert Tier 3 first, then Tier 2 fallback.
+
 - AI_TEAM_RUN88_91_HARDENING_REPORT.txt
   This report.
 
