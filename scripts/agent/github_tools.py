@@ -51,7 +51,7 @@ def safe_repo_path(value: str) -> str:
         value != value.strip()
         or "\\n" in value or "\\r" in value
         or any(ord(char) < 32 or ord(char) == 127 for char in value)
-        or value.startswith(("\\'", '"')) or value.endswith(("\\'", '"'))
+        or value.startswith(("'", '"')) or value.endswith(("'", '"'))
         or re.search(r"<value#[^>]*>", value, re.IGNORECASE)
     ):
         raise ValueError("Invalid repository path: remove quotes, control characters, newlines, or <value#...> placeholders and retry with a clean relative path.")
