@@ -418,9 +418,6 @@ class GitHubOperationBroker:
                 raise PermissionError("Direct writes to the default branch are forbidden.")
             if self.allowed_branch and branch != self.allowed_branch:
                 raise PermissionError("Specialists may write files only on the supervisor-assigned task branch.")
-            repo_info = self._call("repo.read", "GET", f"/repos/{self.repository}")
-            if branch == repo_info.get("default_branch"):
-                raise PermissionError("Direct writes to the repository default branch are forbidden.")
             content = str(arguments["content"])
             if path.casefold().endswith(".json"):
                 try:
@@ -430,6 +427,9 @@ class GitHubOperationBroker:
                         f"Invalid JSON for {path}: {exc.msg} at line {exc.lineno}, column {exc.colno}. "
                         "Remove leading <value#...> artifacts or other non-JSON text and retry."
                     ) from exc
+            repo_info = self._call("repo.read", "GET", f"/repos/{self.repository}")
+            if branch == repo_info.get("default_branch"):
+                raise PermissionError("Direct writes to the repository default branch are forbidden.")
             if len(content.encode("utf-8")) > MAX_WRITE_BYTES:
                 raise ValueError("File exceeds the supervisor write limit.")
             current = None
