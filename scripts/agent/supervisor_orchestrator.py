@@ -45,6 +45,7 @@ ACTIVE_SUPERVISOR_ROUTE_ID: str | None = None
 SIMPLE_SUPERVISOR_LAST_CALL: tuple[str, str, str] | None = None
 SIMPLE_SUPERVISOR_REPEAT_COUNT = 0
 FAILED_SUPERVISOR_ROUTE_IDS: set[str] = set()
+RUN_FAILED_ROUTE_IDS: set[str] = set()
 TASK_OUTCOMES: list[SubtaskOutcome] = []
 RUN_TERMINAL_STATE = "PENDING"
 RUN_TERMINAL_ERROR = ""
@@ -250,6 +251,7 @@ def _rank_routes_for_task(
         layer, work_type=work_type, required_capabilities=required_capabilities,
         avoid_provider=avoid_provider,
     )
+    ranked = [state for state in ranked if state.route_id not in RUN_FAILED_ROUTE_IDS]
     tier = CURRENT_TASK_COMPLEXITY
     if tier == "complex":
         # Keep Tier 2 available as a deliberate fallback after Tier 3 exhaustion.
@@ -362,9 +364,23 @@ def _record_route_result(route_id: str, *, success: bool, error=None, tokens_use
         if is_tpm_limit_error(error):
             code = "413_TPM"
         else:
-            match = re.search(r"(?<!\d)(429|503|502|504|408)(?!\d)", message)
+            match = re.search(r"(?<!\\d)(429|503|502|504|408)(?!\\d)", message)
             if match:
                 code = code or match.group(1)
+        breaker_text = message.casefold()
+        if (
+            code in {"429", "413_TPM", "502", "503", "504", "408"}
+            or is_provider_timeout_error(error)
+            or "free_input_too_large" in breaker_text
+            or "rate_limit_exceeded" in breaker_text
+        ):
+            RUN_FAILED_ROUTE_IDS.add(route_id)
+            ORCHESTRATION_AUDIT.append({
+                "event": "run_route_circuit_open",
+                "route_id": route_id,
+                "provider": QUOTA_LEDGER.routes.get(route_id).provider if route_id in QUOTA_LEDGER.routes else "unknown",
+                "reason": code or type(error).__name__,
+            })
     QUOTA_LEDGER.record_call(
         route_id, tokens_used=tokens_used, success=success,
         error_code=code, daily_quota_hit=daily,
@@ -564,6 +580,7 @@ def reset_provider_usage() -> None:
     SUPERVISOR_FAILED_PROVIDERS.clear()
     ACTIVE_SUPERVISOR_ROUTE_ID = None
     FAILED_SUPERVISOR_ROUTE_IDS.clear()
+    RUN_FAILED_ROUTE_IDS.clear()
 
 
 def record_provider_use(provider: str, *, kind: str = "call") -> None:
