@@ -14,6 +14,7 @@ from dataclasses import replace
 from unittest.mock import Mock, patch
 
 import supervisor_orchestrator as orchestrator
+import config
 from google.genai import types
 from github_tools import TOOL_DECLARATIONS
 from team_budget import RouteQuotaState, SubtaskOutcome, ProviderQuotaLedger
@@ -1832,3 +1833,55 @@ class TaskBranchFetchFailureTests(unittest.TestCase):
             call.args and isinstance(call.args[0], list) and "rebase" in call.args[0]
             for call in run.call_args_list
         ))
+
+
+class FallbackRouteCoercionTests(unittest.TestCase):
+    def test_none_becomes_empty_list(self):
+        self.assertEqual(orchestrator._coerce_fallback_route_ids(None), [])
+
+    def test_json_list_string_is_parsed(self):
+        self.assertEqual(
+            orchestrator._coerce_fallback_route_ids('["route-a", "route-b"]'),
+            ["route-a", "route-b"],
+        )
+
+    def test_single_route_string_is_wrapped_and_trimmed(self):
+        self.assertEqual(
+            orchestrator._coerce_fallback_route_ids("  route-a  "),
+            ["route-a"],
+        )
+
+    def test_comma_separated_string_is_split_and_trimmed(self):
+        self.assertEqual(
+            orchestrator._coerce_fallback_route_ids(" route-a, route-b ,route-c "),
+            ["route-a", "route-b", "route-c"],
+        )
+
+    def test_valid_list_is_preserved_and_trimmed(self):
+        self.assertEqual(
+            orchestrator._coerce_fallback_route_ids([" route-a ", "route-b"]),
+            ["route-a", "route-b"],
+        )
+
+    def test_invalid_type_and_invalid_items_are_rejected(self):
+        for value in ({"route": "route-a"}, 7, True, ["route-a", ""], [False]):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "fallback_routes must be a list of route IDs"):
+                    orchestrator._coerce_fallback_route_ids(value)
+
+
+class DeprecatedCloudflareRouteTests(unittest.TestCase):
+    def test_deprecated_cloudflare_models_are_not_registered(self):
+        deprecated = {
+            "@cf/deepseek-ai/deepseek-v4-pro-0813",
+            "@cf/moonshotai/kimi-k2.7-code",
+        }
+        with patch.dict(os.environ, {
+            "CLOUDFLARE_AI_API_KEY": "offline-test-key",
+            "CLOUDFLARE_AI_BASE_URL": "https://api.cloudflare.com/client/v4/accounts/test/ai/v1",
+            "CLOUDFLARE_AI_MODELS": ",".join(sorted(deprecated | {"@cf/meta/llama-3.3-70b-instruct"})),
+        }, clear=True):
+            routes = config.configured_model_routes()
+        registered_models = {route.model for route in routes.values()}
+        self.assertTrue(deprecated.isdisjoint(registered_models))
+        self.assertIn("@cf/meta/llama-3.3-70b-instruct", registered_models)
