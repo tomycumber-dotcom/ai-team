@@ -45,7 +45,17 @@ MAX_WRITE_BYTES = 120_000
 
 
 def safe_repo_path(value: str) -> str:
-    raw = value.strip().replace("\\", "/")
+    if not isinstance(value, str) or not value:
+        raise ValueError("A non-empty repository-relative path is required.")
+    if (
+        value != value.strip()
+        or "\\n" in value or "\\r" in value
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
+        or (len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'})
+        or re.search(r"<value#[^>]*>", value, re.IGNORECASE)
+    ):
+        raise ValueError("Invalid repository path: remove quotes, control characters, newlines, or <value#...> placeholders and retry with a clean relative path.")
+    raw = value.replace("\\", "/")
     if raw.startswith("/") or re.match(r"^[A-Za-z]:/", raw):
         raise ValueError("Absolute paths are not allowed.")
     path = raw
@@ -412,6 +422,14 @@ class GitHubOperationBroker:
             if branch == repo_info.get("default_branch"):
                 raise PermissionError("Direct writes to the repository default branch are forbidden.")
             content = str(arguments["content"])
+            if path.casefold().endswith(".json"):
+                try:
+                    json.loads(content)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"Invalid JSON for {path}: {exc.msg} at line {exc.lineno}, column {exc.colno}. "
+                        "Remove leading <value#...> artifacts or other non-JSON text and retry."
+                    ) from exc
             if len(content.encode("utf-8")) > MAX_WRITE_BYTES:
                 raise ValueError("File exceeds the supervisor write limit.")
             current = None
