@@ -1905,3 +1905,76 @@ class DeprecatedCloudflareRouteTests(unittest.TestCase):
         with patch.dict(os.environ, {"MODEL_ROUTES_JSON": json.dumps(records)}, clear=True):
             routes = config.configured_model_routes()
         self.assertTrue(deprecated.isdisjoint(route.model for route in routes.values()))
+
+
+class Run88To91OrchestrationHardeningTests(unittest.TestCase):
+    def test_delegated_worker_prompt_preserves_original_literal_requirements(self):
+        original = (
+            'Create schema with "status": {"enum": ["draft", "active"]}, '
+            '"owner_id": {"type": "string"}, and files ["a.json", "b.json"].'
+        )
+        prompt = orchestrator.build_delegated_worker_task(
+            "Implement the requested schemas.", original
+        )
+        self.assertIn("Implement the requested schemas.", prompt)
+        self.assertIn(original, prompt)
+        self.assertIn('"status": {"enum": ["draft", "active"]}', prompt)
+        self.assertLessEqual(len(prompt), 24000)
+
+    def test_repository_changed_files_uses_base_diff_and_untracked_status(self):
+        base_sha = "a" * 40
+        results = [
+            SimpleNamespace(stdout="packages/contracts/schema.json\\n", stderr=""),
+            SimpleNamespace(stdout="?? packages/contracts/new-schema.json\\n", stderr=""),
+        ]
+        with (
+            patch.object(orchestrator, "ROOT", Path("/offline-repo")),
+            patch.object(orchestrator.subprocess, "run", side_effect=results) as run,
+        ):
+            changed = orchestrator.repository_changed_files(base_sha)
+        self.assertEqual(changed, [
+            "packages/contracts/new-schema.json",
+            "packages/contracts/schema.json",
+        ])
+        self.assertIn(base_sha + "...HEAD", run.call_args_list[0].args[0])
+
+    def test_complex_supervisor_keeps_tier_two_after_tier_three(self):
+        tier3 = SimpleNamespace(route_id="tier3-route", quality_tier=3)
+        tier2 = SimpleNamespace(route_id="tier2-route", quality_tier=2)
+        ledger = SimpleNamespace(rank_for_layer=Mock(return_value=[tier3, tier2]))
+        with (
+            patch.object(orchestrator, "QUOTA_LEDGER", ledger),
+            patch.object(orchestrator, "CURRENT_TASK_COMPLEXITY", "complex"),
+        ):
+            ranked = orchestrator._rank_routes_for_task(
+                "supervisor", work_type="planning", required_capabilities={"tool_calling"}
+            )
+        self.assertEqual([item.route_id for item in ranked], ["tier3-route", "tier2-route"])
+
+    def test_delegated_worker_write_guard_stops_repeated_supervisor_rewrite(self):
+        original = list(orchestrator.TASK_OUTCOMES)
+        try:
+            orchestrator.TASK_OUTCOMES[:] = [SubtaskOutcome(
+                subtask_id="worker-schema",
+                title="Schema implementation",
+                layer="worker_team",
+                assigned_route="worker-route",
+                provider="provider",
+                state="COMPLETED",
+                files_changed=["packages/contracts/schema.json"],
+            )]
+            attempts = {}
+            first, stop_first = orchestrator._guard_supervisor_write_after_worker(
+                "packages/contracts/schema.json", attempts
+            )
+            second, stop_second = orchestrator._guard_supervisor_write_after_worker(
+                "packages/contracts/schema.json", attempts
+            )
+            self.assertIn("already changed by a delegated worker", first["error"])
+            self.assertFalse(stop_first)
+            self.assertIn("already changed by a delegated worker", second["error"])
+            self.assertTrue(stop_second)
+            self.assertEqual(attempts["packages/contracts/schema.json"], 2)
+        finally:
+            orchestrator.TASK_OUTCOMES[:] = original
+
