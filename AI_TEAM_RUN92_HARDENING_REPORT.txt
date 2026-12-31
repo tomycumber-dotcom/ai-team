@@ -1,0 +1,77 @@
+AI TEAM — RUN #92 PRODUCTION HARDENING
+======================================
+
+Repository: tomycumber-dotcom/ai-team
+Incident: GitHub Actions run #92 (52882705214)
+Target repository in incident: tomycumber-dotcom/Lingua-learning
+Target branch in incident: ai-team/run-52882705214-1
+Implementation branch: fix/run92-production-hardening
+Status: Draft PR only; no merge.
+
+ROOT CAUSES AND FIXES
+---------------------
+
+1. File path and JSON content sanitization
+- Worker-local write_file now rejects paths containing CR/LF, ASCII control characters, surrounding whitespace/quotes, <value#...> placeholders, and paths resolving outside the repository root. Errors are actionable and recoverable.
+- GitHub broker safe_repo_path applies equivalent validation before any remote operation, covering write_repository_file and other operations that use the shared path validator.
+- Both local and remote JSON writes run json.loads() before touching disk or calling the GitHub contents API. Invalid JSON returns a parse-oriented error, including leading model placeholder artifacts.
+- Existing sensitive-path, generated-path, capability, and branch protections remain in place.
+
+2. Branch/HEAD reconciliation and rollback safety
+- Each specialist attempt synchronizes the assigned task branch before taking its pre-worker SHA snapshot.
+- The reconciled SHA is passed to the worker in SUPERVISOR_HEAD_SHA and embedded in SUPERVISOR_PLAN.head_sha.
+- Task-branch synchronization now records the actual resulting HEAD SHA in the orchestration audit.
+- Rollback checks the worktree/index before reverting. If dirty or untracked files remain, rollback is refused without deleting them and the error lists the exact paths. This avoids unsafe cleanup and makes the blocker diagnosable.
+- Rollback continues to use normal git revert and a non-force push; no force-push or security-control weakening was introduced.
+
+3. In-run route circuit breaker
+- A route that fails with HTTP 429/502/503/504/408, TPM/rate-limit errors, provider timeouts, or free_input_too_large is placed in a run-scoped failed-route set.
+- Route ranking filters those routes for the remainder of the run, preventing repeated delegation cycles from retrying the same unavailable endpoint.
+- The run-scoped set is reset at the start of a new orchestration run.
+
+4. Pre-call token-budget checks
+- Added conservative request estimation with a 20% safety margin.
+- Known constrained providers Clod and Groq use an 8,000-token input ceiling; a declared smaller context window takes precedence.
+- Planning, specialist delegation, Layer 2 context compression, and Layer 2 patch verification skip oversized requests before provider invocation and record an audit event.
+
+5. Accurate terminal files_changed reporting
+- task_status.json files_changed now comes from verified repository diff/status results.
+- Added verified_repo_diff_files, reported_subtask_files, and unverified_or_not_in_diff_reported_files so specialist claims are preserved without presenting unverified paths as confirmed repository changes.
+- PARTIAL terminal states retain both actual repository changes and subtask-reported paths.
+
+FILES CHANGED
+-------------
+
+- scripts/agent/run_agent.py
+- scripts/agent/github_tools.py
+- scripts/agent/supervisor_orchestrator.py
+- scripts/agent/test_run_agent.py
+- scripts/agent/test_github_tools.py
+- scripts/agent/test_supervisor_orchestrator.py
+- AI_TEAM_RUN92_HARDENING_REPORT.txt
+
+FOCUSED OFFLINE TESTS ADDED
+--------------------------
+
+- Malformed path rejection: newline, carriage return, quote, control character, placeholder, and traversal cases.
+- Local JSON validation: malformed leading placeholder rejected before file creation; valid JSON remains writable.
+- Remote JSON validation: malformed JSON rejected before any GitHub API call.
+- Rollback safety: dirty/untracked file refusal includes the exact path and does not discard data.
+- HEAD synchronization: regression assertion verifies reconciled SHA is bound into the specialist environment and plan and recorded after synchronization.
+- In-run circuit breaker: a Groq TPM/429 failure removes that route from subsequent ranking.
+- Input token preflight: requests above the safe 80% of the 8,000-token cap are skipped; small requests remain eligible.
+- PARTIAL status aggregation: verified diff paths and subtask-reported/unverified paths are stored separately.
+
+VALIDATION
+----------
+
+- No live model/provider API calls are part of the added tests.
+- CI validation is pending until the Draft PR workflow completes.
+- This report will be updated with the exact offline test count and CI run URLs after the branch checks finish.
+
+SECURITY INVARIANTS
+-------------------
+
+No changes were made to Ed25519 signing, TaskGrant signature verification, capability enforcement, least-privilege token handling, token revocation, sensitive-file guards, branch protection policy, or merge controls.
+No secrets or secret values were read, changed, or printed.
+No direct main-branch commits, force-pushes, automatic merges, or branch deletions were performed.
