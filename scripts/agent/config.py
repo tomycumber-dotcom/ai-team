@@ -34,6 +34,12 @@ class ModelRoute:
     request_budget: int = 20
 
 
+DEPRECATED_MODEL_IDS = frozenset({
+    "@cf/deepseek-ai/deepseek-v4-pro-0813",
+    "@cf/moonshotai/kimi-k2.7-code",
+})
+
+
 ROUTES = {
     "planner": ModelRoute(
         role="Task planner and acceptance-criteria writer",
@@ -251,8 +257,9 @@ def _environment_provider_routes() -> dict[str, ModelRoute]:
         if not base_url.startswith("https://"):
             raise ValueError(f"{base_name} must use an HTTPS URL.")
         models = _split_model_list(raw_models, models_variable)
+        models = [model for model in models if model not in DEPRECATED_MODEL_IDS]
         if not models:
-            raise ValueError(f"{models_variable} must contain at least one model ID.")
+            continue
         for model in models:
             route_id = f"env:{provider.lower()}:{model}"
             supports_tools, class_tags = _model_class(model)
@@ -297,6 +304,8 @@ def configured_model_routes() -> dict[str, ModelRoute]:
                 raise ValueError("Each custom model route needs a non-empty ID and object definition.")
             if route_id in routes:
                 raise ValueError(f"Custom model route cannot overwrite built-in route {route_id!r}.")
+            if isinstance(record.get("model"), str) and record["model"].strip() in DEPRECATED_MODEL_IDS:
+                continue
             routes[route_id] = _route_from_record(route_id, record)
     return routes
 
