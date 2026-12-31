@@ -354,3 +354,28 @@ class TargetRepositoryPassthroughTests(unittest.TestCase):
             "GITHUB_REPOSITORY": "tomycumber-dotcom/ai-team",
         }, clear=True):
             self.assertEqual(run_agent._target_repository(), "tomycumber-dotcom/ai-team")
+
+
+class RecoverableUnknownToolTests(unittest.TestCase):
+    def test_unknown_tool_error_lists_exact_grant_available_names(self):
+        with (
+            patch.object(run_agent, "ACTIVE_GRANT", None),
+            patch.object(run_agent, "has_capability", return_value=True),
+        ):
+            result = run_agent.dispatch_tool("list_project_files_alias", {})
+        error = result.get("error", "")
+        self.assertIn("Unknown tool 'list_project_files_alias'", error)
+        self.assertIn("Available tool names for this grant:", error)
+        self.assertIn("list_project_files", error)
+        self.assertIn("read_file", error)
+
+    def test_known_but_ungranted_tool_returns_available_names_without_authorizing_it(self):
+        with (
+            patch.object(run_agent, "ACTIVE_GRANT", None),
+            patch.object(run_agent, "has_capability", return_value=False),
+        ):
+            result = run_agent.dispatch_tool("list_project_files", {})
+        error = result.get("error", "")
+        self.assertIn("does not authorize or expose tool", error)
+        self.assertIn("Available tool names for this grant: (none)", error)
+
