@@ -2071,6 +2071,24 @@ class Run92OrchestrationHardeningTests(unittest.TestCase):
         small = [{"role": "user", "content": "short request"}]
         self.assertTrue(orchestrator.route_request_fits(route, small, max_output_tokens=0)[0])
 
+    def test_rollback_refuses_when_local_head_disagrees_with_failed_sha(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                            "commit", "--allow-empty", "-m", "base"], cwd=root, check=True, capture_output=True)
+            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+            other = "f" * 40 if head != "f" * 40 else "e" * 40
+            with (
+                patch.object(orchestrator, "ROOT", root),
+                patch.dict(os.environ, {"SUPERVISOR_BRANCH": "ai-team/test"}, clear=False),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "does not match reconciled failed SHA"):
+                    orchestrator.rollback_failed_specialist_attempt(
+                        SimpleNamespace(supervisor_token="test-token"), "worker", head, other
+                    )
+
     def test_rollback_refusal_names_exact_dirty_untracked_files(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
