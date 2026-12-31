@@ -2870,6 +2870,8 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
     routes = _fallback_supervisor_routes(include_lazy=control_loop)
     if control_loop:
         routes = [item for item in routes if item[0] not in FAILED_SUPERVISOR_ROUTE_IDS]
+    skip_reasons: dict[str, str] = SUPERVISOR_ROUTE_SKIP_REASONS
+    skip_reasons.clear()
         if ACTIVE_SUPERVISOR_ROUTE_ID:
             routes.sort(key=lambda item: (item[0] != ACTIVE_SUPERVISOR_ROUTE_ID,))
     if not routes:
@@ -2887,16 +2889,27 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
             else "no_healthy_cross_provider_backup_route" if control_loop
             else "no_healthy_supervisor_route"
         )
+        if control_loop and QUOTA_LEDGER is not None:
+            for route_id, state in QUOTA_LEDGER.routes.items():
+                if state.quarantined:
+                    skip_reasons[route_id] = "quarantined"
+                elif state.cooldown_until > time.time():
+                    skip_reasons[route_id] = "circuit_broken"
+                elif state.requests_used >= state.request_budget:
+                    skip_reasons[route_id] = "request_budget_exhausted"
+                elif route_id in FAILED_SUPERVISOR_ROUTE_IDS:
+                    skip_reasons[route_id] = "failed_route"
+        skip_summary = "; ".join(f"{key}={value}" for key, value in sorted(skip_reasons.items()))
         ORCHESTRATION_AUDIT.append({
             "event": "supervisor_route_pool_exhausted",
             "stage": stage,
             "reason": reason,
+            "skip_reasons": dict(skip_reasons),
         })
-        raise RuntimeError(f"{reason}: no healthy cross-provider backup route is available.")
+        detail = skip_summary or "no eligible route was returned by the candidate selector"
+        raise RuntimeError(f"{reason}: no healthy cross-provider backup route is available; {detail}")
     blocked_providers: set[str] = set()
     budget_exhausted_routes: list[str] = []
-    skip_reasons: dict[str, str] = SUPERVISOR_ROUTE_SKIP_REASONS
-    skip_reasons.clear()
     if control_loop and CURRENT_TASK_COMPLEXITY == "simple":
         # Preserve the latest tool exchange while removing stale conversational padding.
         if len(messages) > 6:
