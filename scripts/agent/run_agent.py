@@ -572,12 +572,46 @@ TOOLS = [
 ]
 
 
+def available_tool_names() -> list[str]:
+    """List only tools exposed by the current signed task grant."""
+    static_capabilities = {
+        "list_project_files": "repo.discover",
+        "read_file": "repo.read",
+        "read_change_diff": "repo.read",
+        "write_file": "repo.write",
+        "run_check": "checks.run",
+    }
+    names = [
+        name for name, capability in static_capabilities.items()
+        if has_capability(capability)
+    ]
+    if ACTIVE_GRANT is not None:
+        names.extend(
+            declaration["function"]["name"]
+            for declaration in openai_tool_declarations(ACTIVE_GRANT.capabilities)
+            if isinstance(declaration, dict)
+            and isinstance(declaration.get("function"), dict)
+            and isinstance(declaration["function"].get("name"), str)
+        )
+    return sorted(set(names))
+
+
+def _tool_availability_error(name: str, *, known: bool = False) -> str:
+    available = ", ".join(available_tool_names()) or "(none)"
+    if known:
+        return (
+            f"Task grant does not authorize or expose tool {name!r}. "
+            f"Available tool names for this grant: {available}."
+        )
+    return f"Unknown tool {name!r}. Available tool names for this grant: {available}."
+
+
 def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     try:
         if name in TOOL_CAPABILITIES:
             capability = TOOL_CAPABILITIES[name]
             if not has_capability(capability):
-                return {"error": f"Task grant does not authorize {capability}."}
+                return {"error": _tool_availability_error(name, known=True)}
             if GITHUB_OPERATION_BROKER is None:
                 return {"error": "Delegated GitHub operation broker is unavailable."}
             return GITHUB_OPERATION_BROKER.execute(name, arguments)
@@ -589,9 +623,9 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             "run_check": "checks.run",
         }.get(name)
         if required_capability is None:
-            return {"error": "Unknown tool."}
+            return {"error": _tool_availability_error(name)}
         if not has_capability(required_capability):
-            return {"error": f"Task grant does not authorize {required_capability}."}
+            return {"error": _tool_availability_error(name, known=True)}
         if name == "list_project_files":
             return list_project_files()
         if name == "read_change_diff":
