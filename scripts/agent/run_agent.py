@@ -298,7 +298,19 @@ def has_capability(name: str) -> bool:
 def _relative_safe_path(raw: str) -> tuple[Path, str]:
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("A non-empty repository-relative path is required.")
-    candidate = (ROOT / raw).resolve()
+    if (
+        "\n" in raw or "\r" in raw
+        or "\\n" in raw or "\\r" in raw
+        or any(ord(char) < 32 or ord(char) == 127 for char in raw)
+        or raw != raw.strip()
+        or raw.startswith(("'", '"')) or raw.endswith(("'", '"'))
+        or re.search(r"<value#[^>]*>", raw, re.IGNORECASE)
+    ):
+        raise ValueError("Invalid repository path: remove quotes, control characters, newlines, or <value#...> placeholders and retry with a clean relative path.")
+    normalized_raw = raw.replace("\\", "/")
+    if re.match(r"^[A-Za-z]:/", normalized_raw):
+        raise ValueError("Absolute Windows paths are not allowed.")
+    candidate = (ROOT / normalized_raw).resolve()
     try:
         relative = candidate.relative_to(ROOT)
     except ValueError as exc:
@@ -418,8 +430,20 @@ def verify_repository_read_contract() -> None:
     print("Repository read preflight passed: discovery and reading agree for all required paths.")
 
 
+def validate_write_content(path: str, content: str) -> None:
+    if Path(path).suffix.casefold() == ".json":
+        try:
+            json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Invalid JSON for {path}: {exc.msg} at line {exc.lineno}, column {exc.colno}. "
+                "Remove any leading <value#...> artifacts or other non-JSON text and retry."
+            ) from exc
+
+
 def write_file(path: str, content: str) -> dict[str, Any]:
     target = resolve_write_path(path)
+    validate_write_content(path, content)
     encoded = content.encode("utf-8")
     if len(encoded) > MAX_FILE_BYTES:
         return {"error": f"File exceeds the {MAX_FILE_BYTES}-byte write limit."}

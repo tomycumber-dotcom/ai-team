@@ -424,3 +424,38 @@ class ProviderToolNameRecoveryTests(unittest.TestCase):
         self.assertIn("Use only these exact available tool names", recovery_message)
         self.assertIn("list_project_files", recovery_message)
 
+
+
+class Run92FileWriteSanitizationTests(unittest.TestCase):
+    def test_write_path_rejects_placeholder_newline_quotes_and_controls(self):
+        for bad in (
+            "src/\\nfile.py",
+            "src/\nfile.py",
+            "src/file.py\\r",
+            "src/file.py\r",
+            '"src/file.py"',
+            "'src/file.py",
+            'src/file.py"',
+            r"..\\outside.py",
+            "src/<value#9da5e186>/file.py",
+            "src/\x01file.py",
+            "../outside.py",
+        ):
+            with self.subTest(path=bad), self.assertRaises(ValueError):
+                run_agent.resolve_write_path(bad)
+
+    def test_json_write_rejects_leading_placeholder_before_touching_disk(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.object(run_agent, "ROOT", root):
+                with self.assertRaisesRegex(ValueError, "Invalid JSON"):
+                    run_agent.write_file("packages/contracts/example.json", "<value#9da5e186>\\n{\\n  \"ok\": true\\n}")
+                self.assertFalse((root / "packages/contracts/example.json").exists())
+
+    def test_valid_json_write_is_preserved(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.object(run_agent, "ROOT", root):
+                result = run_agent.write_file("packages/contracts/example.json", '{"ok": true}')
+                self.assertEqual(result["written"], "packages/contracts/example.json")
+                self.assertEqual(json.loads((root / "packages/contracts/example.json").read_text()), {"ok": True})

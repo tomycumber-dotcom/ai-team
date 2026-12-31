@@ -45,6 +45,7 @@ ACTIVE_SUPERVISOR_ROUTE_ID: str | None = None
 SIMPLE_SUPERVISOR_LAST_CALL: tuple[str, str, str] | None = None
 SIMPLE_SUPERVISOR_REPEAT_COUNT = 0
 FAILED_SUPERVISOR_ROUTE_IDS: set[str] = set()
+RUN_FAILED_ROUTE_IDS: set[str] = set()
 TASK_OUTCOMES: list[SubtaskOutcome] = []
 RUN_TERMINAL_STATE = "PENDING"
 RUN_TERMINAL_ERROR = ""
@@ -250,6 +251,7 @@ def _rank_routes_for_task(
         layer, work_type=work_type, required_capabilities=required_capabilities,
         avoid_provider=avoid_provider,
     )
+    ranked = [state for state in ranked if state.route_id not in RUN_FAILED_ROUTE_IDS]
     tier = CURRENT_TASK_COMPLEXITY
     if tier == "complex":
         # Keep Tier 2 available as a deliberate fallback after Tier 3 exhaustion.
@@ -362,9 +364,23 @@ def _record_route_result(route_id: str, *, success: bool, error=None, tokens_use
         if is_tpm_limit_error(error):
             code = "413_TPM"
         else:
-            match = re.search(r"(?<!\d)(429|503|502|504|408)(?!\d)", message)
+            match = re.search(r"(?<!\\d)(429|503|502|504|408)(?!\\d)", message)
             if match:
                 code = code or match.group(1)
+        breaker_text = message.casefold()
+        if (
+            code in {"429", "413_TPM", "502", "503", "504", "408"}
+            or is_provider_timeout_error(error)
+            or "free_input_too_large" in breaker_text
+            or "rate_limit_exceeded" in breaker_text
+        ):
+            RUN_FAILED_ROUTE_IDS.add(route_id)
+            ORCHESTRATION_AUDIT.append({
+                "event": "run_route_circuit_open",
+                "route_id": route_id,
+                "provider": QUOTA_LEDGER.routes.get(route_id).provider if route_id in QUOTA_LEDGER.routes else "unknown",
+                "reason": code or type(error).__name__,
+            })
     QUOTA_LEDGER.record_call(
         route_id, tokens_used=tokens_used, success=success,
         error_code=code, daily_quota_hit=daily,
@@ -418,6 +434,14 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         except (OSError, ValueError, TypeError) as cache_error:
             print(f"Provider health cache save skipped: {type(cache_error).__name__}: {cache_error}", file=sys.stderr)
     run_changed_files = repository_changed_files(RUN_BASE_SHA or None)
+    reported_subtask_files = sorted({
+        str(path).strip()
+        for outcome in TASK_OUTCOMES
+        for path in (outcome.files_changed or [])
+        if isinstance(path, str) and path.strip()
+    })
+    verified_files = sorted(set(run_changed_files))
+    unverified_reported_files = sorted(set(reported_subtask_files) - set(verified_files))
     report = TaskStatusReport(
         target_repo=repository or _target_repository("unknown"),
         branch=os.environ.get("SUPERVISOR_BRANCH", "unknown"),
@@ -509,8 +533,12 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         "- **Draft PR**: Publication is handled by the post-orchestrator workflow step when branch changes and publication gates pass.",
         1,
     )
-    markdown += "\n## Actual Git-changed files (relative to task base)\n\n"
-    markdown += "".join("- " + path + "\n" for path in run_changed_files) if run_changed_files else "- None detected.\n"
+    markdown += "\n## Verified Git-changed files (relative to task base)\n\n"
+    markdown += "".join("- " + path + "\n" for path in verified_files) if verified_files else "- None detected.\n"
+    markdown += "\n## Files reported by subtasks (not assumed verified)\n\n"
+    markdown += "".join("- " + path + "\n" for path in reported_subtask_files) if reported_subtask_files else "- None reported.\n"
+    markdown += "\n## Reported paths not present in the verified repository diff\n\n"
+    markdown += "".join("- " + path + "\n" for path in unverified_reported_files) if unverified_reported_files else "- None.\n"
     md_path = Path(os.environ.get("AGENT_REPORT_PATH", "/tmp/TASK_STATUS_REPORT.md"))
     json_path = Path(os.environ.get("TASK_STATUS_JSON_PATH", "/tmp/task_status.json"))
     md_path.parent.mkdir(parents=True, exist_ok=True)
@@ -524,7 +552,10 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         "target_repo": report.target_repo, "branch": report.branch,
         "task_fingerprint": RUN_TASK_FINGERPRINT,
         "base_sha": RUN_BASE_SHA,
-        "files_changed": run_changed_files,
+        "files_changed": verified_files,
+        "verified_repo_diff_files": verified_files,
+        "reported_subtask_files": reported_subtask_files,
+        "unverified_or_not_in_diff_reported_files": unverified_reported_files,
         "draft_pr_publication": "post-orchestrator workflow step; conditional on branch changes and publication gates",
         "supervisor_route": report.supervisor_route, "draft_pr_url": report.draft_pr_url,
         "subtasks": [item.__dict__ for item in report.subtasks],
@@ -564,6 +595,7 @@ def reset_provider_usage() -> None:
     SUPERVISOR_FAILED_PROVIDERS.clear()
     ACTIVE_SUPERVISOR_ROUTE_ID = None
     FAILED_SUPERVISOR_ROUTE_IDS.clear()
+    RUN_FAILED_ROUTE_IDS.clear()
 
 
 def record_provider_use(provider: str, *, kind: str = "call") -> None:
@@ -1012,6 +1044,24 @@ def build_plan_with_gemini(task: str) -> str:
     return validated
 
 
+def route_input_token_cap(route) -> int | None:
+    """Return conservative per-request input caps for known constrained free routes."""
+    provider = str(getattr(route, "provider", "")).casefold()
+    known_caps = {"clod": 8000, "groq": 8000}
+    cap = known_caps.get(provider)
+    context = getattr(route, "context_window", None)
+    if isinstance(context, int) and context > 0:
+        cap = min(cap, context) if cap else context
+    return cap
+
+
+def route_request_fits(route, messages, *, max_output_tokens: int = 1200) -> tuple[bool, int, int | None]:
+    """Reject oversized requests before provider invocation, retaining a 20% safety margin."""
+    estimate = estimate_request_tokens(messages, max_output_tokens=max_output_tokens)
+    cap = route_input_token_cap(route)
+    return (cap is None or estimate <= int(cap * 0.80), estimate, cap)
+
+
 def _generate_plan_with_openai_fallback(task: str) -> str:
     """Try every currently executable supervisor route in ranked order."""
     from openai import OpenAI
@@ -1019,8 +1069,17 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
     failures: list[str] = []
     dead_route_hops = 0
     routes = _fallback_supervisor_routes(include_lazy=True)
+    plan_messages = [
+        {"role": "system", "content": "You are the AI Team central engineering supervisor. Return only JSON matching this exact schema, including every required field and type: " + json.dumps(PLAN_SCHEMA, ensure_ascii=False) + ". Never request credentials or propose direct main-branch writes, force pushes, or automatic merges."},
+        {"role": "user", "content": plan_prompt(task)},
+    ]
     for index, (route_id, route) in enumerate(routes):
         if QUOTA_LEDGER is not None and route_id in QUOTA_LEDGER.routes and not QUOTA_LEDGER.can_start_request(route_id):
+            continue
+        fits, estimate, cap = route_request_fits(route, plan_messages, max_output_tokens=5000)
+        if not fits:
+            RUN_FAILED_ROUTE_IDS.add(route_id)
+            ORCHESTRATION_AUDIT.append({"event":"route_input_budget_skipped","route_id":route_id,"provider":route.provider,"estimated_tokens":estimate,"input_cap":cap,"safety_margin":0.20})
             continue
         try:
             client = OpenAI(
@@ -1032,10 +1091,7 @@ def _generate_plan_with_openai_fallback(task: str) -> str:
             record_provider_use(route.provider)
             response = client.chat.completions.create(
                 model=route.model,
-                messages=[
-                    {"role": "system", "content": "You are the AI Team central engineering supervisor. Return only JSON matching this exact schema, including every required field and type: " + json.dumps(PLAN_SCHEMA, ensure_ascii=False) + ". Never request credentials or propose direct main-branch writes, force pushes, or automatic merges."},
-                    {"role": "user", "content": plan_prompt(task)},
-                ],
+                messages=plan_messages,
                 response_format={"type": "json_object"},
                 max_tokens=5000,
             )
@@ -1226,6 +1282,21 @@ def rollback_failed_specialist_attempt(
         raise RuntimeError("Cannot roll back specialist changes without the task branch and supervisor token.")
     if not re.fullmatch(r"[0-9a-fA-F]{40}", before_sha) or not re.fullmatch(r"[0-9a-fA-F]{40}", failed_sha):
         raise RuntimeError("Cannot safely roll back specialist changes without full commit SHAs.")
+    actual_head = current_head_sha()
+    if actual_head.lower() != failed_sha.lower():
+        raise RuntimeError(
+            f"Rollback refused because local HEAD {actual_head} does not match reconciled failed SHA {failed_sha}."
+        )
+    dirty_result = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    dirty_paths = parse_porcelain_changed_files(dirty_result.stdout)
+    if dirty_paths:
+        raise RuntimeError(
+            "Rollback refused because the worktree/index is dirty; no files were discarded. "
+            "Reconcile these exact paths first: " + ", ".join(dirty_paths[:100])
+        )
     env = {
         key: value for key, value in os.environ.items()
         if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY"))
@@ -1361,7 +1432,14 @@ def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str
         )
         details = (exc.stdout or "") + "\n" + (exc.stderr or "")
         raise RuntimeError("Task branch synchronization/rebase failed: " + details[-4000:]) from exc
-    print(f"TASK BRANCH SYNCHRONIZED — agent={agent_id}, branch={branch}")
+    synchronized_sha = current_head_sha()
+    ORCHESTRATION_AUDIT.append({
+        "event": "task_branch_head_synchronized",
+        "agent_id": agent_id,
+        "branch": branch,
+        "head_sha": synchronized_sha,
+    })
+    print(f"TASK BRANCH SYNCHRONIZED — agent={agent_id}, branch={branch}, head_sha={synchronized_sha}")
 
 
 def verified_acceptance_evidence(current_sha: str) -> dict[str, str]:
@@ -1714,7 +1792,17 @@ def run_delegated_specialist(
             if QUOTA_LEDGER is not None and candidate_id in QUOTA_LEDGER.routes and not QUOTA_LEDGER.can_start_request(candidate_id):
                 route_failures.append(f"{candidate_id}: skipped because route is quarantined or unavailable")
                 continue
+            if candidate_id in RUN_FAILED_ROUTE_IDS:
+                route_failures.append(f"{candidate_id}: skipped by the in-run circuit breaker")
+                continue
             attempt_route = available_routes[candidate_id]
+            worker_messages = [{"role":"user","content":build_delegated_worker_task(subtask, task)}]
+            fits, estimate, cap = route_request_fits(attempt_route, worker_messages, max_output_tokens=1800)
+            if not fits:
+                RUN_FAILED_ROUTE_IDS.add(candidate_id)
+                route_failures.append(f"{candidate_id}: skipped before call; estimated {estimate} tokens exceeds safe input budget {int(cap * 0.80)}")
+                ORCHESTRATION_AUDIT.append({"event":"route_input_budget_skipped","route_id":candidate_id,"provider":attempt_route.provider,"estimated_tokens":estimate,"input_cap":cap,"safety_margin":0.20,"agent_id":agent_id})
+                continue
             route_key_value = provider_secret_value(attempt_route.secret_name)
             if not route_key_value:
                 route_failures.append(f"{candidate_id}: missing credential {attempt_route.secret_name}")
@@ -1758,6 +1846,7 @@ def run_delegated_specialist(
                 "TASK_COMPLEXITY": CURRENT_TASK_COMPLEXITY,
                 "DELEGATED_SPECIALIST_MODE": "true",
                 "SUPERVISOR_PLAN": json.dumps({
+                    "head_sha": before_agent_sha,
                     "objective": subtask[:500],
                     "task_type": (
                         "inspection" if work_type in {"review", "inspection", "operations"}
@@ -1775,6 +1864,17 @@ def run_delegated_specialist(
             })
             attempt_env = env.copy()
             attempt_env[attempt_route.secret_name] = route_key_value
+            with BRANCH_SYNC_LOCK:
+                synchronize_task_branch(control_plane, agent_id + "-" + candidate_id + "-pre")
+                before_agent_sha = current_head_sha()
+            attempt_env["SUPERVISOR_HEAD_SHA"] = before_agent_sha
+            try:
+                worker_plan = json.loads(attempt_env.get("SUPERVISOR_PLAN", "{}"))
+                if isinstance(worker_plan, dict):
+                    worker_plan["head_sha"] = before_agent_sha
+                    attempt_env["SUPERVISOR_PLAN"] = json.dumps(worker_plan)
+            except (TypeError, json.JSONDecodeError):
+                raise RuntimeError("Could not bind the specialist plan to the reconciled task-branch HEAD SHA.")
             attempt_env["AGENT_ROUTE"] = candidate_id
             attempt_env["AGENT_ROUTE_JSON"] = json.dumps({
                 "role": attempt_route.role,
@@ -3136,6 +3236,16 @@ def _compress_repository_context(context: dict[str, object]) -> str:
         route = QUOTA_ROUTE_CATALOG.get(state.route_id)
         if route is None:
             continue
+        messages = [
+            {"role": "system", "content": "Compress repository inspection context for a senior engineering supervisor. Preserve exact paths, constraints, architecture facts, and unknowns. Do not invent facts. Return concise Markdown."},
+            {"role": "user", "content": json.dumps(context, ensure_ascii=False, default=str)[:30000]},
+        ]
+        fits, estimate, cap = route_request_fits(route, messages, max_output_tokens=3500)
+        if not fits:
+            RUN_FAILED_ROUTE_IDS.add(state.route_id)
+            failures.append(f"{state.route_id}: skipped before call; estimated {estimate} tokens exceeds safe input budget {int(cap * 0.80)}")
+            ORCHESTRATION_AUDIT.append({"event":"route_input_budget_skipped","route_id":state.route_id,"provider":route.provider,"estimated_tokens":estimate,"input_cap":cap,"safety_margin":0.20,"stage":"layer2_context"})
+            continue
         try:
             client = OpenAI(
                 api_key=provider_secret_value(route.secret_name),
@@ -3143,10 +3253,7 @@ def _compress_repository_context(context: dict[str, object]) -> str:
             )
             response = client.chat.completions.create(
                 model=route.model,
-                messages=[
-                    {"role": "system", "content": "Compress repository inspection context for a senior engineering supervisor. Preserve exact paths, constraints, architecture facts, and unknowns. Do not invent facts. Return concise Markdown."},
-                    {"role": "user", "content": json.dumps(context, ensure_ascii=False, default=str)[:30000]},
-                ],
+                messages=messages,
                 max_tokens=3500,
             )
             usage = getattr(response, "usage", None)
@@ -3205,23 +3312,30 @@ def _support_patch_verification(
         route = QUOTA_ROUTE_CATALOG.get(state.route_id)
         if route is None:
             continue
+        diff = current_change_diff(max_chars=14000)
+        messages = [
+            {"role": "system", "content": "You are Layer 2 integration verifier. Inspect only the supplied specialist report and patch context. Identify integration conflicts, scope drift, missing verification, and concrete follow-up checks. Do not claim tests passed unless the evidence says so. Do not approve or reject the task; the central supervisor decides."},
+            {"role": "user", "content": json.dumps({
+                "subtask": agent_id, "head_sha": head_sha,
+                "changed_files": changed_files,
+                "specialist_report": report[-9000:],
+                "diff": diff,
+            }, ensure_ascii=False)},
+        ]
+        fits, estimate, cap = route_request_fits(route, messages, max_output_tokens=2500)
+        if not fits:
+            RUN_FAILED_ROUTE_IDS.add(state.route_id)
+            failures.append(f"{state.route_id}: skipped before call; estimated {estimate} tokens exceeds safe input budget {int(cap * 0.80)}")
+            ORCHESTRATION_AUDIT.append({"event":"route_input_budget_skipped","route_id":state.route_id,"provider":route.provider,"estimated_tokens":estimate,"input_cap":cap,"safety_margin":0.20,"stage":"layer2_patch","agent_id":agent_id})
+            continue
         try:
             client = OpenAI(
                 api_key=provider_secret_value(route.secret_name),
                 base_url=route.base_url, timeout=90.0, max_retries=0,
             )
-            diff = current_change_diff(max_chars=14000)
             response = client.chat.completions.create(
                 model=route.model,
-                messages=[
-                    {"role": "system", "content": "You are Layer 2 integration verifier. Inspect only the supplied specialist report and patch context. Identify integration conflicts, scope drift, missing verification, and concrete follow-up checks. Do not claim tests passed unless the evidence says so. Do not approve or reject the task; the central supervisor decides."},
-                    {"role": "user", "content": json.dumps({
-                        "subtask": agent_id, "head_sha": head_sha,
-                        "changed_files": changed_files,
-                        "specialist_report": report[-9000:],
-                        "diff": diff,
-                    }, ensure_ascii=False)},
-                ],
+                messages=messages,
                 max_tokens=2500,
             )
             tokens = int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0)
