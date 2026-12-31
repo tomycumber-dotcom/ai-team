@@ -1,0 +1,66 @@
+AI TEAM — RUN #93 ORCHESTRATION HARDENING
+========================================
+
+Repository: tomycumber-dotcom/ai-team
+Incident: GitHub Actions run #93 (52894765132)
+Target repository: tomycumber-dotcom/Lingua-learning
+Target branch: ai-team/run-52894765132-1
+Implementation branch: fix/run93-orchestration-hardening
+Status: Draft PR only; no merge.
+
+ROOT CAUSES AND FIXES
+---------------------
+
+1. Synthetic token-budget quarantine
+- Raised the default per-route run telemetry budget from 60,000 to 600,000 tokens.
+- Removed the synthetic run-token threshold from route availability and pre-call eligibility.
+- Successful provider usage no longer quarantines a route merely because estimated/local run usage crosses the synthetic threshold.
+- Real provider errors, daily quota exhaustion, request budgets, cooldowns, and explicit quarantine state remain enforced.
+- Token usage remains visible for telemetry and route ranking.
+
+2. Explicit reasons when supervisor routes are skipped
+- Added run-scoped per-route skip-reason tracking.
+- Pre-call exclusions now record explicit reasons such as quarantined, circuit_broken, request_budget_exhausted, provider_quota_unavailable, and input_too_large.
+- Provider failures are also summarized by route and reason.
+- The terminal RuntimeError now includes a concise skipped-route summary rather than ending with an empty colon.
+- task_status.json now includes blocker_or_error and preserves the routing audit with skip reasons.
+
+3. Fallback to eligible unused routes
+- Removed the stale provider-wide failed-provider filter from fallback candidate construction.
+- Failed route IDs remain excluded, and route-level quarantine, cooldown, request budget, capability and tool-support checks remain in force.
+- Lazy/unpreflighted eligible routes remain candidates in the existing complexity-tier order, including Tier 2 and Tier 3 routes, before the supervisor declares exhaustion.
+
+4. Direct supervisor write accounting
+- Successfully completed write_repository_file calls now add their normalized repository-relative paths to a run-scoped set.
+- Terminal task_status.json files_changed is the union of repository_changed_files(base_sha) and direct supervisor write paths.
+- verified_repo_diff_files remains the independently confirmed repository diff, while supervisor_direct_write_files records the API-write evidence separately.
+- Run-scoped write tracking is cleared between runs.
+
+FILES CHANGED
+-------------
+- scripts/agent/team_budget.py
+- scripts/agent/supervisor_orchestrator.py
+- scripts/agent/test_supervisor_orchestrator.py
+- AI_TEAM_RUN93_HARDENING_REPORT.txt
+
+FOCUSED OFFLINE TESTS ADDED
+--------------------------
+- Healthy route remains eligible after 48,000 successful tokens against the former 60,000-token synthetic threshold.
+- An unused healthy Tier 3 route remains eligible even if its provider was previously marked failed at provider scope.
+- RuntimeError includes explicit per-route skip reasons when all candidates are skipped.
+- Direct supervisor write paths are included in task_status.json files_changed and separately identified from verified repository diff paths.
+
+VALIDATION
+----------
+- GitHub Actions AI Team Validation run #1067 (run ID 52896934605): SUCCESS.
+- Python module compilation: SUCCESS.
+- Offline unit-test suite: SUCCESS — 353 tests ran; no failures or errors.
+- GitHub Actions Sensitive File Guard run #726 (run ID 52896934627): SUCCESS.
+- No live model/provider API calls were made; validation used offline tests and mocks.
+- CI validation applies to head commit 1ec719b93e8c861e9b889dd10c74cc23781670c7.
+
+SECURITY INVARIANTS
+-------------------
+No changes were made to Ed25519 signing, TaskGrant verification, capability enforcement, least-privilege tokens, token revocation, sensitive-file guards, or branch protection.
+No secrets or secret values were read, changed, or printed.
+No direct main-branch commits, force-pushes, automatic merges, or branch deletions were performed.

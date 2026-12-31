@@ -45,6 +45,8 @@ ACTIVE_SUPERVISOR_ROUTE_ID: str | None = None
 SIMPLE_SUPERVISOR_LAST_CALL: tuple[str, str, str] | None = None
 SIMPLE_SUPERVISOR_REPEAT_COUNT = 0
 FAILED_SUPERVISOR_ROUTE_IDS: set[str] = set()
+SUPERVISOR_ROUTE_SKIP_REASONS: dict[str, str] = {}
+SUPERVISOR_DIRECT_WRITE_PATHS: set[str] = set()
 RUN_FAILED_ROUTE_IDS: set[str] = set()
 TASK_OUTCOMES: list[SubtaskOutcome] = []
 RUN_TERMINAL_STATE = "PENDING"
@@ -434,6 +436,8 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         except (OSError, ValueError, TypeError) as cache_error:
             print(f"Provider health cache save skipped: {type(cache_error).__name__}: {cache_error}", file=sys.stderr)
     run_changed_files = repository_changed_files(RUN_BASE_SHA or None)
+    direct_supervisor_files = sorted(SUPERVISOR_DIRECT_WRITE_PATHS)
+    files_changed = sorted(set(run_changed_files) | set(direct_supervisor_files))
     reported_subtask_files = sorted({
         str(path).strip()
         for outcome in TASK_OUTCOMES
@@ -552,8 +556,10 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         "target_repo": report.target_repo, "branch": report.branch,
         "task_fingerprint": RUN_TASK_FINGERPRINT,
         "base_sha": RUN_BASE_SHA,
-        "files_changed": verified_files,
+        "blocker_or_error": RUN_TERMINAL_ERROR or None,
+        "files_changed": files_changed,
         "verified_repo_diff_files": verified_files,
+        "supervisor_direct_write_files": direct_supervisor_files,
         "reported_subtask_files": reported_subtask_files,
         "unverified_or_not_in_diff_reported_files": unverified_reported_files,
         "draft_pr_publication": "post-orchestrator workflow step; conditional on branch changes and publication gates",
@@ -596,6 +602,8 @@ def reset_provider_usage() -> None:
     ACTIVE_SUPERVISOR_ROUTE_ID = None
     FAILED_SUPERVISOR_ROUTE_IDS.clear()
     RUN_FAILED_ROUTE_IDS.clear()
+    SUPERVISOR_ROUTE_SKIP_REASONS.clear()
+    SUPERVISOR_DIRECT_WRITE_PATHS.clear()
 
 
 def record_provider_use(provider: str, *, kind: str = "call") -> None:
@@ -2542,12 +2550,8 @@ def _fallback_supervisor_routes(*, include_lazy: bool = False):
     if QUOTA_LEDGER is not None and QUOTA_ROUTE_CATALOG:
         for state in QUOTA_LEDGER.routes.values():
             if (
-                state.tokens_used >= state.token_budget
-                or state.requests_used >= state.request_budget
-                or (
-                    state.quarantined
-                    and not state.quarantine_reason.startswith("Permanent unavailable:")
-                )
+                state.requests_used >= state.request_budget
+                or state.quarantined
                 or state.cooldown_until > time.time()
             ):
                 SUPERVISOR_FAILED_PROVIDERS.add(state.provider.casefold())
@@ -2558,7 +2562,6 @@ def _fallback_supervisor_routes(*, include_lazy: bool = False):
             (state.route_id, QUOTA_ROUTE_CATALOG[state.route_id])
             for state in ranked
             if state.route_id in QUOTA_ROUTE_CATALOG
-            and state.provider.casefold() not in SUPERVISOR_FAILED_PROVIDERS
             and state.route_id not in FAILED_SUPERVISOR_ROUTE_IDS
         ]
         if ACTIVE_SUPERVISOR_ROUTE_ID:
@@ -2867,15 +2870,16 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
     routes = _fallback_supervisor_routes(include_lazy=control_loop)
     if control_loop:
         routes = [item for item in routes if item[0] not in FAILED_SUPERVISOR_ROUTE_IDS]
-        if ACTIVE_SUPERVISOR_ROUTE_ID:
-            routes.sort(key=lambda item: (item[0] != ACTIVE_SUPERVISOR_ROUTE_ID,))
+    skip_reasons: dict[str, str] = SUPERVISOR_ROUTE_SKIP_REASONS
+    skip_reasons.clear()
+    if ACTIVE_SUPERVISOR_ROUTE_ID:
+        routes.sort(key=lambda item: (item[0] != ACTIVE_SUPERVISOR_ROUTE_ID,))
     if not routes:
         budget_limited = bool(
             control_loop and QUOTA_LEDGER is not None
             and any(
-                state.tokens_used >= state.token_budget
-                or state.requests_used >= state.request_budget
-                or "Token budget exhausted" in state.quarantine_reason
+                state.requests_used >= state.request_budget
+                or (state.quarantined and state.quarantine_reason != "")
                 for state in QUOTA_LEDGER.routes.values()
             )
         )
@@ -2884,12 +2888,25 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
             else "no_healthy_cross_provider_backup_route" if control_loop
             else "no_healthy_supervisor_route"
         )
+        if control_loop and QUOTA_LEDGER is not None:
+            for route_id, state in QUOTA_LEDGER.routes.items():
+                if state.quarantined:
+                    skip_reasons[route_id] = "quarantined"
+                elif state.cooldown_until > time.time():
+                    skip_reasons[route_id] = "circuit_broken"
+                elif state.requests_used >= state.request_budget:
+                    skip_reasons[route_id] = "request_budget_exhausted"
+                elif route_id in FAILED_SUPERVISOR_ROUTE_IDS:
+                    skip_reasons[route_id] = "failed_route"
+        skip_summary = "; ".join(f"{key}={value}" for key, value in sorted(skip_reasons.items()))
         ORCHESTRATION_AUDIT.append({
             "event": "supervisor_route_pool_exhausted",
             "stage": stage,
             "reason": reason,
+            "skip_reasons": dict(skip_reasons),
         })
-        raise RuntimeError(f"{reason}: no healthy cross-provider backup route is available.")
+        detail = skip_summary or "no eligible route was returned by the candidate selector"
+        raise RuntimeError(f"{reason}: no healthy cross-provider backup route is available; {detail}")
     blocked_providers: set[str] = set()
     budget_exhausted_routes: list[str] = []
     if control_loop and CURRENT_TASK_COMPLEXITY == "simple":
@@ -2909,27 +2926,42 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
     for index, (route_id, route) in enumerate(routes):
         provider_key = route.provider.casefold()
         if control_loop and provider_key in blocked_providers:
+            skip_reasons[route_id] = "circuit_broken"
             ORCHESTRATION_AUDIT.append({
                 "event": "supervisor_route_skipped",
                 "route_id": route_id,
                 "provider": route.provider,
                 "stage": stage,
-                "reason": "provider_already_failed_this_control_loop",
+                "reason": "circuit_broken",
             })
             continue
         if control_loop and QUOTA_LEDGER is not None:
             if not QUOTA_LEDGER.can_start_request(route_id, estimated_tokens=estimated_tokens):
-                budget_exhausted_routes.append(route_id)
-                blocked_providers.add(provider_key)
-                SUPERVISOR_FAILED_PROVIDERS.add(provider_key)
+                state = QUOTA_LEDGER.routes.get(route_id)
+                skip_reason = (
+                    "quarantined" if state is not None and state.quarantined
+                    else "circuit_broken" if state is not None and state.cooldown_until > time.time()
+                    else "request_budget_exhausted" if state is not None and state.requests_used >= state.request_budget
+                    else "provider_quota_unavailable"
+                )
+                skip_reasons[route_id] = skip_reason
                 ORCHESTRATION_AUDIT.append({
-                    "event": "supervisor_route_skipped",
-                    "route_id": route_id,
-                    "provider": route.provider,
-                    "stage": stage,
-                    "reason": "budget_exhausted_before_request",
+                    "event": "supervisor_route_skipped", "route_id": route_id,
+                    "provider": route.provider, "stage": stage, "reason": skip_reason,
                     "estimated_tokens": estimated_tokens,
-                    "remaining_tokens": QUOTA_LEDGER.routes[route_id].remaining_tokens,
+                    "remaining_tokens": state.remaining_tokens if state is not None else None,
+                })
+                continue
+        if control_loop:
+            fits, route_estimate, input_cap = route_request_fits(
+                route, messages, max_output_tokens=output_token_limit
+            )
+            if not fits:
+                skip_reasons[route_id] = "input_too_large"
+                ORCHESTRATION_AUDIT.append({
+                    "event": "supervisor_route_skipped", "route_id": route_id,
+                    "provider": route.provider, "stage": stage, "reason": "input_too_large",
+                    "estimated_tokens": route_estimate, "input_cap": input_cap,
                 })
                 continue
         if control_loop and route_id not in _preflighted_route_ids():
@@ -3022,6 +3054,11 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
             _record_route_result(route_id, success=False, error=exc)
             if control_loop:
                 FAILED_SUPERVISOR_ROUTE_IDS.add(route_id)
+                skip_reasons[route_id] = (
+                    "input_too_large" if is_tpm_limit_error(exc)
+                    else "circuit_broken" if is_transient_provider_error(exc)
+                    else "provider_error"
+                )
                 if ACTIVE_SUPERVISOR_ROUTE_ID == route_id:
                     ACTIVE_SUPERVISOR_ROUTE_ID = None
             reason = f"{type(exc).__name__}: {redact_sensitive_text(exc)}"
@@ -3064,17 +3101,19 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
                     "to_model": next_route.model,
                 })
                 print(f"SUPERVISOR ROUTE ROTATION | {route_id} failed; trying {next_id}.")
-    if control_loop and budget_exhausted_routes and not any(
-        route_id not in budget_exhausted_routes for route_id, _route in routes
-    ):
-        reason = "budget_exhausted_no_backup_route"
+    if control_loop:
+        skip_summary = "; ".join(f"{route_id}={reason}" for route_id, reason in sorted(skip_reasons.items()))
+        detail = " | ".join(failures)
+        if skip_summary:
+            detail = (detail + " | " if detail else "") + "Skipped routes: " + skip_summary
+        if not detail:
+            detail = "no eligible route; inspect supervisor_route_skipped audit events"
         ORCHESTRATION_AUDIT.append({
-            "event": "supervisor_route_pool_exhausted",
-            "stage": stage,
-            "reason": reason,
-            "routes": budget_exhausted_routes,
+            "event": "supervisor_route_pool_exhausted", "stage": stage,
+            "reason": "all_routes_failed_or_skipped", "skip_reasons": dict(skip_reasons),
+            "failures": failures,
         })
-        raise RuntimeError(f"{reason}: all eligible routes are at or beyond their token budgets.")
+        raise RuntimeError(f"All healthy supervisor routes failed during {stage}: {detail}")
     raise RuntimeError(f"All healthy supervisor routes failed during {stage}: " + " | ".join(failures))
 
 
@@ -3779,6 +3818,10 @@ Return only the required structured decision. Every plan criterion must be liste
                                 _simple_scope_lock_register([arguments.get("path", "")])
                             arguments = _prepare_supervisor_tool_arguments(name, arguments)
                             result = github.execute(name, arguments)
+                            if name == "write_repository_file" and not (isinstance(result, dict) and result.get("error")):
+                                written_path = safe_repo_path(str(arguments.get("path", "")))
+                                SUPERVISOR_DIRECT_WRITE_PATHS.add(written_path)
+                                ORCHESTRATION_AUDIT.append({"event": "supervisor_direct_write_tracked", "path": written_path})
                     else:
                         arguments = _prepare_supervisor_tool_arguments(name, arguments)
                         result = github.execute(name, arguments)
