@@ -31,7 +31,7 @@ class RouteQuotaState:
     task_types: tuple[str, ...] = ()
     context_window: int | None = None
     supports_tools: bool = True
-    token_budget: int = 60_000
+    token_budget: int = 600_000
     request_budget: int = 20
     tokens_used: int = 0
     requests_used: int = 0
@@ -78,7 +78,7 @@ class RouteQuotaState:
         ts = time.time() if now is None else now
         if self.quarantined or not self.supports_tools:
             return False
-        if self.tokens_used >= self.token_budget or self.requests_used >= self.request_budget:
+        if self.requests_used >= self.request_budget:
             return False
         return ts >= self.cooldown_until
 
@@ -155,9 +155,6 @@ class ProviderQuotaLedger:
             state.status = "ok" if success else "error"
             state.last_error = "" if success else str(error_code or ("daily_quota" if daily_quota_hit else "provider_error"))[:160]
             state.last_updated_utc = current.isoformat().replace("+00:00", "Z")
-            if state.tokens_used >= state.token_budget:
-                state.quarantined = True
-                state.quarantine_reason = "Token budget exhausted"
             state.attempts += 1
             state.avg_tokens = _rolling_average(state.avg_tokens, state.attempts, max(0, int(tokens_used)))
             if latency_ms is not None and latency_ms >= 0:
@@ -229,19 +226,11 @@ class ProviderQuotaLedger:
             state = self.routes.get(route_id)
             if state is None or self.is_provider_daily_exhausted(state.provider):
                 return False
-            if state.tokens_used >= state.token_budget:
-                state.quarantined = True
-                state.quarantine_reason = "Token budget exhausted"
-                return False
             if (
                 state.quarantined or not state.supports_tools
                 or state.requests_used >= state.request_budget
                 or time.time() < state.cooldown_until
             ):
-                return False
-            if max(0, int(estimated_tokens)) > state.remaining_tokens:
-                state.quarantined = True
-                state.quarantine_reason = "Token budget exhausted (estimated request exceeds remaining budget)"
                 return False
             return True
 
@@ -267,9 +256,6 @@ class ProviderQuotaLedger:
                 state.tokens_day += used_tokens
                 state.tokens_month += used_tokens
                 state.last_updated_utc = current.isoformat().replace("+00:00", "Z")
-                if state.tokens_used >= state.token_budget:
-                    state.quarantined = True
-                    state.quarantine_reason = "Token budget exhausted"
 
     def rank_for_layer(
         self,
