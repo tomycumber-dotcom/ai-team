@@ -1836,8 +1836,10 @@ class TaskBranchFetchFailureTests(unittest.TestCase):
 
 
 class FallbackRouteCoercionTests(unittest.TestCase):
-    def test_none_becomes_empty_list(self):
+    def test_none_and_empty_string_become_empty_list(self):
         self.assertEqual(orchestrator._coerce_fallback_route_ids(None), [])
+        self.assertEqual(orchestrator._coerce_fallback_route_ids(""), [])
+        self.assertEqual(orchestrator._coerce_fallback_route_ids("   "), [])
 
     def test_json_list_string_is_parsed(self):
         self.assertEqual(
