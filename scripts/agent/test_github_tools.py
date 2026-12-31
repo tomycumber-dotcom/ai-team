@@ -179,13 +179,15 @@ class Run92RemoteWriteSanitizationTests(unittest.TestCase):
     def test_safe_repo_path_rejects_corrupted_model_values(self):
         for value in (
             "src/\\nfile.json",
+            "src/\nfile.json",
             "src/file.json\\r",
+            "src/file.json\r",
             '"src/file.json"',
             "'src/file.json",
             'src/file.json"',
-            r"src\\..\\outside.json",
+            r"..\\outside.json",
             "src/<value#9da5e186>/file.json",
-            "src/\\x02file.json",
+            "src/\x02file.json",
             "../outside.json",
         ):
             with self.subTest(path=value), self.assertRaises(ValueError):
