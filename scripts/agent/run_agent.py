@@ -572,12 +572,46 @@ TOOLS = [
 ]
 
 
+def available_tool_names() -> list[str]:
+    """List only tools exposed by the current signed task grant."""
+    static_capabilities = {
+        "list_project_files": "repo.discover",
+        "read_file": "repo.read",
+        "read_change_diff": "repo.read",
+        "write_file": "repo.write",
+        "run_check": "checks.run",
+    }
+    names = [
+        name for name, capability in static_capabilities.items()
+        if has_capability(capability)
+    ]
+    if ACTIVE_GRANT is not None:
+        names.extend(
+            declaration["function"]["name"]
+            for declaration in openai_tool_declarations(ACTIVE_GRANT.capabilities)
+            if isinstance(declaration, dict)
+            and isinstance(declaration.get("function"), dict)
+            and isinstance(declaration["function"].get("name"), str)
+        )
+    return sorted(set(names))
+
+
+def _tool_availability_error(name: str, *, known: bool = False) -> str:
+    available = ", ".join(available_tool_names()) or "(none)"
+    if known:
+        return (
+            f"Task grant does not authorize or expose tool {name!r}. "
+            f"Available tool names for this grant: {available}."
+        )
+    return f"Unknown tool {name!r}. Available tool names for this grant: {available}."
+
+
 def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     try:
         if name in TOOL_CAPABILITIES:
             capability = TOOL_CAPABILITIES[name]
             if not has_capability(capability):
-                return {"error": f"Task grant does not authorize {capability}."}
+                return {"error": _tool_availability_error(name, known=True)}
             if GITHUB_OPERATION_BROKER is None:
                 return {"error": "Delegated GitHub operation broker is unavailable."}
             return GITHUB_OPERATION_BROKER.execute(name, arguments)
@@ -589,9 +623,9 @@ def dispatch_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             "run_check": "checks.run",
         }.get(name)
         if required_capability is None:
-            return {"error": "Unknown tool."}
+            return {"error": _tool_availability_error(name)}
         if not has_capability(required_capability):
-            return {"error": f"Task grant does not authorize {required_capability}."}
+            return {"error": _tool_availability_error(name, known=True)}
         if name == "list_project_files":
             return list_project_files()
         if name == "read_change_diff":
@@ -689,6 +723,14 @@ def require_successful_testing_check(check_audit: list[dict[str, Any]] | None = 
         )
 
 
+def is_recoverable_tool_name_error(error: Exception) -> bool:
+    """Recognize provider rejections caused by a tool name absent from request.tools."""
+    message = str(error).casefold()
+    return "tool_use_failed" in message and (
+        "not in request.tools" in message or "unknown tool" in message
+    )
+
+
 def run_coder(task: str, plan: str, review_notes: str = "") -> str:
     route_key = os.environ.get("AGENT_ROUTE", "coder").strip()
     route = selected_agent_route()
@@ -760,11 +802,13 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
     client = model_client(route)
     final_text = ""
     max_coder_turns = configured_max_coder_turns()
+    tool_name_recovery_attempts = 0
     for _ in range(max_coder_turns):
-        response = client.chat.completions.create(
-            model=route.model,
-            messages=messages,
-            tools=[
+        try:
+            response = client.chat.completions.create(
+                model=route.model,
+                messages=messages,
+                tools=[
                 *[
                     tool for tool in TOOLS
                     if has_capability({
@@ -777,10 +821,24 @@ def run_coder(task: str, plan: str, review_notes: str = "") -> str:
                 ],
                 *openai_tool_declarations(ACTIVE_GRANT.capabilities if ACTIVE_GRANT else frozenset()),
             ],
-            tool_choice="auto",
-            temperature=0.1,
-            max_tokens=5000,
-        )
+                tool_choice="auto",
+                temperature=0.1,
+                max_tokens=5000,
+            )
+        except Exception as exc:
+            if tool_name_recovery_attempts >= 2 or not is_recoverable_tool_name_error(exc):
+                raise
+            tool_name_recovery_attempts += 1
+            names = ", ".join(available_tool_names()) or "(none)"
+            messages.append({
+                "role": "user",
+                "content": (
+                    "Your previous tool call was rejected because its name was not present in request.tools. "
+                    f"Use only these exact available tool names for this task grant: {names}. "
+                    "Retry the operation with a listed name or explain the blocker; do not invent aliases."
+                ),
+            })
+            continue
         record_usage(route, response)
         message = response.choices[0].message
         assistant_message: dict[str, Any] = {

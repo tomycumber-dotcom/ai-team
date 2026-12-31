@@ -1245,7 +1245,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
                     "TASK_TEXT": "offline report regression",
                     "AI_TEAM_CACHE_DIR": str(Path(directory) / "cache"),
                 }, clear=False):
-                    orchestrator._write_terminal_status("owner/repo", "offline report regression")
+                    with patch.object(orchestrator, "repository_changed_files", return_value=[]):
+                        orchestrator._write_terminal_status("owner/repo", "offline report regression")
                 markdown = md.read_text(encoding="utf-8")
                 payload = json.loads(js.read_text(encoding="utf-8"))
                 self.assertNotIn("Incomplete / Blocked / Failed Subtasks (0)", markdown)
@@ -1905,3 +1906,116 @@ class DeprecatedCloudflareRouteTests(unittest.TestCase):
         with patch.dict(os.environ, {"MODEL_ROUTES_JSON": json.dumps(records)}, clear=True):
             routes = config.configured_model_routes()
         self.assertTrue(deprecated.isdisjoint(route.model for route in routes.values()))
+
+
+class Run88To91OrchestrationHardeningTests(unittest.TestCase):
+    def test_delegated_worker_prompt_preserves_original_literal_requirements(self):
+        original = (
+            'Create schema with "status": {"enum": ["draft", "active"]}, '
+            '"owner_id": {"type": "string"}, and files ["a.json", "b.json"].'
+        )
+        prompt = orchestrator.build_delegated_worker_task(
+            "Implement the requested schemas.", original
+        )
+        self.assertIn("Implement the requested schemas.", prompt)
+        self.assertIn(original, prompt)
+        self.assertIn('"status": {"enum": ["draft", "active"]}', prompt)
+        self.assertLessEqual(len(prompt), 24000)
+
+    def test_repository_changed_files_uses_base_diff_and_untracked_status(self):
+        base_sha = "a" * 40
+        results = [
+            SimpleNamespace(stdout="packages/contracts/schema.json\n", stderr=""),
+            SimpleNamespace(stdout="?? packages/contracts/new-schema.json\n", stderr=""),
+        ]
+        with (
+            patch.object(orchestrator, "ROOT", Path("/offline-repo")),
+            patch.object(orchestrator.subprocess, "run", side_effect=results) as run,
+        ):
+            changed = orchestrator.repository_changed_files(base_sha)
+        self.assertEqual(changed, [
+            "packages/contracts/new-schema.json",
+            "packages/contracts/schema.json",
+        ])
+        self.assertIn(base_sha + "...HEAD", run.call_args_list[0].args[0])
+
+    def test_complex_supervisor_keeps_tier_two_after_tier_three(self):
+        tier3 = SimpleNamespace(route_id="tier3-route", quality_tier=3)
+        tier2 = SimpleNamespace(route_id="tier2-route", quality_tier=2)
+        ledger = SimpleNamespace(rank_for_layer=Mock(return_value=[tier3, tier2]))
+        with (
+            patch.object(orchestrator, "QUOTA_LEDGER", ledger),
+            patch.object(orchestrator, "CURRENT_TASK_COMPLEXITY", "complex"),
+        ):
+            ranked = orchestrator._rank_routes_for_task(
+                "supervisor", work_type="planning", required_capabilities={"tool_calling"}
+            )
+        self.assertEqual([item.route_id for item in ranked], ["tier3-route", "tier2-route"])
+
+    def test_delegated_worker_write_guard_stops_repeated_supervisor_rewrite(self):
+        original = list(orchestrator.TASK_OUTCOMES)
+        try:
+            orchestrator.TASK_OUTCOMES[:] = [SubtaskOutcome(
+                subtask_id="worker-schema",
+                title="Schema implementation",
+                layer="worker_team",
+                assigned_route="worker-route",
+                provider="provider",
+                state="COMPLETED",
+                files_changed=["packages/contracts/schema.json"],
+            )]
+            attempts = {}
+            first, stop_first = orchestrator._guard_supervisor_write_after_worker(
+                "packages/contracts/schema.json", attempts
+            )
+            second, stop_second = orchestrator._guard_supervisor_write_after_worker(
+                "packages/contracts/schema.json", attempts
+            )
+            self.assertIn("already changed by a delegated worker", first["error"])
+            self.assertFalse(stop_first)
+            self.assertIn("already changed by a delegated worker", second["error"])
+            self.assertTrue(stop_second)
+            self.assertEqual(attempts["packages/contracts/schema.json"], 2)
+        finally:
+            orchestrator.TASK_OUTCOMES[:] = original
+
+
+
+    def test_terminal_report_preserves_actual_changes_as_partial_and_marks_draft_publication(self):
+        previous_state = orchestrator.RUN_TERMINAL_STATE
+        previous_error = orchestrator.RUN_TERMINAL_ERROR
+        previous_outcomes = list(orchestrator.TASK_OUTCOMES)
+        try:
+            orchestrator.TASK_OUTCOMES.clear()
+            orchestrator.RUN_TERMINAL_STATE = "PARTIAL"
+            orchestrator.RUN_TERMINAL_ERROR = "RuntimeError: supervisor routes exhausted"
+            with tempfile.TemporaryDirectory() as directory:
+                md = Path(directory) / "TASK_STATUS_REPORT.md"
+                js = Path(directory) / "task_status.json"
+                with (
+                    patch.dict(os.environ, {
+                        "AGENT_REPORT_PATH": str(md),
+                        "TASK_STATUS_JSON_PATH": str(js),
+                        "GITHUB_STEP_SUMMARY": "",
+                        "GITHUB_REPOSITORY": "owner/repo",
+                        "SUPERVISOR_BRANCH": "feature/partial",
+                        "TASK_TEXT": "preserve partial output",
+                        "AI_TEAM_CACHE_DIR": str(Path(directory) / "cache"),
+                    }, clear=False),
+                    patch.object(orchestrator, "repository_changed_files", return_value=["packages/contracts/schema.json"]),
+                    patch.object(orchestrator, "_record_file_shas", return_value={"packages/contracts/schema.json": "a" * 40}),
+                    patch.object(orchestrator, "render_dashboard"),
+                ):
+                    orchestrator._write_terminal_status("owner/repo", "preserve partial output")
+                payload = json.loads(js.read_text(encoding="utf-8"))
+                markdown = md.read_text(encoding="utf-8")
+                self.assertEqual(payload["files_changed"], ["packages/contracts/schema.json"])
+                partial = next(item for item in payload["subtasks"] if item["subtask_id"] == "supervisor-control-loop")
+                self.assertEqual(partial["state"], "PARTIAL")
+                self.assertIn("packages/contracts/schema.json", markdown)
+                self.assertIn("post-orchestrator workflow step", markdown)
+        finally:
+            orchestrator.RUN_TERMINAL_STATE = previous_state
+            orchestrator.RUN_TERMINAL_ERROR = previous_error
+            orchestrator.TASK_OUTCOMES[:] = previous_outcomes
+

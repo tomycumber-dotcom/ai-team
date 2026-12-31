@@ -252,8 +252,9 @@ def _rank_routes_for_task(
     )
     tier = CURRENT_TASK_COMPLEXITY
     if tier == "complex":
-        selected = [state for state in ranked if state.quality_tier >= 3]
-        tier_order = {3: 0}
+        # Keep Tier 2 available as a deliberate fallback after Tier 3 exhaustion.
+        selected = [state for state in ranked if state.quality_tier in {2, 3}]
+        tier_order = {3: 0, 2: 1}
     elif tier == "medium":
         selected = [state for state in ranked if state.quality_tier in {2, 3}]
         tier_order = {2: 0, 3: 1}
@@ -416,6 +417,7 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
             )
         except (OSError, ValueError, TypeError) as cache_error:
             print(f"Provider health cache save skipped: {type(cache_error).__name__}: {cache_error}", file=sys.stderr)
+    run_changed_files = repository_changed_files(RUN_BASE_SHA or None)
     report = TaskStatusReport(
         target_repo=repository or _target_repository("unknown"),
         branch=os.environ.get("SUPERVISOR_BRANCH", "unknown"),
@@ -439,7 +441,11 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
              if event.get("event") in {"supervisor_route_failed", "supervisor_primary_route_failed"}),
             {},
         )
-        failure_state = "BLOCKED" if RUN_TERMINAL_STATE == "BLOCKED" else "FAILED"
+        failure_state = (
+            "PARTIAL" if run_changed_files
+            else "BLOCKED" if RUN_TERMINAL_STATE == "BLOCKED"
+            else "FAILED"
+        )
         _record_subtask(SubtaskOutcome(
             subtask_id="supervisor-control-loop",
             title="Supervisor control loop execution",
@@ -447,6 +453,8 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
             assigned_route=str(failed_route.get("route_id") or report.supervisor_route),
             provider=str(failed_route.get("provider") or "unknown"),
             state=failure_state,
+            files_changed=run_changed_files,
+            file_shas=_record_file_shas(run_changed_files),
             blocker_or_error=RUN_TERMINAL_ERROR,
         ))
         report.subtasks = list(TASK_OUTCOMES)
@@ -496,6 +504,13 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
             markdown += "- " + json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
     if RUN_TERMINAL_ERROR:
         markdown += "\n## Terminal error\n\n" + RUN_TERMINAL_ERROR + "\n"
+    markdown = markdown.replace(
+        "- **Draft PR**: Not created",
+        "- **Draft PR**: Publication is handled by the post-orchestrator workflow step when branch changes and publication gates pass.",
+        1,
+    )
+    markdown += "\n## Actual Git-changed files (relative to task base)\n\n"
+    markdown += "".join("- " + path + "\n" for path in run_changed_files) if run_changed_files else "- None detected.\n"
     md_path = Path(os.environ.get("AGENT_REPORT_PATH", "/tmp/TASK_STATUS_REPORT.md"))
     json_path = Path(os.environ.get("TASK_STATUS_JSON_PATH", "/tmp/task_status.json"))
     md_path.parent.mkdir(parents=True, exist_ok=True)
@@ -509,6 +524,8 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         "target_repo": report.target_repo, "branch": report.branch,
         "task_fingerprint": RUN_TASK_FINGERPRINT,
         "base_sha": RUN_BASE_SHA,
+        "files_changed": run_changed_files,
+        "draft_pr_publication": "post-orchestrator workflow step; conditional on branch changes and publication gates",
         "supervisor_route": report.supervisor_route, "draft_pr_url": report.draft_pr_url,
         "subtasks": [item.__dict__ for item in report.subtasks],
         "quota_snapshot": ledger.supervisor_brief(),
@@ -1412,18 +1429,28 @@ def parse_porcelain_changed_files(output: str) -> list[str]:
     return sorted(changed)
 
 
-def repository_changed_files() -> list[str]:
+def repository_changed_files(base_sha: str | None = None) -> list[str]:
+    """Return actual tracked and untracked changes relative to the task base."""
     changed = set()
-    for args in (
-        ["git", "diff", "--name-only", "origin/main...HEAD"],
+    base = str(base_sha or RUN_BASE_SHA or "").strip()
+    diff_ref = f"{base}...HEAD" if re.fullmatch(r"[0-9a-fA-F]{40}", base) else "origin/main...HEAD"
+    try:
+        diff_result = subprocess.run(
+            ["git", "diff", "--name-only", diff_ref],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        )
+    except subprocess.CalledProcessError:
+        # Local/offline test checkouts may not have origin/main or a recorded base ref.
+        diff_result = subprocess.run(
+            ["git", "diff", "--name-only", "HEAD"],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+    changed.update(line for line in diff_result.stdout.splitlines() if line)
+    status_result = subprocess.run(
         ["git", "status", "--porcelain", "--untracked-files=all"],
-    ):
-        result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=True)
-        if args[1:3] == ["status", "--porcelain"]:
-            names = parse_porcelain_changed_files(result.stdout)
-        else:
-            names = [line for line in result.stdout.splitlines() if line]
-        changed.update(names)
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    changed.update(parse_porcelain_changed_files(status_result.stdout))
     return sorted(changed)
 
 
@@ -1551,6 +1578,39 @@ def _coerce_string_list(value: object, field_name: str) -> list[str]:
     ):
         raise ValueError(f"{field_name} must be a list of non-empty strings.")
     return [item.strip() for item in value]
+
+
+def build_delegated_worker_task(subtask: str, original_task: str, *, max_chars: int = 24000) -> str:
+    """Preserve the user's full literal requirements in every delegated worker task."""
+    prefix = str(subtask or "").strip()
+    original = str(original_task or "")
+    label = "\n\nORIGINAL HUMAN TASK — PRESERVE LITERAL FIELD NAMES, ENUMS, FILES, AND CONSTRAINTS VERBATIM:\n"
+    if len(original) + len(label) >= max_chars:
+        return original[:max_chars]
+    prefix = prefix[:max_chars - len(original) - len(label)].rstrip()
+    return prefix + label + original
+
+
+def _guard_supervisor_write_after_worker(path: str, attempts: dict[str, int]) -> tuple[dict[str, str] | None, bool]:
+    """Reject direct rewrites of files already changed by an accepted delegated worker."""
+    normalized = str(path or "").replace(chr(92), "/").strip("/")
+    worker_paths = {
+        changed.replace(chr(92), "/").strip("/")
+        for outcome in TASK_OUTCOMES
+        if outcome.layer == "worker_team" and outcome.state in {"COMPLETED", "PARTIAL"}
+        for changed in outcome.files_changed
+    }
+    if not normalized or normalized not in worker_paths:
+        return None, False
+    attempts[normalized] = attempts.get(normalized, 0) + 1
+    error = {
+        "error": (
+            f"{normalized} was already changed by a delegated worker. "
+            "Do not rewrite it directly. If a correction is necessary, delegate a narrowly scoped implementation task; "
+            "otherwise continue review/testing and prepare the existing branch changes for Draft PR publication."
+        )
+    }
+    return error, attempts[normalized] >= 2
 
 
 def run_delegated_specialist(
@@ -1687,7 +1747,7 @@ def run_delegated_specialist(
             report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
             env = specialist_environment()
             env.update({
-                "TASK_TEXT": subtask,
+                "TASK_TEXT": build_delegated_worker_task(subtask, task),
                 "TASK_AGENT_ID": agent_id,
                 "TASK_GRANT_JSON": json.dumps(grant.to_wire()),
                 "PERMISSION_VERIFY_KEY": control_plane.permissions.public_key,
@@ -1854,7 +1914,7 @@ def run_delegated_specialist(
             synchronize_task_branch(control_plane, agent_id)
             after_agent_sha = current_head_sha()
         support_verification = ""
-        changed_after_agent = repository_changed_files()
+        changed_after_agent = repository_changed_files(before_agent_sha)
         if work_type in {"implementation", "review", "testing"} and changed_after_agent:
             support_verification = _support_patch_verification(
                 agent_id, report, changed_after_agent, after_agent_sha,
@@ -1893,8 +1953,8 @@ def run_delegated_specialist(
             assigned_route=route,
             provider=selected_route.provider,
             state="COMPLETED" if quality_accepted else "PARTIAL",
-            files_changed=repository_changed_files(),
-            file_shas=_record_file_shas(repository_changed_files()),
+            files_changed=changed_after_agent,
+            file_shas=_record_file_shas(changed_after_agent),
             summary=quality_reason,
             blocker_or_error="" if quality_accepted else quality_reason,
             fallback_history=list(route_failures),
@@ -1911,7 +1971,7 @@ def run_delegated_specialist(
             "provider": selected_route.provider,
             "model": selected_route.model,
             "grant_id": grant.grant_id,
-            "changed_files": repository_changed_files(),
+            "changed_files": changed_after_agent,
             "report_excerpt": report[-5000:],
         })
         return {
@@ -2411,7 +2471,7 @@ def _fallback_supervisor_routes(*, include_lazy: bool = False):
         tier_order = (
             (2, 1, 3) if CURRENT_TASK_COMPLEXITY == "simple"
             else (2, 3) if CURRENT_TASK_COMPLEXITY == "medium"
-            else (3,)
+            else (3, 2)
         )
         return [
             item for tier in tier_order
@@ -3387,24 +3447,52 @@ Use tools until the work is actually complete. Review every specialist report an
     tool_calls = 0
     max_tool_calls = _supervisor_tool_call_limit(CURRENT_TASK_COMPLEXITY)
     delegation_failures: dict[str, int] = {}
+    delegated_write_rejections: dict[str, int] = {}
     final_review_rounds = 0
     max_final_review_rounds = 1 if CURRENT_TASK_COMPLEXITY == "simple" else 3
     while tool_calls < max_tool_calls:
         compacted = compact_history_tool_results(history, types)
         if compacted:
             print(f"SUPERVISOR HISTORY COMPACTED — older tool results={compacted}")
-        response = generate_gemini_with_retries(
-            client,
-            model=_selected_gemini_model(),
-            contents=history,
-            config=types.GenerateContentConfig(
-                tools=[tool],
-                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-                temperature=0.1,
-                max_output_tokens=7000,
-            ),
-            stage="supervisor control loop",
-        )
+        try:
+            response = generate_gemini_with_retries(
+                client,
+                model=_selected_gemini_model(),
+                contents=history,
+                config=types.GenerateContentConfig(
+                    tools=[tool],
+                    automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+                    temperature=0.1,
+                    max_output_tokens=7000,
+                ),
+                stage="supervisor control loop",
+            )
+        except RuntimeError as route_error:
+            changed = repository_changed_files(RUN_BASE_SHA or None)
+            if changed:
+                if not any(item.subtask_id == "supervisor-control-loop" for item in TASK_OUTCOMES):
+                    _record_subtask(SubtaskOutcome(
+                        subtask_id="supervisor-control-loop",
+                        title="Supervisor control loop stopped after route exhaustion",
+                        layer="supervisor",
+                        assigned_route=ACTIVE_SUPERVISOR_ROUTE_ID or "route pool exhausted",
+                        provider="unknown",
+                        state="PARTIAL",
+                        files_changed=changed,
+                        file_shas=_record_file_shas(changed),
+                        summary="Existing task-branch changes were preserved after supervisor route exhaustion.",
+                        blocker_or_error=str(route_error)[:1000],
+                    ))
+                ORCHESTRATION_AUDIT.append({
+                    "event": "supervisor_route_exhausted_with_changes",
+                    "files_changed": changed,
+                    "status": "PARTIAL",
+                })
+                raise RuntimeError(
+                    "Supervisor routes exhausted after repository changes; preserving PARTIAL output for Draft PR publication. "
+                    + ", ".join(changed)
+                ) from route_error
+            raise
         candidate = response.candidates[0].content if response.candidates else None
         if candidate is None:
             raise RuntimeError("Primary supervisor returned no candidate content.")
@@ -3548,6 +3636,7 @@ Return only the required structured decision. Every plan criterion must be liste
                 break
             name = function_call.name
             arguments = dict(function_call.args or {})
+            stop_after_delegated_write_guard = False
             try:
                 if name == "delegate_specialist":
                     if CURRENT_TASK_COMPLEXITY == "simple":
@@ -3559,11 +3648,30 @@ Return only the required structured decision. Every plan criterion must be liste
                         else run_delegated_specialist(control_plane, task, arguments)
                     )
                 else:
-                    if CURRENT_TASK_COMPLEXITY == "simple" and name == "write_repository_file":
-                        _simple_scope_lock_register([arguments.get("path", "")])
-                    arguments = _prepare_supervisor_tool_arguments(name, arguments)
-                    result = github.execute(name, arguments)
-                    if name in {"write_repository_file", "delete_repository_file"}:
+                    if name == "write_repository_file":
+                        requested_path = str(arguments.get("path", ""))
+                        guarded_result, stop_after_delegated_write_guard = _guard_supervisor_write_after_worker(
+                            requested_path, delegated_write_rejections
+                        )
+                        if guarded_result is not None:
+                            result = guarded_result
+                            ORCHESTRATION_AUDIT.append({
+                                "event": "supervisor_write_rejected_already_delegated",
+                                "path": requested_path,
+                                "attempt": delegated_write_rejections.get(requested_path, 1),
+                            })
+                        else:
+                            if CURRENT_TASK_COMPLEXITY == "simple":
+                                _simple_scope_lock_register([arguments.get("path", "")])
+                            arguments = _prepare_supervisor_tool_arguments(name, arguments)
+                            result = github.execute(name, arguments)
+                    else:
+                        arguments = _prepare_supervisor_tool_arguments(name, arguments)
+                        result = github.execute(name, arguments)
+                    if (
+                        name in {"write_repository_file", "delete_repository_file"}
+                        and not (isinstance(result, dict) and result.get("error"))
+                    ):
                         REMOTE_FILE_WRITES += 1
                         synchronize_task_branch(control_plane, "gemini-api-" + name)
                         new_head = current_head_sha()
@@ -3612,6 +3720,11 @@ Return only the required structured decision. Every plan criterion must be liste
             if CURRENT_TASK_COMPLEXITY == "simple":
                 _record_simple_supervisor_tool_call(name, arguments)
             function_responses.append((name, result))
+            if stop_after_delegated_write_guard:
+                raise RuntimeError(
+                    "Supervisor stopped after repeating a direct write request for a file already changed by a delegated worker; "
+                    "existing task-branch changes are preserved for Draft PR publication."
+                )
         if function_responses:
             history.append(build_function_response_content(types, function_responses))
     raise RuntimeError(f"The active supervisor exceeded the {max_tool_calls}-call orchestration limit without completing the task.")
