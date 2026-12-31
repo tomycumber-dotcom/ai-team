@@ -1924,8 +1924,8 @@ class Run88To91OrchestrationHardeningTests(unittest.TestCase):
     def test_repository_changed_files_uses_base_diff_and_untracked_status(self):
         base_sha = "a" * 40
         results = [
-            SimpleNamespace(stdout="packages/contracts/schema.json\\n", stderr=""),
-            SimpleNamespace(stdout="?? packages/contracts/new-schema.json\\n", stderr=""),
+            SimpleNamespace(stdout="packages/contracts/schema.json\n", stderr=""),
+            SimpleNamespace(stdout="?? packages/contracts/new-schema.json\n", stderr=""),
         ]
         with (
             patch.object(orchestrator, "ROOT", Path("/offline-repo")),
