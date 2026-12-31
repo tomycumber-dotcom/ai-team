@@ -2019,3 +2019,110 @@ class Run88To91OrchestrationHardeningTests(unittest.TestCase):
             orchestrator.RUN_TERMINAL_ERROR = previous_error
             orchestrator.TASK_OUTCOMES[:] = previous_outcomes
 
+
+
+class Run92OrchestrationHardeningTests(unittest.TestCase):
+    def setUp(self):
+        orchestrator.reset_provider_usage()
+        orchestrator.RUN_FAILED_ROUTE_IDS.clear()
+        orchestrator.TASK_OUTCOMES.clear()
+        orchestrator.ORCHESTRATION_AUDIT.clear()
+        orchestrator.QUOTA_LEDGER = None
+        orchestrator.QUOTA_ROUTE_CATALOG.clear()
+        self.previous_complexity = orchestrator.CURRENT_TASK_COMPLEXITY
+
+    def tearDown(self):
+        orchestrator.CURRENT_TASK_COMPLEXITY = self.previous_complexity
+        orchestrator.RUN_FAILED_ROUTE_IDS.clear()
+
+    def test_transient_route_failure_opens_run_scoped_circuit(self):
+        route = replace(
+            orchestrator.ROUTES["planner"],
+            provider="groq",
+            model="openai/gpt-oss-120b",
+            quality_tier=2,
+            capabilities=("planning", "reasoning", "tool_calling"),
+            task_types=("planning",),
+        )
+        orchestrator.initialize_quota_ledger({"groq-route": route})
+        orchestrator.CURRENT_TASK_COMPLEXITY = "medium"
+        orchestrator._record_route_result(
+            "groq-route", success=False,
+            error=RuntimeError("HTTP 429 rate_limit_exceeded TPM Limit 8000"),
+        )
+        self.assertIn("groq-route", orchestrator.RUN_FAILED_ROUTE_IDS)
+        self.assertNotIn(
+            "groq-route",
+            [state.route_id for state in orchestrator._rank_routes_for_task(
+                "supervisor", work_type="planning", required_capabilities={"tool_calling"}
+            )],
+        )
+        self.assertTrue(any(event.get("event") == "run_route_circuit_open" for event in orchestrator.ORCHESTRATION_AUDIT))
+
+    def test_small_provider_input_budget_skips_oversized_request(self):
+        route = SimpleNamespace(provider="clod", context_window=32000)
+        oversized = [{"role": "user", "content": "x" * 24000}]
+        fits, estimate, cap = orchestrator.route_request_fits(
+            route, oversized, max_output_tokens=0
+        )
+        self.assertEqual(cap, 8000)
+        self.assertGreater(estimate, 6400)
+        self.assertFalse(fits)
+        small = [{"role": "user", "content": "short request"}]
+        self.assertTrue(orchestrator.route_request_fits(route, small, max_output_tokens=0)[0])
+
+    def test_rollback_refusal_names_exact_dirty_untracked_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                            "commit", "--allow-empty", "-m", "base"], cwd=root, check=True, capture_output=True)
+            (root / "untracked-fragment.json").write_text("{}", encoding="utf-8")
+            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+            with (
+                patch.object(orchestrator, "ROOT", root),
+                patch.dict(os.environ, {"SUPERVISOR_BRANCH": "ai-team/test"}, clear=False),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "untracked-fragment.json"):
+                    orchestrator.rollback_failed_specialist_attempt(
+                        SimpleNamespace(supervisor_token="test-token"), "worker", head, head
+                    )
+
+    def test_worker_and_layer2_receive_reconciled_head_sha(self):
+        source = inspect.getsource(orchestrator.run_delegated_specialist)
+        self.assertIn('attempt_env["SUPERVISOR_HEAD_SHA"] = before_agent_sha', source)
+        self.assertIn('"head_sha": before_agent_sha', source)
+        sync_source = inspect.getsource(orchestrator.synchronize_task_branch)
+        self.assertIn('"head_sha": synchronized_sha', sync_source)
+
+    def test_partial_terminal_status_separates_verified_and_reported_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            md_path = root / "status.md"
+            json_path = root / "task_status.json"
+            orchestrator.RUN_BASE_SHA = "a" * 40
+            orchestrator.RUN_TASK_FINGERPRINT = "fingerprint"
+            orchestrator.RUN_TERMINAL_STATE = "PARTIAL"
+            orchestrator.RUN_TERMINAL_ERROR = "specialist stopped after partial work"
+            orchestrator.TASK_OUTCOMES.append(SubtaskOutcome(
+                subtask_id="worker-1", title="worker", layer="worker_team",
+                assigned_route="route-a", provider="provider-a", state="PARTIAL",
+                files_changed=["verified.py", "reported-only.py"],
+            ))
+            with (
+                patch.object(orchestrator, "repository_changed_files", return_value=["verified.py"]),
+                patch.object(orchestrator, "render_dashboard"),
+                patch.dict(os.environ, {
+                    "TASK_STATUS_JSON_PATH": str(json_path),
+                    "AGENT_REPORT_PATH": str(md_path),
+                    "AI_TEAM_CACHE_DIR": str(root / "cache"),
+                    "SUPERVISOR_BRANCH": "ai-team/test",
+                }, clear=False),
+            ):
+                orchestrator._write_terminal_status("owner/repo", "test task")
+            payload = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["files_changed"], ["verified.py"])
+            self.assertEqual(payload["verified_repo_diff_files"], ["verified.py"])
+            self.assertEqual(payload["reported_subtask_files"], ["reported-only.py", "verified.py"])
+            self.assertEqual(payload["unverified_or_not_in_diff_reported_files"], ["reported-only.py"])
