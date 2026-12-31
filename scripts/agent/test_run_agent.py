@@ -379,3 +379,48 @@ class RecoverableUnknownToolTests(unittest.TestCase):
         self.assertIn("does not authorize or expose tool", error)
         self.assertIn("Available tool names for this grant: (none)", error)
 
+
+
+class ProviderToolNameRecoveryTests(unittest.TestCase):
+    def test_groq_unknown_tool_rejection_is_recoverable(self):
+        error = RuntimeError(
+            "HTTP 400 tool_use_failed: attempted to call tool 'list_project_files' "
+            "which was not in request.tools"
+        )
+        self.assertTrue(run_agent.is_recoverable_tool_name_error(error))
+        self.assertFalse(run_agent.is_recoverable_tool_name_error(RuntimeError("HTTP 503 unavailable")))
+
+    def test_run_coder_retries_with_exact_available_tool_names(self):
+        rejected = RuntimeError(
+            "tool_use_failed: attempted to call tool 'list_project_files' which was not in request.tools"
+        )
+        response = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="Recovered with the declared tool.", tool_calls=None))],
+            usage=None,
+        )
+        calls = []
+
+        class FakeCompletions:
+            def create(self, **kwargs):
+                calls.append(kwargs)
+                if len(calls) == 1:
+                    raise rejected
+                return response
+
+        client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
+        route = SimpleNamespace(model="offline-test-model")
+        with (
+            patch.object(run_agent, "selected_agent_route", return_value=route),
+            patch.object(run_agent, "model_client", return_value=client),
+            patch.object(run_agent, "has_capability", return_value=True),
+            patch.object(run_agent, "openai_tool_declarations", return_value=[]),
+            patch.object(run_agent, "record_usage"),
+            patch.object(run_agent, "ACTIVE_GRANT", None),
+        ):
+            result = run_agent.run_coder("task", "{}")
+        self.assertEqual(result, "Recovered with the declared tool.")
+        self.assertEqual(len(calls), 2)
+        recovery_message = calls[1]["messages"][-1]["content"]
+        self.assertIn("Use only these exact available tool names", recovery_message)
+        self.assertIn("list_project_files", recovery_message)
+
