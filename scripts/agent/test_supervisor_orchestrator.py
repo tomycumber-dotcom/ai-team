@@ -1040,7 +1040,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         with (
             patch.dict(os.environ, {"SUPERVISOR_BRANCH": "supervisor/test"}),
             patch.object(orchestrator.subprocess, "run", side_effect=run),
-            patch.object(orchestrator, "current_head_sha", return_value=rollback),
+            patch.object(orchestrator, "current_head_sha", side_effect=[failed, rollback]),
         ):
             result = orchestrator.rollback_failed_specialist_attempt(
                 control_plane, "worker-rollback", before, failed
@@ -1062,6 +1062,7 @@ class SupervisorAuthorityTests(unittest.TestCase):
         with (
             patch.dict(os.environ, {"SUPERVISOR_BRANCH": "supervisor/test"}),
             patch.object(orchestrator.subprocess, "run", side_effect=run),
+            patch.object(orchestrator, "current_head_sha", return_value="b" * 40),
             self.assertRaisesRegex(RuntimeError, "rollback conflicted"),
         ):
             orchestrator.rollback_failed_specialist_attempt(
