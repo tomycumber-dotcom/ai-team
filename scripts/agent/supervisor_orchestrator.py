@@ -3224,6 +3224,16 @@ def _compress_repository_context(context: dict[str, object]) -> str:
         route = QUOTA_ROUTE_CATALOG.get(state.route_id)
         if route is None:
             continue
+        messages = [
+            {"role": "system", "content": "Compress repository inspection context for a senior engineering supervisor. Preserve exact paths, constraints, architecture facts, and unknowns. Do not invent facts. Return concise Markdown."},
+            {"role": "user", "content": json.dumps(context, ensure_ascii=False, default=str)[:30000]},
+        ]
+        fits, estimate, cap = route_request_fits(route, messages, max_output_tokens=3500)
+        if not fits:
+            RUN_FAILED_ROUTE_IDS.add(state.route_id)
+            failures.append(f"{state.route_id}: skipped before call; estimated {estimate} tokens exceeds safe input budget {int(cap * 0.80)}")
+            ORCHESTRATION_AUDIT.append({"event":"route_input_budget_skipped","route_id":state.route_id,"provider":route.provider,"estimated_tokens":estimate,"input_cap":cap,"safety_margin":0.20,"stage":"layer2_context"})
+            continue
         try:
             client = OpenAI(
                 api_key=provider_secret_value(route.secret_name),
@@ -3231,10 +3241,7 @@ def _compress_repository_context(context: dict[str, object]) -> str:
             )
             response = client.chat.completions.create(
                 model=route.model,
-                messages=[
-                    {"role": "system", "content": "Compress repository inspection context for a senior engineering supervisor. Preserve exact paths, constraints, architecture facts, and unknowns. Do not invent facts. Return concise Markdown."},
-                    {"role": "user", "content": json.dumps(context, ensure_ascii=False, default=str)[:30000]},
-                ],
+                messages=messages,
                 max_tokens=3500,
             )
             usage = getattr(response, "usage", None)
@@ -3293,23 +3300,30 @@ def _support_patch_verification(
         route = QUOTA_ROUTE_CATALOG.get(state.route_id)
         if route is None:
             continue
+        diff = current_change_diff(max_chars=14000)
+        messages = [
+            {"role": "system", "content": "You are Layer 2 integration verifier. Inspect only the supplied specialist report and patch context. Identify integration conflicts, scope drift, missing verification, and concrete follow-up checks. Do not claim tests passed unless the evidence says so. Do not approve or reject the task; the central supervisor decides."},
+            {"role": "user", "content": json.dumps({
+                "subtask": agent_id, "head_sha": head_sha,
+                "changed_files": changed_files,
+                "specialist_report": report[-9000:],
+                "diff": diff,
+            }, ensure_ascii=False)},
+        ]
+        fits, estimate, cap = route_request_fits(route, messages, max_output_tokens=2500)
+        if not fits:
+            RUN_FAILED_ROUTE_IDS.add(state.route_id)
+            failures.append(f"{state.route_id}: skipped before call; estimated {estimate} tokens exceeds safe input budget {int(cap * 0.80)}")
+            ORCHESTRATION_AUDIT.append({"event":"route_input_budget_skipped","route_id":state.route_id,"provider":route.provider,"estimated_tokens":estimate,"input_cap":cap,"safety_margin":0.20,"stage":"layer2_patch","agent_id":agent_id})
+            continue
         try:
             client = OpenAI(
                 api_key=provider_secret_value(route.secret_name),
                 base_url=route.base_url, timeout=90.0, max_retries=0,
             )
-            diff = current_change_diff(max_chars=14000)
             response = client.chat.completions.create(
                 model=route.model,
-                messages=[
-                    {"role": "system", "content": "You are Layer 2 integration verifier. Inspect only the supplied specialist report and patch context. Identify integration conflicts, scope drift, missing verification, and concrete follow-up checks. Do not claim tests passed unless the evidence says so. Do not approve or reject the task; the central supervisor decides."},
-                    {"role": "user", "content": json.dumps({
-                        "subtask": agent_id, "head_sha": head_sha,
-                        "changed_files": changed_files,
-                        "specialist_report": report[-9000:],
-                        "diff": diff,
-                    }, ensure_ascii=False)},
-                ],
+                messages=messages,
                 max_tokens=2500,
             )
             tokens = int(getattr(getattr(response, "usage", None), "total_tokens", 0) or 0)
