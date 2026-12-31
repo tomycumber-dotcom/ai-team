@@ -556,6 +556,7 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         "target_repo": report.target_repo, "branch": report.branch,
         "task_fingerprint": RUN_TASK_FINGERPRINT,
         "base_sha": RUN_BASE_SHA,
+        "blocker_or_error": RUN_TERMINAL_ERROR or None,
         "files_changed": files_changed,
         "verified_repo_diff_files": verified_files,
         "supervisor_direct_write_files": direct_supervisor_files,
@@ -601,6 +602,8 @@ def reset_provider_usage() -> None:
     ACTIVE_SUPERVISOR_ROUTE_ID = None
     FAILED_SUPERVISOR_ROUTE_IDS.clear()
     RUN_FAILED_ROUTE_IDS.clear()
+    SUPERVISOR_ROUTE_SKIP_REASONS.clear()
+    SUPERVISOR_DIRECT_WRITE_PATHS.clear()
 
 
 def record_provider_use(provider: str, *, kind: str = "call") -> None:
