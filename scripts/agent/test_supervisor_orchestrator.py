@@ -1245,7 +1245,8 @@ class SupervisorAuthorityTests(unittest.TestCase):
                     "TASK_TEXT": "offline report regression",
                     "AI_TEAM_CACHE_DIR": str(Path(directory) / "cache"),
                 }, clear=False):
-                    orchestrator._write_terminal_status("owner/repo", "offline report regression")
+                    with patch.object(orchestrator, "repository_changed_files", return_value=[]):
+                        orchestrator._write_terminal_status("owner/repo", "offline report regression")
                 markdown = md.read_text(encoding="utf-8")
                 payload = json.loads(js.read_text(encoding="utf-8"))
                 self.assertNotIn("Incomplete / Blocked / Failed Subtasks (0)", markdown)
@@ -1977,4 +1978,44 @@ class Run88To91OrchestrationHardeningTests(unittest.TestCase):
             self.assertEqual(attempts["packages/contracts/schema.json"], 2)
         finally:
             orchestrator.TASK_OUTCOMES[:] = original
+
+
+
+    def test_terminal_report_preserves_actual_changes_as_partial_and_marks_draft_publication(self):
+        previous_state = orchestrator.RUN_TERMINAL_STATE
+        previous_error = orchestrator.RUN_TERMINAL_ERROR
+        previous_outcomes = list(orchestrator.TASK_OUTCOMES)
+        try:
+            orchestrator.TASK_OUTCOMES.clear()
+            orchestrator.RUN_TERMINAL_STATE = "PARTIAL"
+            orchestrator.RUN_TERMINAL_ERROR = "RuntimeError: supervisor routes exhausted"
+            with tempfile.TemporaryDirectory() as directory:
+                md = Path(directory) / "TASK_STATUS_REPORT.md"
+                js = Path(directory) / "task_status.json"
+                with (
+                    patch.dict(os.environ, {
+                        "AGENT_REPORT_PATH": str(md),
+                        "TASK_STATUS_JSON_PATH": str(js),
+                        "GITHUB_STEP_SUMMARY": "",
+                        "GITHUB_REPOSITORY": "owner/repo",
+                        "SUPERVISOR_BRANCH": "feature/partial",
+                        "TASK_TEXT": "preserve partial output",
+                        "AI_TEAM_CACHE_DIR": str(Path(directory) / "cache"),
+                    }, clear=False),
+                    patch.object(orchestrator, "repository_changed_files", return_value=["packages/contracts/schema.json"]),
+                    patch.object(orchestrator, "_record_file_shas", return_value={"packages/contracts/schema.json": "a" * 40}),
+                    patch.object(orchestrator, "render_dashboard"),
+                ):
+                    orchestrator._write_terminal_status("owner/repo", "preserve partial output")
+                payload = json.loads(js.read_text(encoding="utf-8"))
+                markdown = md.read_text(encoding="utf-8")
+                self.assertEqual(payload["files_changed"], ["packages/contracts/schema.json"])
+                partial = next(item for item in payload["subtasks"] if item["subtask_id"] == "supervisor-control-loop")
+                self.assertEqual(partial["state"], "PARTIAL")
+                self.assertIn("packages/contracts/schema.json", markdown)
+                self.assertIn("post-orchestrator workflow step", markdown)
+        finally:
+            orchestrator.RUN_TERMINAL_STATE = previous_state
+            orchestrator.RUN_TERMINAL_ERROR = previous_error
+            orchestrator.TASK_OUTCOMES[:] = previous_outcomes
 
