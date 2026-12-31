@@ -2878,9 +2878,8 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
         budget_limited = bool(
             control_loop and QUOTA_LEDGER is not None
             and any(
-                state.tokens_used >= state.token_budget
-                or state.requests_used >= state.request_budget
-                or "Token budget exhausted" in state.quarantine_reason
+                state.requests_used >= state.request_budget
+                or (state.quarantined and state.quarantine_reason != "")
                 for state in QUOTA_LEDGER.routes.values()
             )
         )
