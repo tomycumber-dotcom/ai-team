@@ -306,7 +306,7 @@ def _relative_safe_path(raw: str) -> tuple[Path, str]:
         or re.search(r"<value#[^>]*>", raw, re.IGNORECASE)
     ):
         raise ValueError("Invalid repository path: remove quotes, control characters, newlines, or <value#...> placeholders and retry with a clean relative path.")
-    normalized_raw = raw.replace("\\\\", "/")
+    normalized_raw = raw.replace("\\", "/")
     candidate = (ROOT / normalized_raw).resolve()
     try:
         relative = candidate.relative_to(ROOT)
