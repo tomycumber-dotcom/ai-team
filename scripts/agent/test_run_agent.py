@@ -402,7 +402,7 @@ class ProviderToolNameRecoveryTests(unittest.TestCase):
 
         class FakeCompletions:
             def create(self, **kwargs):
-                calls.append(kwargs)
+                calls.append({**kwargs, "messages": list(kwargs["messages"])})
                 if len(calls) == 1:
                     raise rejected
                 return response
