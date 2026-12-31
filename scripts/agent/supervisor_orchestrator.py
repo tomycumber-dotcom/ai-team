@@ -434,6 +434,14 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         except (OSError, ValueError, TypeError) as cache_error:
             print(f"Provider health cache save skipped: {type(cache_error).__name__}: {cache_error}", file=sys.stderr)
     run_changed_files = repository_changed_files(RUN_BASE_SHA or None)
+    reported_subtask_files = sorted({
+        str(path).strip()
+        for outcome in TASK_OUTCOMES
+        for path in (outcome.files_changed or [])
+        if isinstance(path, str) and path.strip()
+    })
+    verified_files = sorted(set(run_changed_files))
+    unverified_reported_files = sorted(set(reported_subtask_files) - set(verified_files))
     report = TaskStatusReport(
         target_repo=repository or _target_repository("unknown"),
         branch=os.environ.get("SUPERVISOR_BRANCH", "unknown"),
@@ -525,8 +533,12 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         "- **Draft PR**: Publication is handled by the post-orchestrator workflow step when branch changes and publication gates pass.",
         1,
     )
-    markdown += "\n## Actual Git-changed files (relative to task base)\n\n"
-    markdown += "".join("- " + path + "\n" for path in run_changed_files) if run_changed_files else "- None detected.\n"
+    markdown += "\n## Verified Git-changed files (relative to task base)\n\n"
+    markdown += "".join("- " + path + "\n" for path in verified_files) if verified_files else "- None detected.\n"
+    markdown += "\n## Files reported by subtasks (not assumed verified)\n\n"
+    markdown += "".join("- " + path + "\n" for path in reported_subtask_files) if reported_subtask_files else "- None reported.\n"
+    markdown += "\n## Reported paths not present in the verified repository diff\n\n"
+    markdown += "".join("- " + path + "\n" for path in unverified_reported_files) if unverified_reported_files else "- None.\n"
     md_path = Path(os.environ.get("AGENT_REPORT_PATH", "/tmp/TASK_STATUS_REPORT.md"))
     json_path = Path(os.environ.get("TASK_STATUS_JSON_PATH", "/tmp/task_status.json"))
     md_path.parent.mkdir(parents=True, exist_ok=True)
@@ -540,7 +552,10 @@ def _write_terminal_status(repository: str = "", task: str = "") -> None:
         "target_repo": report.target_repo, "branch": report.branch,
         "task_fingerprint": RUN_TASK_FINGERPRINT,
         "base_sha": RUN_BASE_SHA,
-        "files_changed": run_changed_files,
+        "files_changed": verified_files,
+        "verified_repo_diff_files": verified_files,
+        "reported_subtask_files": reported_subtask_files,
+        "unverified_or_not_in_diff_reported_files": unverified_reported_files,
         "draft_pr_publication": "post-orchestrator workflow step; conditional on branch changes and publication gates",
         "supervisor_route": report.supervisor_route, "draft_pr_url": report.draft_pr_url,
         "subtasks": [item.__dict__ for item in report.subtasks],
