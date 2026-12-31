@@ -2145,3 +2145,84 @@ class Run92OrchestrationHardeningTests(unittest.TestCase):
             self.assertEqual(payload["verified_repo_diff_files"], ["verified.py"])
             self.assertEqual(payload["reported_subtask_files"], ["reported-only.py", "verified.py"])
             self.assertEqual(payload["unverified_or_not_in_diff_reported_files"], ["reported-only.py"])
+
+
+    def test_synthetic_token_budget_does_not_quarantine_healthy_routes(self):
+        route = RouteQuotaState(
+            route_id="env:test:healthy", provider="test", model="healthy",
+            token_budget=60_000, request_budget=20, capabilities=("tool_calling",),
+        )
+        ledger = ProviderQuotaLedger([route])
+        ledger.record_result(route.route_id, tokens_used=48_000, success=True)
+        self.assertTrue(route.is_available())
+        self.assertTrue(ledger.can_start_request(route.route_id, estimated_tokens=20_000))
+        self.assertFalse(route.quarantined)
+        self.assertEqual(route.quarantine_reason, "")
+
+    def test_fallback_keeps_unused_healthy_routes_even_if_provider_was_previously_failed(self):
+        route = replace(
+            orchestrator.ROUTES["planner"], provider="previously-failed-provider",
+            quality_tier=3, capabilities=("planning", "reasoning", "tool_calling"),
+        )
+        state = RouteQuotaState(
+            route_id="env:unused:route", provider=route.provider, model=route.model,
+            capabilities=route.capabilities, quality_tier=3,
+        )
+        ledger = ProviderQuotaLedger([state])
+        orchestrator.SUPERVISOR_FAILED_PROVIDERS.add(route.provider.casefold())
+        with (
+            patch.object(orchestrator, "QUOTA_LEDGER", ledger),
+            patch.object(orchestrator, "QUOTA_ROUTE_CATALOG", {state.route_id: route}),
+            patch.object(orchestrator, "_rank_routes_for_task", return_value=[state]),
+            patch.object(orchestrator, "_preflighted_route_ids", return_value=set()),
+        ):
+            selected = orchestrator._fallback_supervisor_routes(include_lazy=True)
+        self.assertEqual([item[0] for item in selected], [state.route_id])
+        orchestrator.SUPERVISOR_FAILED_PROVIDERS.clear()
+
+    def test_control_loop_runtime_error_includes_skip_reasons(self):
+        route = replace(orchestrator.ROUTES["planner"], provider="skip-provider")
+        state = RouteQuotaState(
+            route_id="env:skip:route", provider="skip-provider", model=route.model,
+            capabilities=("tool_calling",), token_budget=60_000,
+        )
+        ledger = ProviderQuotaLedger([state])
+        state.quarantined = True
+        state.quarantine_reason = "provider disabled"
+        with (
+            patch.object(orchestrator, "QUOTA_LEDGER", ledger),
+            patch.object(orchestrator, "QUOTA_ROUTE_CATALOG", {state.route_id: route}),
+            patch.object(orchestrator, "_fallback_supervisor_routes", return_value=[(state.route_id, route)]),
+            patch.object(orchestrator, "_preflighted_route_ids", return_value={state.route_id}),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "quarantined"):
+                orchestrator._generate_with_openai_fallback(
+                    [{"role": "user", "content": "test"}], {}, "supervisor control loop"
+                )
+
+    def test_terminal_status_includes_direct_supervisor_writes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            md_path, json_path = root / "status.md", root / "task_status.json"
+            orchestrator.RUN_BASE_SHA = "a" * 40
+            orchestrator.RUN_TASK_FINGERPRINT = "fingerprint"
+            orchestrator.RUN_TERMINAL_STATE = "PARTIAL"
+            orchestrator.RUN_TERMINAL_ERROR = ""
+            orchestrator.SUPERVISOR_DIRECT_WRITE_PATHS.clear()
+            orchestrator.SUPERVISOR_DIRECT_WRITE_PATHS.add("docs/direct.md")
+            with (
+                patch.object(orchestrator, "repository_changed_files", return_value=[]),
+                patch.object(orchestrator, "render_dashboard"),
+                patch.dict(os.environ, {
+                    "TASK_STATUS_JSON_PATH": str(json_path),
+                    "AGENT_REPORT_PATH": str(md_path),
+                    "AI_TEAM_CACHE_DIR": str(root / "cache"),
+                    "SUPERVISOR_BRANCH": "ai-team/test",
+                }, clear=False),
+            ):
+                orchestrator._write_terminal_status("owner/repo", "test task")
+            payload = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["files_changed"], ["docs/direct.md"])
+            self.assertEqual(payload["verified_repo_diff_files"], [])
+            self.assertEqual(payload["supervisor_direct_write_files"], ["docs/direct.md"])
+            orchestrator.SUPERVISOR_DIRECT_WRITE_PATHS.clear()
