@@ -82,7 +82,7 @@ class PhaseSevenRoutingTests(unittest.TestCase):
         self.assertEqual([state.quality_tier for state in ranked], [3])
         self.assertTrue(any(event.get("event") == "tier3_escalation" for event in orchestrator.ORCHESTRATION_AUDIT))
 
-    def test_complex_task_selects_tier3_only(self):
+    def test_complex_task_keeps_tier2_after_tier3(self):
         complexity, reason = orchestrator.classify_task_complexity(
             "Perform a security architecture refactor across several services."
         )
@@ -93,7 +93,7 @@ class PhaseSevenRoutingTests(unittest.TestCase):
         ranked = orchestrator._rank_routes_for_task(
             "supervisor", work_type="planning", required_capabilities={"tool_calling"}
         )
-        self.assertEqual([state.quality_tier for state in ranked], [3])
+        self.assertEqual([state.quality_tier for state in ranked], [3, 2])
 
     def test_invalid_plan_json_rotates_to_different_provider_and_recovers(self):
         valid_plan = {
