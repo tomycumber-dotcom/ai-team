@@ -2872,8 +2872,8 @@ def _generate_with_openai_fallback(contents, config, stage, acceptance_context=N
         routes = [item for item in routes if item[0] not in FAILED_SUPERVISOR_ROUTE_IDS]
     skip_reasons: dict[str, str] = SUPERVISOR_ROUTE_SKIP_REASONS
     skip_reasons.clear()
-        if ACTIVE_SUPERVISOR_ROUTE_ID:
-            routes.sort(key=lambda item: (item[0] != ACTIVE_SUPERVISOR_ROUTE_ID,))
+    if ACTIVE_SUPERVISOR_ROUTE_ID:
+        routes.sort(key=lambda item: (item[0] != ACTIVE_SUPERVISOR_ROUTE_ID,))
     if not routes:
         budget_limited = bool(
             control_loop and QUOTA_LEDGER is not None
