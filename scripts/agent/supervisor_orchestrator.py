@@ -252,8 +252,9 @@ def _rank_routes_for_task(
     )
     tier = CURRENT_TASK_COMPLEXITY
     if tier == "complex":
-        selected = [state for state in ranked if state.quality_tier >= 3]
-        tier_order = {3: 0}
+        # Keep Tier 2 available as a deliberate fallback after Tier 3 exhaustion.
+        selected = [state for state in ranked if state.quality_tier in {2, 3}]
+        tier_order = {3: 0, 2: 1}
     elif tier == "medium":
         selected = [state for state in ranked if state.quality_tier in {2, 3}]
         tier_order = {2: 0, 3: 1}
@@ -1412,10 +1413,13 @@ def parse_porcelain_changed_files(output: str) -> list[str]:
     return sorted(changed)
 
 
-def repository_changed_files() -> list[str]:
+def repository_changed_files(base_sha: str | None = None) -> list[str]:
+    """Return actual tracked and untracked changes relative to the task base."""
     changed = set()
+    base = str(base_sha or RUN_BASE_SHA or "").strip()
+    diff_ref = f"{base}...HEAD" if re.fullmatch(r"[0-9a-fA-F]{40}", base) else "origin/main...HEAD"
     for args in (
-        ["git", "diff", "--name-only", "origin/main...HEAD"],
+        ["git", "diff", "--name-only", diff_ref],
         ["git", "status", "--porcelain", "--untracked-files=all"],
     ):
         result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=True)
@@ -1553,6 +1557,17 @@ def _coerce_string_list(value: object, field_name: str) -> list[str]:
     return [item.strip() for item in value]
 
 
+def build_delegated_worker_task(subtask: str, original_task: str, *, max_chars: int = 24000) -> str:
+    """Preserve the user's full literal requirements in every delegated worker task."""
+    prefix = str(subtask or "").strip()
+    original = str(original_task or "").strip()
+    label = "\n\nORIGINAL HUMAN TASK — PRESERVE LITERAL FIELD NAMES, ENUMS, FILES, AND CONSTRAINTS VERBATIM:\n"
+    if len(original) + len(label) >= max_chars:
+        return original[:max_chars]
+    prefix = prefix[:max_chars - len(original) - len(label)].rstrip()
+    return prefix + label + original
+
+
 def run_delegated_specialist(
     control_plane: SupervisorControlPlane,
     task: str,
@@ -1687,7 +1702,7 @@ def run_delegated_specialist(
             report_path = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / f"agent-report-{agent_id}-{grant.grant_id[:8]}.md"
             env = specialist_environment()
             env.update({
-                "TASK_TEXT": subtask,
+                "TASK_TEXT": build_delegated_worker_task(subtask, task),
                 "TASK_AGENT_ID": agent_id,
                 "TASK_GRANT_JSON": json.dumps(grant.to_wire()),
                 "PERMISSION_VERIFY_KEY": control_plane.permissions.public_key,
@@ -1854,7 +1869,7 @@ def run_delegated_specialist(
             synchronize_task_branch(control_plane, agent_id)
             after_agent_sha = current_head_sha()
         support_verification = ""
-        changed_after_agent = repository_changed_files()
+        changed_after_agent = repository_changed_files(before_agent_sha)
         if work_type in {"implementation", "review", "testing"} and changed_after_agent:
             support_verification = _support_patch_verification(
                 agent_id, report, changed_after_agent, after_agent_sha,
@@ -1893,8 +1908,8 @@ def run_delegated_specialist(
             assigned_route=route,
             provider=selected_route.provider,
             state="COMPLETED" if quality_accepted else "PARTIAL",
-            files_changed=repository_changed_files(),
-            file_shas=_record_file_shas(repository_changed_files()),
+            files_changed=changed_after_agent,
+            file_shas=_record_file_shas(changed_after_agent),
             summary=quality_reason,
             blocker_or_error="" if quality_accepted else quality_reason,
             fallback_history=list(route_failures),
@@ -1911,7 +1926,7 @@ def run_delegated_specialist(
             "provider": selected_route.provider,
             "model": selected_route.model,
             "grant_id": grant.grant_id,
-            "changed_files": repository_changed_files(),
+            "changed_files": changed_after_agent,
             "report_excerpt": report[-5000:],
         })
         return {
@@ -2411,7 +2426,7 @@ def _fallback_supervisor_routes(*, include_lazy: bool = False):
         tier_order = (
             (2, 1, 3) if CURRENT_TASK_COMPLEXITY == "simple"
             else (2, 3) if CURRENT_TASK_COMPLEXITY == "medium"
-            else (3,)
+            else (3, 2)
         )
         return [
             item for tier in tier_order
