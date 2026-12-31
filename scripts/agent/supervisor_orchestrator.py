@@ -1282,6 +1282,16 @@ def rollback_failed_specialist_attempt(
         raise RuntimeError("Cannot roll back specialist changes without the task branch and supervisor token.")
     if not re.fullmatch(r"[0-9a-fA-F]{40}", before_sha) or not re.fullmatch(r"[0-9a-fA-F]{40}", failed_sha):
         raise RuntimeError("Cannot safely roll back specialist changes without full commit SHAs.")
+    dirty_result = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    dirty_paths = parse_porcelain_changed_files(dirty_result.stdout)
+    if dirty_paths:
+        raise RuntimeError(
+            "Rollback refused because the worktree/index is dirty; no files were discarded. "
+            "Reconcile these exact paths first: " + ", ".join(dirty_paths[:100])
+        )
     env = {
         key: value for key, value in os.environ.items()
         if not any(marker in key.upper() for marker in ("API_KEY", "TOKEN", "SECRET", "PASSWORD", "PRIVATE_KEY"))
@@ -1417,7 +1427,14 @@ def synchronize_task_branch(control_plane: SupervisorControlPlane, agent_id: str
         )
         details = (exc.stdout or "") + "\n" + (exc.stderr or "")
         raise RuntimeError("Task branch synchronization/rebase failed: " + details[-4000:]) from exc
-    print(f"TASK BRANCH SYNCHRONIZED — agent={agent_id}, branch={branch}")
+    synchronized_sha = current_head_sha()
+    ORCHESTRATION_AUDIT.append({
+        "event": "task_branch_head_synchronized",
+        "agent_id": agent_id,
+        "branch": branch,
+        "head_sha": synchronized_sha,
+    })
+    print(f"TASK BRANCH SYNCHRONIZED — agent={agent_id}, branch={branch}, head_sha={synchronized_sha}")
 
 
 def verified_acceptance_evidence(current_sha: str) -> dict[str, str]:
@@ -1824,6 +1841,7 @@ def run_delegated_specialist(
                 "TASK_COMPLEXITY": CURRENT_TASK_COMPLEXITY,
                 "DELEGATED_SPECIALIST_MODE": "true",
                 "SUPERVISOR_PLAN": json.dumps({
+                    "head_sha": before_agent_sha,
                     "objective": subtask[:500],
                     "task_type": (
                         "inspection" if work_type in {"review", "inspection", "operations"}
