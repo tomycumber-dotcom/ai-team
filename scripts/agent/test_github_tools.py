@@ -173,3 +173,34 @@ class GitHubToolSafetyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Run92RemoteWriteSanitizationTests(unittest.TestCase):
+    def test_safe_repo_path_rejects_corrupted_model_values(self):
+        for value in (
+            "src/\\nfile.json",
+            "src/file.json\\r",
+            '"src/file.json"',
+            "src/<value#9da5e186>/file.json",
+            "src/\\x02file.json",
+            "../outside.json",
+        ):
+            with self.subTest(path=value), self.assertRaises(ValueError):
+                safe_repo_path(value)
+
+    def test_remote_json_write_is_rejected_before_any_github_call(self):
+        broker = GitHubOperationBroker(
+            repository="owner/repo",
+            token="scoped-token",
+            granted_capabilities={"repo.write", "repo.read"},
+            allowed_branch="supervisor/test",
+        )
+        with patch.object(broker, "_call") as api_call:
+            with self.assertRaisesRegex(ValueError, "Invalid JSON"):
+                broker.execute("write_repository_file", {
+                    "path": "packages/contracts/example.json",
+                    "branch": "supervisor/test",
+                    "content": "<value#9da5e186>\\n{\\\"ok\\\":true}",
+                    "message": "test",
+                })
+            api_call.assert_not_called()
