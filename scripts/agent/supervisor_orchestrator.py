@@ -1434,16 +1434,23 @@ def repository_changed_files(base_sha: str | None = None) -> list[str]:
     changed = set()
     base = str(base_sha or RUN_BASE_SHA or "").strip()
     diff_ref = f"{base}...HEAD" if re.fullmatch(r"[0-9a-fA-F]{40}", base) else "origin/main...HEAD"
-    for args in (
-        ["git", "diff", "--name-only", diff_ref],
+    try:
+        diff_result = subprocess.run(
+            ["git", "diff", "--name-only", diff_ref],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        )
+    except subprocess.CalledProcessError:
+        # Local/offline test checkouts may not have origin/main or a recorded base ref.
+        diff_result = subprocess.run(
+            ["git", "diff", "--name-only", "HEAD"],
+            cwd=ROOT, capture_output=True, text=True, check=False,
+        )
+    changed.update(line for line in diff_result.stdout.splitlines() if line)
+    status_result = subprocess.run(
         ["git", "status", "--porcelain", "--untracked-files=all"],
-    ):
-        result = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, check=True)
-        if args[1:3] == ["status", "--porcelain"]:
-            names = parse_porcelain_changed_files(result.stdout)
-        else:
-            names = [line for line in result.stdout.splitlines() if line]
-        changed.update(names)
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    changed.update(parse_porcelain_changed_files(status_result.stdout))
     return sorted(changed)
 
 
