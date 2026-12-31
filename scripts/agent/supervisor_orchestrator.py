@@ -959,8 +959,10 @@ def validate_plan(raw: str, source: str) -> str:
         if not isinstance(plan.get(key), str) or not plan[key].strip():
             raise RuntimeError(f"{source} plan is missing {key}.")
     for key in PLAN_KEYS:
-        if not isinstance(plan.get(key), list) or not all(isinstance(item, str) for item in plan[key]):
-            raise RuntimeError(f"{source} plan has an invalid {key} list.")
+        try:
+            plan[key] = _coerce_string_list(plan.get(key), key)
+        except ValueError as exc:
+            raise RuntimeError(f"{source} plan has an invalid {key} list.") from exc
     if not plan["acceptance_criteria"] or any(not item.strip() for item in plan["acceptance_criteria"]):
         raise RuntimeError(f"{source} plan must define non-empty, testable acceptance criteria.")
     return json.dumps(plan, ensure_ascii=False, indent=2)
@@ -1531,8 +1533,8 @@ def issue_specialist_route_grant(
     )
 
 
-def _coerce_fallback_route_ids(value: object) -> list[str]:
-    """Normalize model-produced fallback route IDs while rejecting invalid values."""
+def _coerce_string_list(value: object, field_name: str) -> list[str]:
+    """Normalize model-produced string lists without accepting malformed values."""
     if value is None:
         return []
     if isinstance(value, str):
@@ -1543,14 +1545,11 @@ def _coerce_fallback_route_ids(value: object) -> list[str]:
             parsed = json.loads(raw)
         except json.JSONDecodeError:
             parsed = None
-        if isinstance(parsed, list):
-            value = parsed
-        else:
-            value = [item.strip() for item in raw.split(",")] if "," in raw else [raw]
+        value = parsed if isinstance(parsed, list) else raw.split(",")
     if not isinstance(value, list) or not all(
         isinstance(item, str) and item.strip() for item in value
     ):
-        raise ValueError("fallback_routes must be a list of route IDs.")
+        raise ValueError(f"{field_name} must be a list of non-empty strings.")
     return [item.strip() for item in value]
 
 
@@ -1566,7 +1565,7 @@ def run_delegated_specialist(
     work_type = str(arguments.get("work_type", "")).strip()
     route = str(arguments.get("route", "")).strip()
     subtask = str(arguments.get("task", "")).strip()
-    raw_capabilities = arguments.get("capabilities", [])
+    raw_capabilities = _coerce_string_list(arguments.get("capabilities"), "capabilities")
     if not agent_id or len(agent_id) > 80 or not agent_id.replace("-", "").replace("_", "").isalnum():
         raise ValueError("agent_id must be a short alphanumeric identifier.")
     if agent_id in RESUMED_SUBTASK_IDS:
@@ -1584,12 +1583,12 @@ def run_delegated_specialist(
         with QUOTA_LEDGER.lock:
             QUOTA_LEDGER.last_provider = QUOTA_LEDGER.routes[route].provider
             QUOTA_LEDGER.last_model = QUOTA_LEDGER.routes[route].model
-    fallback_ids = _coerce_fallback_route_ids(arguments.get("fallback_routes"))
+    fallback_ids = _coerce_string_list(arguments.get("fallback_routes"), "fallback_routes")
     if not subtask or len(subtask) > 6000:
         raise ValueError("A bounded specialist task of 1–6000 characters is required.")
-    if not isinstance(raw_capabilities, list) or not all(isinstance(item, str) and item.strip() for item in raw_capabilities):
-        raise ValueError("capabilities must be a list of non-empty strings.")
     capabilities = set(raw_capabilities)
+    target_files = _coerce_string_list(arguments.get("target_files"), "target_files")
+    depends_on = _coerce_string_list(arguments.get("depends_on"), "depends_on")
 
     # A stale model-selected route is a routing signal, not a permission failure.
     # Keep all healthy tool routes eligible; signed TaskGrant/tool gates remain authoritative.
@@ -2122,9 +2121,15 @@ def can_parallelize_subtasks(items: list[dict[str, object]], route_catalog=None)
     seen_files: set[str] = set()
     seen_providers: set[str] = set()
     for item in items:
-        if item.get("depends_on"):
+        try:
+            dependencies = _coerce_string_list(item.get("depends_on"), "depends_on")
+            target_files = _coerce_string_list(item.get("target_files"), "target_files")
+            capabilities = _coerce_string_list(item.get("capabilities"), "capabilities")
+        except ValueError:
             return False
-        scope = normalize_file_scope(item.get("target_files"))
+        if dependencies:
+            return False
+        scope = normalize_file_scope(target_files)
         if not scope or seen_files.intersection(scope):
             return False
         seen_files.update(scope)
@@ -2135,7 +2140,7 @@ def can_parallelize_subtasks(items: list[dict[str, object]], route_catalog=None)
         if provider in seen_providers:
             return False
         seen_providers.add(provider)
-        caps = {str(x) for x in item.get("capabilities", [])}
+        caps = set(capabilities)
         # Parallel workers are limited to the canonical read-only capability ceiling.
         # This rejects every mutation, including delete, branch, workflow, settings, and PR review.
         if not caps or not caps.issubset(READ_ONLY_CAPABILITIES):
@@ -3547,7 +3552,7 @@ Return only the required structured decision. Every plan criterion must be liste
                 if name == "delegate_specialist":
                     if CURRENT_TASK_COMPLEXITY == "simple":
                         _enforce_simple_delegation_limit(DELEGATION_COUNT)
-                        _simple_scope_lock_register(arguments.get("target_files", []))
+                        _simple_scope_lock_register(_coerce_string_list(arguments.get("target_files"), "target_files"))
                     result: object = (
                         parallel_results[call_index]
                         if call_index in parallel_results
