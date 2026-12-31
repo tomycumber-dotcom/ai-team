@@ -49,7 +49,7 @@ def safe_repo_path(value: str) -> str:
         raise ValueError("A non-empty repository-relative path is required.")
     if (
         value != value.strip()
-        or "\\n" in value or "\\r" in value
+        or "\n" in value or "\r" in value
         or any(ord(char) < 32 or ord(char) == 127 for char in value)
         or value.startswith(("'", '"')) or value.endswith(("'", '"'))
         or re.search(r"<value#[^>]*>", value, re.IGNORECASE)
