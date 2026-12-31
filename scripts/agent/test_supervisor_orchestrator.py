@@ -1835,41 +1835,41 @@ class TaskBranchFetchFailureTests(unittest.TestCase):
         ))
 
 
-class FallbackRouteCoercionTests(unittest.TestCase):
-    def test_none_and_empty_string_become_empty_list(self):
-        self.assertEqual(orchestrator._coerce_fallback_route_ids(None), [])
-        self.assertEqual(orchestrator._coerce_fallback_route_ids(""), [])
-        self.assertEqual(orchestrator._coerce_fallback_route_ids("   "), [])
+class DelegationStringListCoercionTests(unittest.TestCase):
+    def test_none_empty_json_comma_separated_and_list_values(self):
+        for field in ("capabilities", "fallback_routes", "target_files", "depends_on"):
+            with self.subTest(field=field):
+                coerce = lambda value: orchestrator._coerce_string_list(value, field)
+                self.assertEqual(coerce(None), [])
+                self.assertEqual(coerce(""), [])
+                self.assertEqual(coerce("   "), [])
+                self.assertEqual(coerce('["one", "two"]'), ["one", "two"])
+                self.assertEqual(coerce(" one, two ,three "), ["one", "two", "three"])
+                self.assertEqual(coerce([" one ", "two"]), ["one", "two"])
 
-    def test_json_list_string_is_parsed(self):
-        self.assertEqual(
-            orchestrator._coerce_fallback_route_ids('["route-a", "route-b"]'),
-            ["route-a", "route-b"],
-        )
+    def test_invalid_types_and_non_string_items_are_rejected_for_each_field(self):
+        for field in ("capabilities", "fallback_routes", "target_files", "depends_on"):
+            for value in ({"bad": "value"}, 7, True, ["valid", 3], [""]):
+                with self.subTest(field=field, value=value):
+                    with self.assertRaisesRegex(ValueError, field + " must be a list of non-empty strings"):
+                        orchestrator._coerce_string_list(value, field)
 
-    def test_single_route_string_is_wrapped_and_trimmed(self):
-        self.assertEqual(
-            orchestrator._coerce_fallback_route_ids("  route-a  "),
-            ["route-a"],
-        )
-
-    def test_comma_separated_string_is_split_and_trimmed(self):
-        self.assertEqual(
-            orchestrator._coerce_fallback_route_ids(" route-a, route-b ,route-c "),
-            ["route-a", "route-b", "route-c"],
-        )
-
-    def test_valid_list_is_preserved_and_trimmed(self):
-        self.assertEqual(
-            orchestrator._coerce_fallback_route_ids([" route-a ", "route-b"]),
-            ["route-a", "route-b"],
-        )
-
-    def test_invalid_type_and_invalid_items_are_rejected(self):
-        for value in ({"route": "route-a"}, 7, True, ["route-a", ""], [False]):
-            with self.subTest(value=value):
-                with self.assertRaisesRegex(ValueError, "fallback_routes must be a list of route IDs"):
-                    orchestrator._coerce_fallback_route_ids(value)
+    def test_plan_string_list_fields_accept_json_and_comma_separated_strings(self):
+        payload = {
+            "objective": "Normalize delegation inputs",
+            "task_type": "implementation",
+            "implementation_plan": '["Step one", "Step two"]',
+            "acceptance_criteria": "Tests pass,No malformed types accepted",
+            "likely_files": "scripts/agent/supervisor_orchestrator.py",
+            "delegation": None,
+            "risks_and_gates": "No direct main writes",
+        }
+        normalized = json.loads(orchestrator.validate_plan(json.dumps(payload), "test"))
+        self.assertEqual(normalized["implementation_plan"], ["Step one", "Step two"])
+        self.assertEqual(normalized["acceptance_criteria"], ["Tests pass", "No malformed types accepted"])
+        self.assertEqual(normalized["likely_files"], ["scripts/agent/supervisor_orchestrator.py"])
+        self.assertEqual(normalized["delegation"], [])
+        self.assertEqual(normalized["risks_and_gates"], ["No direct main writes"])
 
 
 class DeprecatedCloudflareRouteTests(unittest.TestCase):
