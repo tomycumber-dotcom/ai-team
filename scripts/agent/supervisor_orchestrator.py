@@ -1863,6 +1863,13 @@ def run_delegated_specialist(
                 synchronize_task_branch(control_plane, agent_id + "-" + candidate_id + "-pre")
                 before_agent_sha = current_head_sha()
             attempt_env["SUPERVISOR_HEAD_SHA"] = before_agent_sha
+            try:
+                worker_plan = json.loads(attempt_env.get("SUPERVISOR_PLAN", "{}"))
+                if isinstance(worker_plan, dict):
+                    worker_plan["head_sha"] = before_agent_sha
+                    attempt_env["SUPERVISOR_PLAN"] = json.dumps(worker_plan)
+            except (TypeError, json.JSONDecodeError):
+                raise RuntimeError("Could not bind the specialist plan to the reconciled task-branch HEAD SHA.")
             attempt_env["AGENT_ROUTE"] = candidate_id
             attempt_env["AGENT_ROUTE_JSON"] = json.dumps({
                 "role": attempt_route.role,
