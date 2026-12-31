@@ -1282,6 +1282,11 @@ def rollback_failed_specialist_attempt(
         raise RuntimeError("Cannot roll back specialist changes without the task branch and supervisor token.")
     if not re.fullmatch(r"[0-9a-fA-F]{40}", before_sha) or not re.fullmatch(r"[0-9a-fA-F]{40}", failed_sha):
         raise RuntimeError("Cannot safely roll back specialist changes without full commit SHAs.")
+    actual_head = current_head_sha()
+    if actual_head.lower() != failed_sha.lower():
+        raise RuntimeError(
+            f"Rollback refused because local HEAD {actual_head} does not match reconciled failed SHA {failed_sha}."
+        )
     dirty_result = subprocess.run(
         ["git", "status", "--porcelain", "--untracked-files=all"],
         cwd=ROOT, capture_output=True, text=True, check=True,
