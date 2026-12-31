@@ -67,8 +67,11 @@ VALIDATION
 
 - No live model/provider API calls are part of the added tests.
 - Added 11 focused offline regression test methods across the three test modules.
-- Execution attempt: the GitHub connector returned no workflow runs for the PR head commit and no commit status checks; a local clone attempt was unavailable because this runtime could not resolve github.com.
-- Therefore the full unittest suite has NOT been executed in this session, and no passing test count is claimed. CI execution remains required before merge or production use.
+- Final GitHub Actions validation: **349 tests passed**, 0 failures, 0 errors (Python compilation also passed).
+- AI Team Validation run #1052: https://github.com/tomycumber-dotcom/ai-team/actions/runs/52894457474
+- AI Team Validation run #1051: https://github.com/tomycumber-dotcom/ai-team/actions/runs/52894450994
+- Sensitive File Guard run #719: https://github.com/tomycumber-dotcom/ai-team/actions/runs/52894457441
+- The first CI attempts exposed test-fixture and validation-order issues; these were corrected, and the final validation and guard runs above succeeded on commit 67f9303305529d2d857f0214eee5744625ecccbd.
 - No live model/provider API calls were made by this implementation or its tests.
 
 SECURITY INVARIANTS
