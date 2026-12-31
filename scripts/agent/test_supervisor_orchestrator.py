@@ -1889,10 +1889,10 @@ class DeprecatedCloudflareRouteTests(unittest.TestCase):
         self.assertIn("@cf/meta/llama-3.3-70b-instruct", registered_models)
 
     def test_deprecated_cloudflare_models_are_filtered_from_custom_registry(self):
-        deprecated = [
+        deprecated = {
             "@cf/deepseek-ai/deepseek-v4-pro-0813",
             "@cf/moonshotai/kimi-k2.7-code",
-        ]
+        }
         records = {
             f"custom:{index}": {
                 "provider": "Cloudflare_AI",
