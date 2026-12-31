@@ -1576,12 +1576,34 @@ def _coerce_string_list(value: object, field_name: str) -> list[str]:
 def build_delegated_worker_task(subtask: str, original_task: str, *, max_chars: int = 24000) -> str:
     """Preserve the user's full literal requirements in every delegated worker task."""
     prefix = str(subtask or "").strip()
-    original = str(original_task or "").strip()
+    original = str(original_task or "")
     label = "\n\nORIGINAL HUMAN TASK — PRESERVE LITERAL FIELD NAMES, ENUMS, FILES, AND CONSTRAINTS VERBATIM:\n"
     if len(original) + len(label) >= max_chars:
         return original[:max_chars]
     prefix = prefix[:max_chars - len(original) - len(label)].rstrip()
     return prefix + label + original
+
+
+def _guard_supervisor_write_after_worker(path: str, attempts: dict[str, int]) -> tuple[dict[str, str] | None, bool]:
+    """Reject direct rewrites of files already changed by an accepted delegated worker."""
+    normalized = str(path or "").replace(chr(92), "/").strip("/")
+    worker_paths = {
+        changed.replace(chr(92), "/").strip("/")
+        for outcome in TASK_OUTCOMES
+        if outcome.layer == "worker_team" and outcome.state in {"COMPLETED", "PARTIAL"}
+        for changed in outcome.files_changed
+    }
+    if not normalized or normalized not in worker_paths:
+        return None, False
+    attempts[normalized] = attempts.get(normalized, 0) + 1
+    error = {
+        "error": (
+            f"{normalized} was already changed by a delegated worker. "
+            "Do not rewrite it directly. If a correction is necessary, delegate a narrowly scoped implementation task; "
+            "otherwise continue review/testing and prepare the existing branch changes for Draft PR publication."
+        )
+    }
+    return error, attempts[normalized] >= 2
 
 
 def run_delegated_specialist(
@@ -3620,28 +3642,17 @@ Return only the required structured decision. Every plan criterion must be liste
                     )
                 else:
                     if name == "write_repository_file":
-                        requested_path = str(arguments.get("path", "")).replace(chr(92), "/").strip("/")
-                        worker_paths = {
-                            path.replace(chr(92), "/").strip("/")
-                            for outcome in TASK_OUTCOMES
-                            if outcome.layer == "worker_team" and outcome.state in {"COMPLETED", "PARTIAL"}
-                            for path in outcome.files_changed
-                        }
-                        if requested_path and requested_path in worker_paths:
-                            delegated_write_rejections[requested_path] = delegated_write_rejections.get(requested_path, 0) + 1
+                        requested_path = str(arguments.get("path", ""))
+                        guarded_result, stop_after_delegated_write_guard = _guard_supervisor_write_after_worker(
+                            requested_path, delegated_write_rejections
+                        )
+                        if guarded_result is not None:
+                            result = guarded_result
                             ORCHESTRATION_AUDIT.append({
                                 "event": "supervisor_write_rejected_already_delegated",
                                 "path": requested_path,
-                                "attempt": delegated_write_rejections[requested_path],
+                                "attempt": delegated_write_rejections.get(requested_path, 1),
                             })
-                            result = {
-                                "error": (
-                                    f"{requested_path} was already changed by a delegated worker. "
-                                    "Do not rewrite it directly. If a correction is necessary, delegate a narrowly scoped implementation task; "
-                                    "otherwise continue review/testing and prepare the existing branch changes for Draft PR publication."
-                                )
-                            }
-                            stop_after_delegated_write_guard = delegated_write_rejections[requested_path] >= 2
                         else:
                             if CURRENT_TASK_COMPLEXITY == "simple":
                                 _simple_scope_lock_register([arguments.get("path", "")])
