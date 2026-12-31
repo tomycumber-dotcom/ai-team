@@ -3668,7 +3668,10 @@ Return only the required structured decision. Every plan criterion must be liste
                     else:
                         arguments = _prepare_supervisor_tool_arguments(name, arguments)
                         result = github.execute(name, arguments)
-                    if name in {"write_repository_file", "delete_repository_file"}:
+                    if (
+                        name in {"write_repository_file", "delete_repository_file"}
+                        and not (isinstance(result, dict) and result.get("error"))
+                    ):
                         REMOTE_FILE_WRITES += 1
                         synchronize_task_branch(control_plane, "gemini-api-" + name)
                         new_head = current_head_sha()
