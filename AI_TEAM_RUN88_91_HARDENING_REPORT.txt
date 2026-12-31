@@ -93,5 +93,15 @@ SECURITY AND WORKFLOW GUARANTEES
 TEST RESULTS
 ------------
 
-Validation workflow: pending at report creation.
-Exact final workflow and test results will be recorded after CI completes.
+Final validation results (latest PR head before this report-only update):
+- AI Team Validation: SUCCESS
+  - Workflow run #1004 / ID 52881686259
+  - Python dependency installation: SUCCESS
+  - Python module compilation: SUCCESS
+  - Offline unit tests: SUCCESS — 338 tests in 0.626s (OK)
+- Sensitive File Guard: SUCCESS
+  - Workflow run #700 / ID 52881686453
+  - Changed-path validation: SUCCESS
+
+Earlier validation attempts exposed test expectation/fixture issues; those were corrected.
+The final validation run above passed. The report-only commit does not change source or tests.
