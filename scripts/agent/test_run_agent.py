@@ -430,13 +430,15 @@ class Run92FileWriteSanitizationTests(unittest.TestCase):
     def test_write_path_rejects_placeholder_newline_quotes_and_controls(self):
         for bad in (
             "src/\\nfile.py",
+            "src/\nfile.py",
             "src/file.py\\r",
+            "src/file.py\r",
             '"src/file.py"',
             "'src/file.py",
             'src/file.py"',
-            r"src\\..\\outside.py",
+            r"..\\outside.py",
             "src/<value#9da5e186>/file.py",
-            "src/\\x01file.py",
+            "src/\x01file.py",
             "../outside.py",
         ):
             with self.subTest(path=bad), self.assertRaises(ValueError):
